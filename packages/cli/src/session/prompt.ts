@@ -741,6 +741,7 @@ export const layer = Layer.effect(
           harness: capturePrompt.harness,
           systemMode: capturePrompt.systemMode,
           system: capturePrompt.system ?? "",
+          mainLineSystem: captureSession.mainLineSystem ?? "",
           permission: runtimePermission,
         })
         const frozen = yield* SessionPrefixSnapshot.getFrozen({
@@ -6160,6 +6161,7 @@ NOTE: At any point in time through this workflow you should feel free to ask the
                   harness: sessionPrompt.harness,
                   systemMode: sessionPrompt.systemMode,
                   system: sessionPrompt.system ?? "",
+                  mainLineSystem: session.mainLineSystem ?? "",
                   permission: runtimePermission,
                 })
                 const frozen = yield* SessionPrefixSnapshot.getFrozen({

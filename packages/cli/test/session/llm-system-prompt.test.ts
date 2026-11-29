@@ -593,6 +593,115 @@ describe("session.llm system prompt — memory-instructions guard", () => {
 // https://github.com/XiaomiMiMo/MiMo-Code/issues/2317 — OpenCode Go rejects
 // requests with no per-conversation ID (400 MissingSessionID) from 09/05.
 // Only Go targets get the extra header; other providers stay unchanged.
+describe("session.llm system prompt — host main-line system (session.mainLineSystem)", () => {
+  const MARK = "HOST_MAIN_LINE_MARK_9c1"
+
+  async function systemOf(opts: { set?: string; agentID?: string; spawnActor?: boolean; ephemeral?: boolean; clear?: boolean }) {
+    const server = queueState.server!
+    const providerID = "alibaba"
+    const modelID = "qwen-plus"
+    const fixture = await loadFixture(providerID, modelID)
+    const request = waitRequest(
+      "/chat/completions",
+      new Response(createChatStream("Hi"), { status: 200, headers: { "Content-Type": "text/event-stream" } }),
+    )
+    await using tmp = await tmpdir({
+      init: async (dir) => {
+        await Bun.write(path.join(dir, "mimocode.json"), tmpConfig(providerID, `${server.url.origin}/v1`))
+      },
+    })
+    let result = ""
+    let stored: string | undefined
+    await Instance.provide({
+      directory: tmp.path,
+      fn: async () => {
+        const resolved = await getModel(ProviderID.make(providerID), ModelID.make(fixture.model.id))
+        const sessionRt = ManagedRuntime.make(SessionNs.defaultLayer)
+        let sessionID: SessionID
+        try {
+          const info = await sessionRt.runPromise(SessionNs.Service.use((svc) => svc.create({})))
+          sessionID = info.id
+          if (opts.set !== undefined) await sessionRt.runPromise(SessionNs.Service.use((svc) => svc.setMainLineSystem({ sessionID, system: opts.set! })))
+          if (opts.clear) await sessionRt.runPromise(SessionNs.Service.use((svc) => svc.setMainLineSystem({ sessionID, system: "" })))
+          stored = (await sessionRt.runPromise(SessionNs.Service.use((svc) => svc.get(sessionID)))).mainLineSystem
+        } finally {
+          await sessionRt.dispose()
+        }
+        if (opts.spawnActor) {
+          const regRt = ManagedRuntime.make(ActorRegistry.defaultLayer)
+          try {
+            await regRt.runPromise(
+              ActorRegistry.Service.use((svc) =>
+                svc.register({
+                  sessionID,
+                  actorID: opts.agentID!,
+                  mode: "subagent",
+                  agent: "checkpoint-writer",
+                  description: "writer fixture",
+                  contextMode: "full",
+                  background: true,
+                  lifecycle: "ephemeral",
+                }),
+              ),
+            )
+          } finally {
+            await regRt.dispose()
+          }
+        }
+        const rt = ManagedRuntime.make(Layer.mergeAll(LLM.defaultLayer))
+        try {
+          await rt.runPromise(
+            LLM.Service.use((svc) =>
+              svc
+                .stream({
+                  user: makeBaseUser(sessionID, providerID, resolved.id),
+                  sessionID,
+                  model: resolved,
+                  agent: makeAgent(),
+                  system: ["You are a helpful assistant."],
+                  messages: [{ role: "user", content: "Hello" }],
+                  tools: {},
+                  ...(opts.agentID ? { agentID: opts.agentID } : {}),
+                  ...(opts.ephemeral ? { ephemeral: true } : {}),
+                })
+                .pipe(Stream.runDrain),
+            ),
+          )
+        } finally {
+          await rt.dispose()
+        }
+        const capture = await request
+        const messages = capture.body.messages as Array<{ role: string; content: string }>
+        result = messages.filter((m) => m.role === "system").map((m) => m.content).join("\n")
+      },
+    })
+    return { system: result, stored }
+  }
+
+  test("main actor carries the session's main-line system; it is stored on the session", async () => {
+    const { system, stored } = await systemOf({ set: MARK })
+    expect(stored).toBe(MARK)
+    expect(system).toContain(MARK)
+  })
+
+  test("a system-spawned actor in the same session does not carry it", async () => {
+    const { system } = await systemOf({ set: MARK, agentID: "checkpoint-writer-1", spawnActor: true })
+    expect(system).not.toContain(MARK)
+  })
+
+  test("an ephemeral one-shot does not carry it", async () => {
+    const { system } = await systemOf({ set: MARK, ephemeral: true })
+    expect(system).not.toContain(MARK)
+  })
+
+  test("clearing it removes it from the next call; no text set means nothing appended", async () => {
+    const cleared = await systemOf({ set: MARK, clear: true })
+    expect(cleared.stored).toBeUndefined()
+    expect(cleared.system).not.toContain(MARK)
+    expect((await systemOf({})).system).not.toContain(MARK)
+  })
+})
+
 describe("session.llm outbound headers", () => {
   test("isOpenCodeGoTarget uses identity or effective baseURL (provider.options.baseURL ?? model.api.url)", () => {
     const shape = (providerID: string, url: string) =>

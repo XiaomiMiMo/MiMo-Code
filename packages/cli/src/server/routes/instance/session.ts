@@ -386,6 +386,8 @@ export const SessionRoutes = lazy(() =>
           title: Session.SetTitleInput.shape.title.optional(),
           expectedRevision: Session.Info.shape.titleRevision.optional(),
           permission: Permission.Ruleset.zod.optional(),
+          // Host system text for the session's main-line actors; "" clears it.
+          mainLineSystem: z.string().optional(),
           time: z
             .object({
               archived: z.number().optional(),
@@ -411,6 +413,9 @@ export const SessionRoutes = lazy(() =>
           }
           if (updates.time?.archived !== undefined) {
             yield* session.setArchived({ sessionID, time: updates.time.archived })
+          }
+          if (updates.mainLineSystem !== undefined && updates.mainLineSystem !== (current.mainLineSystem ?? "")) {
+            yield* session.setMainLineSystem({ sessionID, system: updates.mainLineSystem })
           }
 
           return yield* session.get(sessionID)

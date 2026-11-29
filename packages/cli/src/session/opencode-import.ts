@@ -28,7 +28,7 @@ function resolveProject(cwd: string): { id: ProjectID; worktree: string; vcs: st
 }
 
 type SessionRow = typeof SessionTable.$inferSelect
-type OcSession = Omit<SessionRow, "summary_diffs" | "revert" | "permission" | "prompt" | "auto_worktree_hint_sent"> & {
+type OcSession = Omit<SessionRow, "summary_diffs" | "revert" | "permission" | "prompt" | "auto_worktree_hint_sent" | "main_line_system"> & {
   summary_diffs: string | SessionRow["summary_diffs"]
   revert: string | SessionRow["revert"]
   permission: string | SessionRow["permission"]
@@ -47,6 +47,7 @@ function nativeSessionRow(session: OcSession, projectID: ProjectID): SessionRow 
     summary_deletions: session.summary_deletions ?? null, summary_files: session.summary_files ?? null,
     summary_diffs: json<SessionRow["summary_diffs"]>(session.summary_diffs), revert: json<SessionRow["revert"]>(session.revert),
     permission: json<SessionRow["permission"]>(session.permission), prompt: json<SessionRow["prompt"]>(session.prompt),
+    main_line_system: null,
     time_created: session.time_created, time_updated: session.time_updated,
     time_compacting: session.time_compacting ?? null, time_archived: session.time_archived ?? null,
     last_checkpoint_message_id: session.last_checkpoint_message_id ?? null,

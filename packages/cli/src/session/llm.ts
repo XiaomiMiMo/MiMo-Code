@@ -370,6 +370,17 @@ const live: Layer.Layer<
         system.push(buildMemoryInstructions(yield* memory.root()))
       }
 
+      // Host main-line system text (session.mainLineSystem): the host's standing instructions for
+      // this session's main line. Same actor axis as the memory block — main/peer actors only, so
+      // every main-line call carries it whatever agent the turn runs under (build, plan, a
+      // plan-approved continuation…), forks reuse it through the frozen prefix, and subagents,
+      // system-spawned actors and ephemeral one-shots never see it. The frozen prefix is keyed on
+      // it (profileKey.mainLineSystem), so a host change rotates the prefix.
+      if (servesCheckpoint) {
+        const hostMainLine = Session.mainLineSystemOf(input.sessionID).trim()
+        if (hostMainLine) system.push(hostMainLine)
+      }
+
       // Plugins transform the stable base before the caller-controlled tail.
       yield* plugin.trigger(
         "experimental.chat.system.transform",

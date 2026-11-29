@@ -38,6 +38,8 @@ export const SessionTable = sqliteTable(
     summary_diffs: text({ mode: "json" }).$type<Snapshot.FileDiff[]>(),
     revert: text({ mode: "json" }).$type<{ messageID: MessageID; partID?: PartID; snapshot?: string; diff?: string }>(),
     permission: text({ mode: "json" }).$type<Permission.Ruleset>(),
+    // Host-supplied system text for this session's main-line actors (main/peer); "" or NULL = none.
+    main_line_system: text(),
     prompt: text({ mode: "json" }).$type<{
       system?: string
       systemMode?: "append" | "replace-agent"

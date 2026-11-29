@@ -19,6 +19,8 @@ type Profile = {
   harness: string
   systemMode: string
   system: string
+  /** Host main-line system text (session.mainLineSystem, "" when none): changing it rotates the prefix. */
+  mainLineSystem: string
   permission: Permission.Ruleset
 }
 

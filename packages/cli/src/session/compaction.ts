@@ -387,6 +387,7 @@ export const layer: Layer.Layer<
         harness: promptConfig.harness,
         systemMode: promptConfig.systemMode,
         system: promptConfig.system ?? "",
+        mainLineSystem: parentSession.mainLineSystem ?? "",
         permission: Agent.runtimePermission(parentAgent, parentSession.permission),
       })
       const frozen = yield* SessionPrefixSnapshot.getFrozen({

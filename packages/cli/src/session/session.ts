@@ -125,6 +125,7 @@ export function fromRow(row: SessionRow): Info {
     summary: base.summary ? { ...base.summary, diffs: row.summary_diffs ?? undefined } : undefined,
     revert,
     permission: row.permission ?? undefined,
+    mainLineSystem: row.main_line_system || undefined,
     prompt: row.prompt ? PromptConfig.parse(row.prompt) : undefined,
   }
 }
@@ -150,6 +151,7 @@ export function toRow(info: Info) {
     summary_diffs: info.summary?.diffs,
     revert: info.revert ?? null,
     permission: info.permission,
+    main_line_system: info.mainLineSystem ?? null,
     prompt: info.prompt ?? null,
     time_created: info.time.created,
     time_updated: info.time.updated,
@@ -204,6 +206,15 @@ export const Info = z
       archived: z.number().optional(),
     }),
     permission: Permission.Ruleset.zod.optional(),
+    /**
+     * Host-supplied system text appended for this session's main-line actors (main/peer) on every
+     * model call — whatever agent the turn runs under (build, plan, a plan-approved build
+     * continuation…) and including forks that share the main prefix (checkpoint writer,
+     * compaction). Subagents, title generation and other one-shots never get it. Unlike `prompt`,
+     * it is not frozen at the first message: the host can set or clear it at any time, and the
+     * frozen request prefix is keyed on it, so a change takes effect from the next model call.
+     */
+    mainLineSystem: z.string().optional(),
     prompt: PromptConfig.optional(),
     revert: z
       .object({
@@ -510,6 +521,8 @@ export interface Interface {
   readonly setGeneratedTitle: (input: SetTitleInput) => Effect.Effect<TitleSnapshot | false>
   readonly setArchived: (input: { sessionID: SessionID; time?: number }) => Effect.Effect<void>
   readonly setPermission: (input: { sessionID: SessionID; permission: Permission.Ruleset }) => Effect.Effect<void>
+  /** Set (non-empty) or clear ("" ) the session's main-line system text. */
+  readonly setMainLineSystem: (input: { sessionID: SessionID; system: string }) => Effect.Effect<void>
   readonly resolvePrompt: (input: {
     sessionID: SessionID
     fallback?: Partial<PromptConfig>
@@ -574,6 +587,17 @@ export interface Interface {
 export class Service extends Context.Service<Service, Interface>()("@opencode/Session") {}
 
 type Patch = Omit<z.infer<typeof Event.Updated.schema>["info"], "title" | "titleSource" | "titleRevision">
+
+/**
+ * The host's main-line system text for a session ("" when none or the session is unknown). Read at
+ * every main-line system build so a host change applies from the next model call.
+ */
+export function mainLineSystemOf(sessionID: string): string {
+  const row = Database.use((db) =>
+    db.select({ system: SessionTable.main_line_system }).from(SessionTable).where(eq(SessionTable.id, SessionID.make(sessionID))).get(),
+  )
+  return row?.system ?? ""
+}
 
 const db = <T>(fn: (d: Parameters<typeof Database.use>[0] extends (trx: infer D) => any ? D : never) => T) =>
   Effect.sync(() => Database.use(fn))
@@ -951,6 +975,13 @@ export const layer: Layer.Layer<Service, never, Bus.Service | Storage.Service | 
       yield* patch(input.sessionID, { permission: input.permission, time: { updated: Date.now() } })
     })
 
+    const setMainLineSystem = Effect.fn("Session.setMainLineSystem")(function* (input: {
+      sessionID: SessionID
+      system: string
+    }) {
+      yield* patch(input.sessionID, { mainLineSystem: input.system, time: { updated: Date.now() } })
+    })
+
     const resolvePrompt = Effect.fn("Session.resolvePrompt")(function (input: {
       sessionID: SessionID
       fallback?: Partial<PromptConfig>
@@ -1106,6 +1137,7 @@ export const layer: Layer.Layer<Service, never, Bus.Service | Storage.Service | 
       setGeneratedTitle,
       setArchived,
       setPermission,
+      setMainLineSystem,
       resolvePrompt,
       setRevert,
       clearRevert,

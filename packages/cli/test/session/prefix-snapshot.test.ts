@@ -22,6 +22,7 @@ describe("session prefix snapshot", () => {
           harness: "auto",
           systemMode: "append",
           system: "",
+          mainLineSystem: "",
           permission: [],
         })
         const firstWatermark = MessageID.ascending()
@@ -94,6 +95,12 @@ describe("session prefix snapshot", () => {
     })
   })
 
+  test("the host main-line system is part of the profile: changing it rotates the frozen prefix", () => {
+    const base = { providerID: "p", modelID: "m", agent: "build", agentID: "main", harness: "auto", systemMode: "append", system: "", permission: [] }
+    expect(SessionPrefixSnapshot.profileKey({ ...base, mainLineSystem: "" })).not.toBe(SessionPrefixSnapshot.profileKey({ ...base, mainLineSystem: "host" }))
+    expect(SessionPrefixSnapshot.profileKey({ ...base, mainLineSystem: "host" })).not.toBe(SessionPrefixSnapshot.profileKey({ ...base, mainLineSystem: "host v2" }))
+  })
+
   test("profile and tool hashes are stable across key order", () => {
     const permission = [{ permission: "*", pattern: "*", action: "allow" as const }]
     const key = SessionPrefixSnapshot.profileKey({
@@ -104,6 +111,7 @@ describe("session prefix snapshot", () => {
       harness: "auto",
       systemMode: "append",
       system: "",
+      mainLineSystem: "",
       permission,
     })
     expect(key).toBe(
@@ -111,6 +119,7 @@ describe("session prefix snapshot", () => {
         permission,
         systemMode: "append",
         system: "",
+        mainLineSystem: "",
         harness: "auto",
         agentID: "main",
         agent: "build",
@@ -127,6 +136,7 @@ describe("session prefix snapshot", () => {
         harness: "auto",
         systemMode: "append",
         system: "",
+        mainLineSystem: "",
         permission,
       }),
     )
