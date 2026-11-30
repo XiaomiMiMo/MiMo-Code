@@ -910,17 +910,16 @@ describe("InboxController admission and claim acceptance without child execution
   )
 
   // [TP-overflow-replay-continue] Provider 400 context overflow → real
-  // compaction.process writes summary + replay user. The replay is an internal
-  // continuation (no inbox record) and must stay visible so the run
-  // issues the next model request instead of stopping after the summary.
+  // compaction.process summarizes the full turn and writes synthetic
+  // compaction_continue (no cloned duplicate user bubble) so the run issues the
+  // next model request instead of stopping after the summary.
   it.live(
-    "provider overflow compaction replays the user and issues another model request",
+    "provider overflow compaction summarizes the turn and continues without duplicating the user",
     provideTmpdirServer(
       ({ llm, dir }) =>
         Effect.gen(function* () {
           // Match the Desktop harness-context-overflow e2e: checkpoint disabled so
-          // provider overflow degrades to compaction (summary + replay) rather
-          // than rebuild-from-checkpoint.
+          // provider overflow degrades to compaction rather than rebuild-from-checkpoint.
           const previousDisable = process.env.MIMOCODE_DISABLE_CHECKPOINT
           process.env.MIMOCODE_DISABLE_CHECKPOINT = "1"
           yield* Effect.addFinalizer(() =>
@@ -929,10 +928,7 @@ describe("InboxController admission and claim acceptance without child execution
               else process.env.MIMOCODE_DISABLE_CHECKPOINT = previousDisable
             }),
           )
-          const { session, sessions, prompt } = yield* setup("A overflow replay continue")
-          // Two real user turns so overflow on the second can replay it while the
-          // first still supplies pre-replay content (same shape as the Desktop
-          // harness-context-overflow e2e).
+          const { session, sessions, prompt } = yield* setup("A overflow compaction continue")
           yield* llm.text("FIRST_TURN_ANSWER")
           yield* prompt.prompt({
             sessionID: session.id,
@@ -952,21 +948,30 @@ describe("InboxController admission and claim acceptance without child execution
             })
             .pipe(Effect.timeout("15 seconds"))
 
-          // 1 first turn + 1 tool-call step + 1 overflow 400 + 1 summary + 1 post-replay reply
+          // 1 first turn + 1 tool-call step + 1 overflow 400 + 1 summary + 1 post-compaction reply
           expect(yield* llm.calls).toBe(5)
           const messages = yield* sessions.messages({ sessionID: session.id })
           expect(messages.some((m) => m.info.role === "assistant" && m.info.summary === true)).toBe(true)
+          const overflowUsers = messages.filter(
+            (m) => m.info.role === "user" && m.parts.some((p) => p.type === "text" && !p.synthetic && p.text === "OVERFLOW_USER_REQUEST"),
+          )
+          expect(overflowUsers).toHaveLength(1)
           expect(
-            messages.some((m) => m.info.role === "user" && m.parts.some((p) => p.type === "text" && p.text === "OVERFLOW_USER_REQUEST")),
+            messages.some(
+              (m) => m.info.role === "user" && m.parts.some((p) => p.type === "text" && p.synthetic === true && p.metadata?.compaction_continue === true),
+            ),
           ).toBe(true)
           expect(result.info.role).toBe("assistant")
           if (result.info.role !== "assistant") throw new Error("assistant result missing")
           expect(result.info.error).toBeUndefined()
           expect(result.parts.some((part) => part.type === "text" && part.text === "AFTER_OVERFLOW_REPLY")).toBe(true)
           const inputs = yield* llm.inputs
+          // Summary call includes the latest user turn and its completed tool step.
+          const summaryReq = inputs[3] as { messages: { role: string; content: unknown }[] }
+          expect(JSON.stringify(summaryReq.messages)).toContain("OVERFLOW_USER_REQUEST")
           const last = inputs[4] as { messages: { role: string; content: unknown }[] }
-          expect(JSON.stringify(last.messages)).toContain("OVERFLOW_USER_REQUEST")
-          expect(JSON.stringify(last.messages)).not.toContain("Continue if you have next steps")
+          expect(JSON.stringify(last.messages)).toContain("COMPACT_SUMMARY_BODY")
+          expect(JSON.stringify(last.messages)).toContain("Continue if you have next steps")
         }),
       {
         git: true,
