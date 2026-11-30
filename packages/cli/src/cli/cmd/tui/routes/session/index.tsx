@@ -407,6 +407,7 @@ export function Session() {
         if (!c.id) return false
         const message = messagesList.find((m) => m.id === c.id)
         if (!message) return false
+        if (message.role === "user" && message.replayOf) return false
 
         // Check if message has valid non-synthetic, non-ignored text parts
         const parts = sync.data.part[message.id]
@@ -1391,7 +1392,7 @@ export function Session() {
                     <Match when={revert()?.messageID && message.id >= revert()!.messageID}>
                       <></>
                     </Match>
-                    <Match when={message.role === "user"}>
+                    <Match when={message.role === "user" && !(message as UserMessage).replayOf}>
                       <UserMessageView
                         index={index()}
                         onMouseUp={() => {

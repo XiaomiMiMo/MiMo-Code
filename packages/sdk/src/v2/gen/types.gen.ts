@@ -1212,6 +1212,7 @@ export type UserMessage = {
     [key: string]: boolean
   }
   provenance?: Provenance
+  replayOf?: string
 }
 
 export type AssistantMessage = {

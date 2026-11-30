@@ -1,6 +1,12 @@
 import { describe, expect, test } from "bun:test"
 import { Effect } from "effect"
-import { buildFileManifest, buildSummaryMessage, buildTail, shrinkLargeToolResults } from "../../src/session/compaction"
+import {
+  buildFileManifest,
+  buildSummaryMessage,
+  buildTail,
+  selectOverflowReplay,
+  shrinkLargeToolResults,
+} from "../../src/session/compaction"
 import { Token } from "../../src/util"
 import { MessageV2 } from "../../src/session/message-v2"
 import { MessageID, PartID, SessionID } from "../../src/session/schema"
@@ -182,4 +188,94 @@ test("tail budgets native Responses images using the parent adapter", async () =
     messages,
   )
   expect(await Effect.runPromise(buildTail({ messages, model, budget, languageProvider: "openai.chat" }))).toEqual([])
+})
+
+describe("selectOverflowReplay", () => {
+  function compactionBoundary(id: string): MessageV2.WithParts {
+    return {
+      info: {
+        id: MessageID.make(id),
+        sessionID,
+        role: "user",
+        time: { created: 3 },
+        agent: "build",
+        model: { providerID: ProviderID.make("test"), modelID: ModelID.make("test") },
+      },
+      parts: [
+        {
+          id: PartID.ascending(),
+          sessionID,
+          messageID: MessageID.make(id),
+          type: "compaction",
+          auto: true,
+          overflow: true,
+        },
+      ],
+    }
+  }
+
+  test("replays the last user message when it has no substantive assistant reply", () => {
+    const u1 = user("msg_u1", "earlier")
+    const a1 = assistant("msg_a1", "msg_u1", [{ id: PartID.ascending(), sessionID, messageID: MessageID.make("msg_a1"), type: "text", text: "done" }])
+    const u2 = user("msg_u2", "brand new request")
+    const emptyOverflowStep = assistant("msg_a2", "msg_u2", [
+      { id: PartID.ascending(), sessionID, messageID: MessageID.make("msg_a2"), type: "step-start" },
+    ])
+    const boundary = compactionBoundary("msg_boundary")
+
+    const selected = selectOverflowReplay([u1, a1, u2, emptyOverflowStep, boundary], boundary.info.id)
+    expect(selected.replay?.info.id).toBe(u2.info.id)
+    expect(selected.messages.map((m) => m.info.id)).toEqual([u1.info.id, a1.info.id])
+    expect(selected.droppedReplayForNoHistory).toBe(false)
+  })
+
+  test("skips replay and keeps full history when the last user message already has substantive work", () => {
+    const u1 = user("msg_u1", "earlier")
+    const a1 = assistant("msg_a1", "msg_u1", [])
+    const u2 = user("msg_u2", "multi-step task")
+    const a2 = assistant("msg_a2", "msg_u2", [tool("msg_a2", "read", { file_path: "/repo/a.ts" }, "ok")])
+    if (a2.info.role === "assistant") a2.info.finish = "tool-calls"
+    const boundary = compactionBoundary("msg_boundary")
+
+    const scoped = [u1, a1, u2, a2, boundary]
+    const selected = selectOverflowReplay(scoped, boundary.info.id)
+    expect(selected.replay).toBeUndefined()
+    expect(selected.messages).toEqual(scoped)
+    expect(selected.droppedReplayForNoHistory).toBe(false)
+  })
+
+  test("marks droppedReplayForNoHistory when no earlier user exists before an unanswered message", () => {
+    const u1 = user("msg_u1", "only user")
+    const boundary = compactionBoundary("msg_boundary")
+    const scoped = [u1, boundary]
+
+    const selected = selectOverflowReplay(scoped, boundary.info.id)
+    expect(selected.replay).toBeUndefined()
+    expect(selected.messages).toEqual(scoped)
+    expect(selected.droppedReplayForNoHistory).toBe(true)
+  })
+
+  test("does not replay a synthetic-only user message", () => {
+    const u1 = user("msg_u1", "earlier")
+    const syntheticUser: MessageV2.WithParts = {
+      ...user("msg_syn", "Continue if you have next steps"),
+      parts: [
+        {
+          id: PartID.ascending(),
+          sessionID,
+          messageID: MessageID.make("msg_syn"),
+          type: "text",
+          synthetic: true,
+          text: "Continue if you have next steps",
+        },
+      ],
+    }
+    const boundary = compactionBoundary("msg_boundary")
+    const scoped = [u1, syntheticUser, boundary]
+
+    const selected = selectOverflowReplay(scoped, boundary.info.id)
+    expect(selected.replay).toBeUndefined()
+    expect(selected.messages).toEqual(scoped)
+    expect(selected.droppedReplayForNoHistory).toBe(false)
+  })
 })

@@ -617,6 +617,8 @@ export const User = Base.extend({
   task_id: z.string().optional(),
   tools: z.record(z.string(), z.boolean()).optional(),
   provenance: Provenance.optional(),
+  /** Set on internal post-compaction replay messages; points to the original user message. */
+  replayOf: MessageID.zod.optional(),
 }).meta({
   ref: "UserMessage",
 })

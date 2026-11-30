@@ -2147,12 +2147,14 @@ it.live("provider-overflow compaction uses its configured model and keeps replay
       // the media file part (including source) verbatim.
       const after = yield* sessions.messages({ sessionID: chat.id })
       const userMessages = after.filter((message) => message.info.role === "user")
-      const originalFile = userMessages
-        .find((message) => message.info.id !== userMessages.at(-1)!.info.id && message.parts.some((part) => part.type === "file"))!
-        .parts.find((part) => part.type === "file")
+      const originalMsg = userMessages.find(
+        (message) => message.info.id !== userMessages.at(-1)!.info.id && message.parts.some((part) => part.type === "file"),
+      )!
+      const originalFile = originalMsg.parts.find((part) => part.type === "file")
       expect(originalFile?.type).toBe("file")
       if (originalFile?.type === "file") expect(originalFile.source).toEqual(imageSource)
       const replayed = userMessages.at(-1)!
+      expect(replayed.info.role === "user" && replayed.info.replayOf).toBe(originalMsg.info.id)
       expect(replayed.parts.some((part) => part.type === "text" && part.text.includes("[Attached image/png"))).toBe(false)
       const replayedFile = replayed.parts.find((part) => part.type === "file")
       expect(replayedFile?.type).toBe("file")
@@ -2188,6 +2190,128 @@ it.live("provider-overflow compaction uses its configured model and keeps replay
         agent: { compaction: { model: "test/gpt-5-test" } },
       }),
     },
+  ),
+)
+
+it.live("provider-overflow compaction does not replay an already-answered user turn and skips autocontinue when a new user arrived", () =>
+  provideTmpdirServer(
+    Effect.fnUntraced(function* ({ llm }) {
+      const prompt = yield* SessionPrompt.Service
+      const sessions = yield* Session.Service
+      const compaction = yield* SessionCompaction.Service
+      const chat = yield* sessions.create({ title: "Answered overflow compaction" })
+
+      // Turn 1
+      yield* prompt.prompt({
+        sessionID: chat.id,
+        agent: "build",
+        model: ref,
+        noReply: true,
+        parts: [{ type: "text", text: "first turn" }],
+      })
+      yield* llm.text("first reply")
+      yield* prompt.loop({ sessionID: chat.id })
+
+      // Turn 2 already produced substantive assistant progress before overflowing.
+      yield* prompt.prompt({
+        sessionID: chat.id,
+        agent: "build",
+        model: ref,
+        noReply: true,
+        parts: [{ type: "text", text: "second turn already in progress" }],
+      })
+      yield* llm.text("partial progress on second turn")
+      yield* prompt.loop({ sessionID: chat.id })
+
+      // Case A: overflow compaction with no new user arriving during compaction.
+      const boundaryA = yield* compaction.create({
+        sessionID: chat.id,
+        agent: "build",
+        model: ref,
+        auto: true,
+        overflow: true,
+        agentID: "main",
+      })
+      const snapA = yield* sessions.messages({ sessionID: chat.id, agentID: "main" })
+      yield* llm.text("summary including second turn")
+      expect(
+        yield* compaction.process({
+          parentID: boundaryA,
+          messages: snapA,
+          sessionID: chat.id,
+          auto: true,
+          overflow: true,
+          agentID: "main",
+        }),
+      ).toBe("continue")
+
+      const summaryReqA = (yield* llm.inputs).at(-1)!
+      expect(JSON.stringify(summaryReqA)).toContain("second turn already in progress")
+      expect(JSON.stringify(summaryReqA)).toContain("partial progress on second turn")
+
+      const afterA = yield* sessions.messages({ sessionID: chat.id, agentID: "main" })
+      const postBoundaryA = afterA.slice(afterA.findIndex((m) => m.info.id === boundaryA) + 1)
+      const postUsersA = postBoundaryA.filter((m) => m.info.role === "user")
+      expect(postUsersA).toHaveLength(1)
+      expect(postUsersA[0]!.info.role === "user" && postUsersA[0]!.info.replayOf).toBeUndefined()
+      const continueText = postUsersA[0]!.parts
+        .filter((p): p is MessageV2.TextPart => p.type === "text")
+        .map((p) => p.text)
+        .join("\n")
+      expect(continueText).toContain("Continue if you have next steps")
+      expect(continueText).not.toContain("large media attachments")
+
+      // Case B: overflow compaction while a new user steer arrives mid-compaction.
+      const boundaryB = yield* compaction.create({
+        sessionID: chat.id,
+        agent: "build",
+        model: ref,
+        auto: true,
+        overflow: true,
+        agentID: "main",
+      })
+      const snapB = yield* sessions.messages({ sessionID: chat.id, agentID: "main" })
+      const release = defer<void>()
+      yield* llm.hold("SUMMARY_WITH_STEER", release.promise)
+      const processing = yield* compaction
+        .process({
+          parentID: boundaryB,
+          messages: snapB,
+          sessionID: chat.id,
+          auto: true,
+          overflow: true,
+          agentID: "main",
+        })
+        .pipe(Effect.forkChild)
+      yield* llm.wait(4)
+
+      const steerUser = yield* sessions.updateMessage({
+        id: MessageID.ascending(),
+        sessionID: chat.id,
+        agentID: "main",
+        role: "user" as const,
+        time: { created: Date.now() },
+        agent: "build",
+        model: ref,
+      })
+      yield* sessions.updatePart({
+        id: PartID.ascending(),
+        sessionID: chat.id,
+        messageID: steerUser.id,
+        type: "text",
+        text: "steer arrived during compaction",
+      })
+
+      release.resolve(undefined)
+      expect(yield* Fiber.join(processing)).toBe("continue")
+
+      const afterB = yield* sessions.messages({ sessionID: chat.id, agentID: "main" })
+      const postBoundaryB = afterB.slice(afterB.findIndex((m) => m.info.id === boundaryB) + 1)
+      const postUsersB = postBoundaryB.filter((m) => m.info.role === "user")
+      // Only the arrived steer user should exist after boundaryB — no replayed old user and no synthetic autocontinue.
+      expect(postUsersB.map((m) => m.info.id)).toEqual([steerUser.id])
+    }),
+    { git: true, config: providerCfg },
   ),
 )
 

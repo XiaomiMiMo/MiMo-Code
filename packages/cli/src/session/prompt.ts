@@ -434,7 +434,13 @@ export function normalizeTitleInput(parts: readonly { type: string; text?: strin
 }
 
 function hasTitleInput(input: MessageV2.WithParts) {
-  return input.info.role === "user" && !input.info.provenance && (input.info.agentID ?? "main") === "main" && normalizeTitleInput(input.parts).hasInput
+  return (
+    input.info.role === "user" &&
+    !input.info.provenance &&
+    !input.info.replayOf &&
+    (input.info.agentID ?? "main") === "main" &&
+    normalizeTitleInput(input.parts).hasInput
+  )
 }
 
 function looksLikeToolCall(value: string) {

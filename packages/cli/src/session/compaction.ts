@@ -232,6 +232,55 @@ export function buildSummaryMessage(summary: string, trigger: CompactionTrigger,
   ].join("\n")
 }
 
+function isBoundaryUser(message: MessageV2.WithParts) {
+  return message.info.role === "user" && message.parts.some((p) => p.type === "compaction" || p.type === "checkpoint")
+}
+
+function isSyntheticOnlyUser(message: MessageV2.WithParts) {
+  return (
+    message.info.role === "user" &&
+    message.parts.length > 0 &&
+    message.parts.every((part) => part.type === "text" && part.synthetic === true)
+  )
+}
+
+function isSubstantiveAssistantReply(message: MessageV2.WithParts) {
+  if (message.info.role !== "assistant" || message.info.summary === true) return false
+  if (message.info.finish) return true
+  return message.parts.some(
+    (part) => part.type !== "step-start" && part.type !== "step-finish" && part.type !== "retry",
+  )
+}
+
+export function selectOverflowReplay(
+  scoped: MessageV2.WithParts[],
+  parentID: MessageID,
+): {
+  replay?: { info: MessageV2.User; parts: MessageV2.Part[] }
+  messages: MessageV2.WithParts[]
+  droppedReplayForNoHistory: boolean
+} {
+  const idx = scoped.findIndex((m) => m.info.id === parentID)
+  if (idx <= 0) return { messages: scoped, droppedReplayForNoHistory: false }
+  for (let i = idx - 1; i >= 0; i--) {
+    const msg = scoped[i]
+    if (msg.info.role !== "user" || isBoundaryUser(msg)) continue
+    if (isSyntheticOnlyUser(msg)) return { messages: scoped, droppedReplayForNoHistory: false }
+    if (scoped.slice(i + 1, idx).some(isSubstantiveAssistantReply)) {
+      return { messages: scoped, droppedReplayForNoHistory: false }
+    }
+    const prefix = scoped.slice(0, i)
+    const hasEarlierUser = prefix.some((m) => m.info.role === "user" && !isBoundaryUser(m))
+    if (!hasEarlierUser) return { messages: scoped, droppedReplayForNoHistory: true }
+    return {
+      replay: { info: msg.info, parts: msg.parts },
+      messages: prefix,
+      droppedReplayForNoHistory: false,
+    }
+  }
+  return { messages: scoped, droppedReplayForNoHistory: false }
+}
+
 export interface Interface {
   readonly isOverflow: (input: {
     tokens: MessageV2.Assistant["tokens"]
@@ -334,25 +383,12 @@ export const layer: Layer.Layer<
             parts: MessageV2.Part[]
           }
         | undefined
+      let droppedReplayForNoHistory = false
       if (input.overflow) {
-        const idx = scoped.findIndex((m) => m.info.id === input.parentID)
-        for (let i = idx - 1; i >= 0; i--) {
-          const msg = scoped[i]
-          if (msg.info.role === "user" && !msg.parts.some((p) => p.type === "compaction" || p.type === "checkpoint")) {
-            replay = { info: msg.info, parts: msg.parts }
-            messages = scoped.slice(0, i)
-            break
-          }
-        }
-        const hasContent =
-          replay &&
-          messages.some(
-            (m) => m.info.role === "user" && !m.parts.some((p) => p.type === "compaction" || p.type === "checkpoint"),
-          )
-        if (!hasContent) {
-          replay = undefined
-          messages = scoped
-        }
+        const selected = selectOverflowReplay(scoped, input.parentID)
+        replay = selected.replay
+        messages = selected.messages
+        droppedReplayForNoHistory = selected.droppedReplayForNoHistory
       }
 
       const agent = yield* agents.get("compaction")
@@ -521,12 +557,16 @@ export const layer: Layer.Layer<
       )
         return yield* rollback("Compaction produced no usable summary")
 
+      let hasArrivedUser = false
       if (compactionPart) {
         const current = yield* session.messages({
           sessionID: input.sessionID,
           agentID: input.agentID ?? "main",
         })
         const arrived = current.slice(snapshotLen).filter((message) => message.info.id !== msg.id)
+        hasArrivedUser = arrived.some(
+          (message) => message.info.role === "user" && !isBoundaryUser(message) && !isSyntheticOnlyUser(message),
+        )
         const tail = yield* buildTail({
           messages: arrived,
           model: parentModel,
@@ -567,6 +607,7 @@ export const layer: Layer.Layer<
             format: original.format,
             tools: original.tools,
             task_id: original.task_id,
+            replayOf: original.replayOf ?? original.id,
             system: promptConfig.system,
             systemMode: promptConfig.systemMode,
             harness: promptConfig.harness,
@@ -582,7 +623,7 @@ export const layer: Layer.Layer<
           }
         }
 
-        if (!replay) {
+        if (!replay && !hasArrivedUser) {
           const info = yield* provider.getProvider(userMessage.model.providerID)
           if (
             (yield* plugin.trigger(
@@ -613,7 +654,7 @@ export const layer: Layer.Layer<
               task_id: userMessage.task_id,
             })
             const text =
-              (input.overflow
+              (droppedReplayForNoHistory
                 ? "The previous request exceeded the provider's size limit due to large media attachments. The conversation was compacted and media files were removed from context. If the user was asking about attached images or files, explain that the attachments were too large to process and suggest they try again with smaller or fewer files.\n\n"
                 : "") +
               "Continue if you have next steps, or stop and ask for clarification if you are unsure how to proceed."
