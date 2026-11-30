@@ -2,7 +2,7 @@
 feature: compaction-replay-projection
 status: delivered
 updated: 2026-11-30
-source: fix/compaction-replay-projection
+source: https://github.com/XiaomiMiMo/MiMo-Code/pull/2887
 ---
 
 # Compaction Replay Projection
