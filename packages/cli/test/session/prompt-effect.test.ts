@@ -2193,13 +2193,13 @@ it.live("provider-overflow compaction uses its configured model and keeps replay
   ),
 )
 
-it.live("provider-overflow compaction does not replay an already-answered user turn and skips autocontinue when a new user arrived", () =>
+it.live("auto compaction skips autocontinue when a new user arrived during compaction and preserves replayOf on chained overflow replay", () =>
   provideTmpdirServer(
     Effect.fnUntraced(function* ({ llm }) {
       const prompt = yield* SessionPrompt.Service
       const sessions = yield* Session.Service
       const compaction = yield* SessionCompaction.Service
-      const chat = yield* sessions.create({ title: "Answered overflow compaction" })
+      const chat = yield* sessions.create({ title: "Compaction arrived steer and replayOf" })
 
       // Turn 1
       yield* prompt.prompt({
@@ -2212,78 +2212,27 @@ it.live("provider-overflow compaction does not replay an already-answered user t
       yield* llm.text("first reply")
       yield* prompt.loop({ sessionID: chat.id })
 
-      // Turn 2 already produced substantive assistant progress before overflowing.
-      yield* prompt.prompt({
-        sessionID: chat.id,
-        agent: "build",
-        model: ref,
-        noReply: true,
-        parts: [{ type: "text", text: "second turn already in progress" }],
-      })
-      yield* llm.text("partial progress on second turn")
-      yield* prompt.loop({ sessionID: chat.id })
-
-      // Case A: overflow compaction with no new user arriving during compaction.
+      // Case A: regular auto compaction (non-overflow) while a new user arrives mid-compaction.
       const boundaryA = yield* compaction.create({
         sessionID: chat.id,
         agent: "build",
         model: ref,
         auto: true,
-        overflow: true,
         agentID: "main",
       })
       const snapA = yield* sessions.messages({ sessionID: chat.id, agentID: "main" })
-      yield* llm.text("summary including second turn")
-      expect(
-        yield* compaction.process({
-          parentID: boundaryA,
-          messages: snapA,
-          sessionID: chat.id,
-          auto: true,
-          overflow: true,
-          agentID: "main",
-        }),
-      ).toBe("continue")
-
-      const summaryReqA = (yield* llm.inputs).at(-1)!
-      expect(JSON.stringify(summaryReqA)).toContain("second turn already in progress")
-      expect(JSON.stringify(summaryReqA)).toContain("partial progress on second turn")
-
-      const afterA = yield* sessions.messages({ sessionID: chat.id, agentID: "main" })
-      const postBoundaryA = afterA.slice(afterA.findIndex((m) => m.info.id === boundaryA) + 1)
-      const postUsersA = postBoundaryA.filter((m) => m.info.role === "user")
-      expect(postUsersA).toHaveLength(1)
-      expect(postUsersA[0]!.info.role === "user" && postUsersA[0]!.info.replayOf).toBeUndefined()
-      const continueText = postUsersA[0]!.parts
-        .filter((p): p is MessageV2.TextPart => p.type === "text")
-        .map((p) => p.text)
-        .join("\n")
-      expect(continueText).toContain("Continue if you have next steps")
-      expect(continueText).not.toContain("large media attachments")
-
-      // Case B: overflow compaction while a new user steer arrives mid-compaction.
-      const boundaryB = yield* compaction.create({
-        sessionID: chat.id,
-        agent: "build",
-        model: ref,
-        auto: true,
-        overflow: true,
-        agentID: "main",
-      })
-      const snapB = yield* sessions.messages({ sessionID: chat.id, agentID: "main" })
       const release = defer<void>()
       yield* llm.hold("SUMMARY_WITH_STEER", release.promise)
       const processing = yield* compaction
         .process({
-          parentID: boundaryB,
-          messages: snapB,
+          parentID: boundaryA,
+          messages: snapA,
           sessionID: chat.id,
           auto: true,
-          overflow: true,
           agentID: "main",
         })
         .pipe(Effect.forkChild)
-      yield* llm.wait(4)
+      yield* llm.wait(2)
 
       const steerUser = yield* sessions.updateMessage({
         id: MessageID.ascending(),
@@ -2305,11 +2254,46 @@ it.live("provider-overflow compaction does not replay an already-answered user t
       release.resolve(undefined)
       expect(yield* Fiber.join(processing)).toBe("continue")
 
+      const afterA = yield* sessions.messages({ sessionID: chat.id, agentID: "main" })
+      const postBoundaryA = afterA.slice(afterA.findIndex((m) => m.info.id === boundaryA) + 1)
+      const postUsersA = postBoundaryA.filter((m) => m.info.role === "user")
+      // Only the arrived steer user should exist after boundaryA — no synthetic autocontinue.
+      expect(postUsersA.map((m) => m.info.id)).toEqual([steerUser.id])
+
+      // Case B: subsequent overflow compaction replays the turn with replayOf pointing to original user.
+      yield* llm.text("steer reply")
+      yield* prompt.loop({ sessionID: chat.id })
+      const secondUser = yield* prompt.prompt({
+        sessionID: chat.id,
+        agent: "build",
+        model: ref,
+        noReply: true,
+        parts: [{ type: "text", text: "second request to replay" }],
+      })
+      const boundaryB = yield* compaction.create({
+        sessionID: chat.id,
+        agent: "build",
+        model: ref,
+        auto: true,
+        overflow: true,
+        agentID: "main",
+      })
+      const snapB = yield* sessions.messages({ sessionID: chat.id, agentID: "main" })
+      yield* llm.text("OVERFLOW_SUMMARY")
+      expect(
+        yield* compaction.process({
+          parentID: boundaryB,
+          messages: snapB,
+          sessionID: chat.id,
+          auto: true,
+          overflow: true,
+          agentID: "main",
+        }),
+      ).toBe("continue")
+
       const afterB = yield* sessions.messages({ sessionID: chat.id, agentID: "main" })
-      const postBoundaryB = afterB.slice(afterB.findIndex((m) => m.info.id === boundaryB) + 1)
-      const postUsersB = postBoundaryB.filter((m) => m.info.role === "user")
-      // Only the arrived steer user should exist after boundaryB — no replayed old user and no synthetic autocontinue.
-      expect(postUsersB.map((m) => m.info.id)).toEqual([steerUser.id])
+      const replayed = afterB.slice(afterB.findIndex((m) => m.info.id === boundaryB) + 1).find((m) => m.info.role === "user")
+      expect(replayed?.info.role === "user" && replayed.info.replayOf).toBe(secondUser.info.id)
     }),
     { git: true, config: providerCfg },
   ),

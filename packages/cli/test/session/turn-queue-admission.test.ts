@@ -957,7 +957,12 @@ describe("InboxController admission and claim acceptance without child execution
           const messages = yield* sessions.messages({ sessionID: session.id })
           expect(messages.some((m) => m.info.role === "assistant" && m.info.summary === true)).toBe(true)
           expect(
-            messages.some((m) => m.info.role === "user" && m.parts.some((p) => p.type === "text" && p.text === "OVERFLOW_USER_REQUEST")),
+            messages.some(
+              (m) =>
+                m.info.role === "user" &&
+                typeof m.info.replayOf === "string" &&
+                m.parts.some((p) => p.type === "text" && p.text === "OVERFLOW_USER_REQUEST"),
+            ),
           ).toBe(true)
           expect(result.info.role).toBe("assistant")
           if (result.info.role !== "assistant") throw new Error("assistant result missing")

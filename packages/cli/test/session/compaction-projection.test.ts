@@ -214,37 +214,20 @@ describe("selectOverflowReplay", () => {
     }
   }
 
-  test("replays the last user message when it has no substantive assistant reply", () => {
+  test("replays the last user message when earlier user history exists", () => {
     const u1 = user("msg_u1", "earlier")
     const a1 = assistant("msg_a1", "msg_u1", [{ id: PartID.ascending(), sessionID, messageID: MessageID.make("msg_a1"), type: "text", text: "done" }])
-    const u2 = user("msg_u2", "brand new request")
-    const emptyOverflowStep = assistant("msg_a2", "msg_u2", [
-      { id: PartID.ascending(), sessionID, messageID: MessageID.make("msg_a2"), type: "step-start" },
-    ])
-    const boundary = compactionBoundary("msg_boundary")
-
-    const selected = selectOverflowReplay([u1, a1, u2, emptyOverflowStep, boundary], boundary.info.id)
-    expect(selected.replay?.info.id).toBe(u2.info.id)
-    expect(selected.messages.map((m) => m.info.id)).toEqual([u1.info.id, a1.info.id])
-    expect(selected.droppedReplayForNoHistory).toBe(false)
-  })
-
-  test("skips replay and keeps full history when the last user message already has substantive work", () => {
-    const u1 = user("msg_u1", "earlier")
-    const a1 = assistant("msg_a1", "msg_u1", [])
-    const u2 = user("msg_u2", "multi-step task")
+    const u2 = user("msg_u2", "latest request")
     const a2 = assistant("msg_a2", "msg_u2", [tool("msg_a2", "read", { file_path: "/repo/a.ts" }, "ok")])
     if (a2.info.role === "assistant") a2.info.finish = "tool-calls"
     const boundary = compactionBoundary("msg_boundary")
 
-    const scoped = [u1, a1, u2, a2, boundary]
-    const selected = selectOverflowReplay(scoped, boundary.info.id)
-    expect(selected.replay).toBeUndefined()
-    expect(selected.messages).toEqual(scoped)
-    expect(selected.droppedReplayForNoHistory).toBe(false)
+    const selected = selectOverflowReplay([u1, a1, u2, a2, boundary], boundary.info.id)
+    expect(selected.replay?.info.id).toBe(u2.info.id)
+    expect(selected.messages.map((m) => m.info.id)).toEqual([u1.info.id, a1.info.id])
   })
 
-  test("marks droppedReplayForNoHistory when no earlier user exists before an unanswered message", () => {
+  test("skips replay when no earlier user exists before the last user message", () => {
     const u1 = user("msg_u1", "only user")
     const boundary = compactionBoundary("msg_boundary")
     const scoped = [u1, boundary]
@@ -252,7 +235,6 @@ describe("selectOverflowReplay", () => {
     const selected = selectOverflowReplay(scoped, boundary.info.id)
     expect(selected.replay).toBeUndefined()
     expect(selected.messages).toEqual(scoped)
-    expect(selected.droppedReplayForNoHistory).toBe(true)
   })
 
   test("does not replay a synthetic-only user message", () => {
@@ -276,6 +258,5 @@ describe("selectOverflowReplay", () => {
     const selected = selectOverflowReplay(scoped, boundary.info.id)
     expect(selected.replay).toBeUndefined()
     expect(selected.messages).toEqual(scoped)
-    expect(selected.droppedReplayForNoHistory).toBe(false)
   })
 })

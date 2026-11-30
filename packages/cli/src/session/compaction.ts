@@ -244,41 +244,28 @@ function isSyntheticOnlyUser(message: MessageV2.WithParts) {
   )
 }
 
-function isSubstantiveAssistantReply(message: MessageV2.WithParts) {
-  if (message.info.role !== "assistant" || message.info.summary === true) return false
-  if (message.info.finish) return true
-  return message.parts.some(
-    (part) => part.type !== "step-start" && part.type !== "step-finish" && part.type !== "retry",
-  )
-}
-
 export function selectOverflowReplay(
   scoped: MessageV2.WithParts[],
   parentID: MessageID,
 ): {
   replay?: { info: MessageV2.User; parts: MessageV2.Part[] }
   messages: MessageV2.WithParts[]
-  droppedReplayForNoHistory: boolean
 } {
   const idx = scoped.findIndex((m) => m.info.id === parentID)
-  if (idx <= 0) return { messages: scoped, droppedReplayForNoHistory: false }
+  if (idx <= 0) return { messages: scoped }
   for (let i = idx - 1; i >= 0; i--) {
     const msg = scoped[i]
     if (msg.info.role !== "user" || isBoundaryUser(msg)) continue
-    if (isSyntheticOnlyUser(msg)) return { messages: scoped, droppedReplayForNoHistory: false }
-    if (scoped.slice(i + 1, idx).some(isSubstantiveAssistantReply)) {
-      return { messages: scoped, droppedReplayForNoHistory: false }
-    }
+    if (isSyntheticOnlyUser(msg)) return { messages: scoped }
     const prefix = scoped.slice(0, i)
     const hasEarlierUser = prefix.some((m) => m.info.role === "user" && !isBoundaryUser(m))
-    if (!hasEarlierUser) return { messages: scoped, droppedReplayForNoHistory: true }
+    if (!hasEarlierUser) return { messages: scoped }
     return {
       replay: { info: msg.info, parts: msg.parts },
       messages: prefix,
-      droppedReplayForNoHistory: false,
     }
   }
-  return { messages: scoped, droppedReplayForNoHistory: false }
+  return { messages: scoped }
 }
 
 export interface Interface {
@@ -383,12 +370,10 @@ export const layer: Layer.Layer<
             parts: MessageV2.Part[]
           }
         | undefined
-      let droppedReplayForNoHistory = false
       if (input.overflow) {
         const selected = selectOverflowReplay(scoped, input.parentID)
         replay = selected.replay
         messages = selected.messages
-        droppedReplayForNoHistory = selected.droppedReplayForNoHistory
       }
 
       const agent = yield* agents.get("compaction")
@@ -654,7 +639,7 @@ export const layer: Layer.Layer<
               task_id: userMessage.task_id,
             })
             const text =
-              (droppedReplayForNoHistory
+              (input.overflow
                 ? "The previous request exceeded the provider's size limit due to large media attachments. The conversation was compacted and media files were removed from context. If the user was asking about attached images or files, explain that the attachments were too large to process and suggest they try again with smaller or fewer files.\n\n"
                 : "") +
               "Continue if you have next steps, or stop and ask for clarification if you are unsure how to proceed."
