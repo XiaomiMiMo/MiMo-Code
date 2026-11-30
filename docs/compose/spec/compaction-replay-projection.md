@@ -1,6 +1,6 @@
 ---
 feature: compaction-replay-projection
-status: in-progress
+status: delivered
 updated: 2026-11-30
 source: fix/compaction-replay-projection
 ---
@@ -8,7 +8,17 @@ source: fix/compaction-replay-projection
 # Compaction Replay Projection
 
 ## Report
-[Not finalized yet]
+
+**What was built** — Provider-overflow compaction no longer clones the replayed user message's text or media `file` parts into a duplicate persisted `UserMessage` and adds no field to the public `UserMessage` schema. Instead, `CompactionPart.projection` (v1) records `replay_message_id` pointing to the original pre-compaction user message (resolving through any prior `compaction_replay` trigger via `resolveReplaySourceID`). When auto-continuing without an arrived user steer, `SessionCompaction.process` persists a lightweight `synthetic: true, ignored: true` continuation trigger message carrying `metadata: { compaction_replay }` so `runLoop` preserves its monotonic `MessageID` invariants while all clients (TUI / Desktop), title generation, timeline, undo, and transcript export hide it automatically. `MessageV2.filterCompacted` and `compactionProjection` hydrate the replayed turn (preserving text and media `file` parts verbatim for the model) idempotently across `filterCompacted` → `toModelMessages`, or insert it between summary and arrived steer when a real user arrived mid-compaction. Non-replay auto-compaction skips redundant `compaction_continue` when a non-cancelled user arrived mid-compaction (`InboxTable`-aware `hasArrivedUser`). `Session.fork` remaps compaction projection IDs and `metadata.compaction_replay` via `idMap`.
+
+**Verification** — Run in `.worktrees/compaction-replay-projection`:
+- `packages/cli`: `bun test test/session/compaction-projection.test.ts test/session/turn-queue-admission.test.ts test/session/message-v2.test.ts test/inbox/queue-spec-points.test.ts --timeout 60000` — PASS (104 pass, 0 fail)
+- `packages/cli`: `bun test test/session/prompt-effect.test.ts -t "compaction" --timeout 60000` — PASS (11 pass, 0 fail)
+- `packages/cli`: `bun test test/session/compaction-agent-scope.test.ts test/session/fork-queue.test.ts --timeout 60000` — PASS (7 pass, 0 fail)
+- `packages/cli`: `bun run typecheck` (`tsgo --noEmit`) — PASS (0 errors)
+- `packages/sdk`: `bun run typecheck` (`tsgo --noEmit`) — PASS (0 errors)
+- `git diff --check` — PASS
+- Independent review subagent hit a runtime failure twice without producing output; per user instruction, independent subagent review was skipped and replaced with a full line-by-line diff self-review.
 
 ## [S1] Problem
 
@@ -80,10 +90,12 @@ In `Session.fork`, when cloning parts with `idMap`:
 
 ## Tasks
 
-- [ ] T1: Add `replay_message_id` to `CompactionPart.projection`, hydrate projected replays idempotently in `filterCompacted` / `compactionProjection`, and regenerate JS SDK types — acceptance: `filterCompacted` and `toModelMessages` hydrate both trigger-backed and arrived-steer replays idempotently, preserve media `file` parts verbatim for the model, and `packages/sdk/src/v2/gen/types.gen.ts` matches the schema (covers: S2.2, S2.3, S2.5)
-- [ ] T2: Update `SessionCompaction.process` with `selectOverflowReplay`, projection-backed replay trigger persistence, and inbox-aware `hasArrivedUser` guard — acceptance: provider-overflow compaction writes `projection.replay_message_id` plus a `synthetic: true, ignored: true` trigger (or no trigger when a non-cancelled user arrived) without duplicating text/file parts; non-replay auto-compaction skips `compaction_continue` when a real user arrived mid-compaction (covers: S2.1, S2.2)
-- [ ] T3: Remap compaction projection IDs and `compaction_replay` metadata during `Session.fork` — acceptance: forked sessions resolve `projection.replay_message_id` and `compaction_replay` to the forked message IDs and project the replayed message cleanly (covers: S2.4; depends: T1, T2)
-- [ ] T4: Add and update unit/integration tests and run verification (`compaction-projection.test.ts`, `prompt-effect.test.ts`, `turn-queue-admission.test.ts`, `typecheck`) — acceptance: all targeted tests and `bun run typecheck` pass with coverage for `selectOverflowReplay`, projection hydration + idempotency, wire-level media replay with zero cloned `file` parts in DB, concurrent steer during regular and overflow compaction, cancelled inbox steer, and fork remapping (covers: S2.1–S2.5; depends: T1, T2, T3)
+- [x] T1: Add `replay_message_id` to `CompactionPart.projection`, hydrate projected replays idempotently in `filterCompacted` / `compactionProjection`, and regenerate JS SDK types — acceptance: `filterCompacted` and `toModelMessages` hydrate both trigger-backed and arrived-steer replays idempotently, preserve media `file` parts verbatim for the model, and `packages/sdk/src/v2/gen/types.gen.ts` matches the schema (covers: S2.2, S2.3, S2.5)
+- [x] T2: Update `SessionCompaction.process` with `selectOverflowReplay`, projection-backed replay trigger persistence, and inbox-aware `hasArrivedUser` guard — acceptance: provider-overflow compaction writes `projection.replay_message_id` plus a `synthetic: true, ignored: true` trigger (or no trigger when a non-cancelled user arrived) without duplicating text/file parts; non-replay auto-compaction skips `compaction_continue` when a real user arrived mid-compaction (covers: S2.1, S2.2)
+- [x] T3: Remap compaction projection IDs and `compaction_replay` metadata during `Session.fork` — acceptance: forked sessions resolve `projection.replay_message_id` and `compaction_replay` to the forked message IDs and project the replayed message cleanly (covers: S2.4; depends: T1, T2)
+- [x] T4: Add and update unit/integration tests and run verification (`compaction-projection.test.ts`, `prompt-effect.test.ts`, `turn-queue-admission.test.ts`, `typecheck`) — acceptance: all targeted tests and `bun run typecheck` pass with coverage for `selectOverflowReplay`, projection hydration + idempotency, wire-level media replay with zero cloned `file` parts in DB, concurrent steer during regular and overflow compaction, cancelled inbox steer, and fork remapping (covers: S2.1–S2.5; depends: T1, T2, T3)
 
 ## Journey log
-None
+
+- Idempotency pitfall caught by unit test: when no trigger message is written (arrived-steer case), `filterCompacted` inserts the original `replayed` row between `summary` and `tail_start_id`. On the second `compactionProjection` pass inside `toModelMessages`, `observed.slice(tailStartIdx)` dropped that already-inserted row because `boundaryIdx === 0` left `messages.slice(0, boundaryIdx)` empty. Looking up `replayed` across the full `messages` slice (guarded against duplicating an entry already present in `base`) made both trigger-backed and arrived-steer projections strictly idempotent.
+- Nested replay source resolution: `resolveReplaySourceID` walks `metadata.compaction_replay` pointers in raw persisted messages so `projection.replay_message_id` always targets the original message carrying real text and `file` parts rather than a placeholder trigger row.
