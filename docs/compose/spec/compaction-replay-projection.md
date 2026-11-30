@@ -18,7 +18,7 @@ source: fix/compaction-replay-projection
 - `packages/cli`: `bun run typecheck` (`tsgo --noEmit`) — PASS (0 errors)
 - `packages/sdk`: `bun run typecheck` (`tsgo --noEmit`) — PASS (0 errors)
 - `git diff --check` — PASS
-- Independent review subagent hit a runtime failure twice without producing output; per user instruction, independent subagent review was skipped and replaced with a full line-by-line diff self-review.
+- Independent subagent review (`review-compaction-replay-3`) completed across Spec compliance, Correctness, and Codebase consistency with **0 critical findings** (4 minor non-blocking notes recorded).
 
 ## [S1] Problem
 
