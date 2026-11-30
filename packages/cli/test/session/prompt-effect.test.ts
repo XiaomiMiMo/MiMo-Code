@@ -2258,13 +2258,17 @@ it.live("provider-overflow compaction shrinks large tool outputs for summary and
       expect(summaryReqA).not.toContain("L".repeat(2_000))
 
       // Case B: if the summary call itself returns HTTP 400 overflow, fall back to a
-      // history-guided projection so the session keeps running instead of stranding.
+      // history-guided projection with an actionable message_id anchor so the session
+      // keeps running instead of stranding.
       yield* llm.text("after shrunk")
       yield* prompt.loop({ sessionID: chat.id })
-      yield* prompt.prompt({
+      const nextHugeUser = yield* prompt.prompt({
         sessionID: chat.id,
         agent: "build",
         model: ref,
+        format: { type: "json_schema", schema: { type: "object" }, retryCount: 2 },
+        tools: { read: true },
+        task_id: "task_fallback_check",
         noReply: true,
         parts: [{ type: "text", text: "next huge request" }],
       })
@@ -2296,19 +2300,34 @@ it.live("provider-overflow compaction shrinks large tool outputs for summary and
         (p): p is MessageV2.CompactionPart => p.type === "compaction",
       )
       expect(boundaryPartB?.projection?.summary).toContain("could not be summarized automatically")
-      expect(boundaryPartB?.projection?.summary).toContain("`history` tool")
+      expect(boundaryPartB?.projection?.summary).toContain('operation="around"')
+      expect(boundaryPartB?.projection?.summary).toContain(`message_id="${nextHugeUser.info.id}"`)
+      expect(boundaryPartB?.projection?.summary).toContain(chat.id)
 
       const summaryMsgB = afterB.find((m) => m.info.id === boundaryPartB?.projection?.summary_message_id)
       expect(summaryMsgB?.info.role).toBe("assistant")
       if (summaryMsgB?.info.role === "assistant") expect(summaryMsgB.info.error).toBeUndefined()
 
-      // Subsequent prompt.loop sends the fallback summary and completes cleanly.
-      yield* llm.text("RECOVERED_VIA_HISTORY")
+      // Synthetic continuation preserves format, tools, and task_id from the compacted turn.
+      const continueMsgB = afterB.at(-1)!
+      expect(continueMsgB.info.role).toBe("user")
+      if (continueMsgB.info.role === "user") {
+        expect(continueMsgB.info.format).toEqual({ type: "json_schema", schema: { type: "object" }, retryCount: 2 })
+        expect(continueMsgB.info.tools).toEqual({ read: true })
+        expect(continueMsgB.info.task_id).toBe("task_fallback_check")
+      }
+
+      // Subsequent prompt.loop sends the fallback summary with anchor ID and preserves json_schema format.
+      yield* llm.tool("StructuredOutput", { recovered: true })
       const loopResult = yield* prompt.loop({ sessionID: chat.id })
-      expect(loopResult.parts.some((p) => p.type === "text" && p.text === "RECOVERED_VIA_HISTORY")).toBe(true)
-      const recoveredReq = JSON.stringify((yield* llm.inputs).at(-1)!)
-      expect(recoveredReq).toContain("could not be summarized automatically")
-      expect(recoveredReq).toContain("`history` tool")
+      expect(loopResult.info.role).toBe("assistant")
+      if (loopResult.info.role === "assistant") {
+        expect(loopResult.info.structured).toEqual({ recovered: true })
+      }
+      const recoveredReq = (yield* llm.inputs).at(-1)!
+      const recoveredText = JSON.stringify(recoveredReq)
+      expect(recoveredText).toContain("could not be summarized automatically")
+      expect(recoveredText).toContain(nextHugeUser.info.id)
     }),
     { git: true, config: providerCfg },
   ),

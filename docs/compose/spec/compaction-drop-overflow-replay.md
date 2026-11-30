@@ -45,7 +45,7 @@ Remove the overflow user-replay mechanism completely so `provider-overflow` comp
 
 - When `compactionPart` is present and the summarization LLM call itself still returns `result === "overflow"` (even after `stripMedia` + `shrinkLargeToolResults`):
   - Do not roll back and strand the session.
-  - Clear `processor.message.error`, set `finish = "stop"` and `time.completed`, persist a fallback text part on the summary assistant message (`msg.id`) so `toModelMessages` retains the projected summary, and commit `compactionPart.projection` with the deterministic `buildFileManifest(history)` and a fallback summary instructing the model to inspect the latest user request and recent steps via the `history` tool before continuing.
+  - Clear `processor.message.error`, set `finish = "stop"` and `time.completed`, persist a fallback text part on the summary assistant message (`msg.id`) so `toModelMessages` retains the projected summary, and commit `compactionPart.projection` with the deterministic `buildFileManifest(history)` and a fallback summary instructing the model to call `history` with `operation="around"` and `message_id="<requestUser.info.id>"` (with session ID) to inspect the latest user request and recent steps before continuing.
   - Continue through the normal post-projection `input.auto` / `Event.Compacted` path and return `"continue"`.
 - Keep rollback behavior when `!compactionPart` or for other failure outcomes (`text-repeat`, `stop`, empty summary).
 

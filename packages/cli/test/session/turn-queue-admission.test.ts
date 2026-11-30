@@ -968,7 +968,9 @@ describe("InboxController admission and claim acceptance without child execution
           const inputs = yield* llm.inputs
           // Summary call includes the latest user turn and its completed tool step.
           const summaryReq = inputs[3] as { messages: { role: string; content: unknown }[] }
-          expect(JSON.stringify(summaryReq.messages)).toContain("OVERFLOW_USER_REQUEST")
+          const serializedSummaryReq = JSON.stringify(summaryReq.messages)
+          expect(serializedSummaryReq).toContain("OVERFLOW_USER_REQUEST")
+          expect(serializedSummaryReq).toContain("read")
           const last = inputs[4] as { messages: { role: string; content: unknown }[] }
           expect(JSON.stringify(last.messages)).toContain("COMPACT_SUMMARY_BODY")
           expect(JSON.stringify(last.messages)).toContain("Continue if you have next steps")

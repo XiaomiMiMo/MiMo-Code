@@ -222,8 +222,9 @@ function compactedToolCalls(messages: MessageV2.WithParts[]) {
   )
 }
 
-const OVERFLOW_SUMMARY_FALLBACK =
-  "Earlier conversation exceeded the model context limit and could not be summarized automatically. Use the `history` tool (for example `operation=around` or `operation=search`) on this session to inspect the latest user request and recent steps before continuing."
+function buildOverflowSummaryFallback(input: { sessionID: SessionID; messageID: MessageID }) {
+  return `Earlier conversation exceeded the model context limit and could not be summarized automatically. Call the \`history\` tool with \`operation="around"\` and \`message_id="${input.messageID}"\` (session \`${input.sessionID}\`) to inspect the latest user request and recent steps before continuing.`
+}
 
 function isSyntheticOnlyUser(message: MessageV2.WithParts) {
   return (
@@ -329,7 +330,7 @@ export const layer: Layer.Layer<
         ...parent.info,
         // The compaction agent owns its summarization prompt. The session's
         // extra system prompt is already persisted and will be restored on the
-        // replay/next user turn; injecting it here can change the summary task.
+        // next user turn; injecting it here can change the summary task.
         system: undefined,
         systemMode: undefined,
         harness: promptConfig.harness,
@@ -506,6 +507,10 @@ export const layer: Layer.Layer<
           parentID: input.parentID,
         })
         const now = Date.now()
+        const fallback = buildOverflowSummaryFallback({
+          sessionID: input.sessionID,
+          messageID: requestUser.info.id,
+        })
         processor.message.error = undefined
         processor.message.finish = "stop"
         processor.message.time.completed ??= now
@@ -515,10 +520,10 @@ export const layer: Layer.Layer<
           messageID: msg.id,
           sessionID: input.sessionID,
           type: "text",
-          text: OVERFLOW_SUMMARY_FALLBACK,
+          text: fallback,
           time: { start: now, end: now },
         })
-        fallbackSummary = OVERFLOW_SUMMARY_FALLBACK
+        fallbackSummary = fallback
         outcome = "continue"
       }
 
@@ -584,7 +589,7 @@ export const layer: Layer.Layer<
           if (states && states.length > 0) {
             return states.some((state) => state !== "cancelled" && state !== "rejected")
           }
-          return tailIDs.has(message.info.id)
+          return tailIDs.has(message.info.id) && message.info.id > msg.id
         })
         const summary =
           fallbackSummary ??
