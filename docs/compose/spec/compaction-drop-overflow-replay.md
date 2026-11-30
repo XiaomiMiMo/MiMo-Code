@@ -1,6 +1,6 @@
 ---
 feature: compaction-drop-overflow-replay
-status: in-progress
+status: delivered
 updated: 2026-11-30
 source: refactor/compaction-drop-overflow-replay
 ---
@@ -8,7 +8,15 @@ source: refactor/compaction-drop-overflow-replay
 # Drop Provider-Overflow Compaction User Replay
 
 ## Report
-[Not finalized yet]
+
+**What was built** — Removed the provider-overflow user-replay mechanism completely from `SessionCompaction.process` so `provider-overflow` compaction follows the same summarize + continue path as regular `automatic` compaction with zero schema/SDK changes and zero client changes. Overflow compaction now summarizes the full turn (including completed tool steps) after shrinking oversized tool results (`shrinkLargeToolResults`) and stripping media (`stripMedia: true`), preserves `format`/`tools`/`task_id` on `compaction_continue`, and skips `compaction_continue` when a non-cancelled user message arrived mid-compaction (`InboxTable`-aware `hasArrivedUser`). Updated `compaction.txt`, `buildSummaryMessage`, and overflow `compaction_continue` prompts to state factually that earlier messages and inline attachments were compacted and can be inspected via the `history` tool or file paths. Added an extreme fallback when the summarization call itself overflows: persists a minimal summary embedding an actionable `history` `operation="around"` + `message_id` anchor (plus deterministic `buildFileManifest`) and continues the turn instead of stranding the session.
+
+**Verification** — Run in `.worktrees/compaction-drop-overflow-replay` on HEAD `d9bc41a3`:
+- `packages/cli`: `bun test test/session/compaction-projection.test.ts test/session/turn-queue-admission.test.ts test/session/message-v2.test.ts test/inbox/queue-spec-points.test.ts test/session/compaction-agent-scope.test.ts --timeout 60000` — PASS (101 pass, 0 fail)
+- `packages/cli`: `bun test test/session/prompt-effect.test.ts -t "compaction" --timeout 60000` — PASS (11 pass, 0 fail)
+- `packages/cli`: `bun run typecheck` (`tsgo --noEmit`) — PASS (0 errors)
+- `git diff --check` — PASS
+- Independent review (`review-drop-replay` → fix `d9bc41a3` → `review-drop-replay-2`): PASS (0 critical, 0 major, 0 minor findings).
 
 ## [S1] Problem
 
@@ -67,9 +75,11 @@ Remove the overflow user-replay mechanism completely so `provider-overflow` comp
 
 ## Tasks
 
-- [ ] T1: Remove overflow replay in `compaction.ts`, apply `shrinkLargeToolResults` on overflow summary input, add summary-overflow fallback projection + inbox-aware `hasArrivedUser`, and update `compaction.txt` / `buildSummaryMessage` / `compaction_continue` — acceptance: provider-overflow compaction summarizes the full turn without cloning any user message, falls back to a history-guided projection if the summary call itself overflows, and skips `compaction_continue` when a non-cancelled user arrived mid-compaction (covers: S2.1–S2.4)
-- [ ] T2: Update overflow compaction tests (`prompt-effect.test.ts`, `turn-queue-admission.test.ts`, `compaction-projection.test.ts`) and add regression tests for summary-overflow fallback, `shrinkLargeToolResults` on overflow summary input, and arrived/cancelled steer handling — acceptance: all new and updated assertions verify zero cloned user bubbles, full-turn summarization, fallback continuity on summary 400, and arrived-steer gating (covers: S2.1–S2.4; depends: T1)
-- [ ] T3: Run verification suites (`compaction-projection`, `turn-queue-admission`, `message-v2`, `queue-spec-points`, `prompt-effect -t compaction`, `compaction-agent-scope`, `typecheck`, `git diff --check`) — acceptance: all commands pass with 0 failures and 0 type errors (covers: S2.1–S2.4; depends: T1, T2)
+- [x] T1: Remove overflow replay in `compaction.ts`, apply `shrinkLargeToolResults` on overflow summary input, add summary-overflow fallback projection + inbox-aware `hasArrivedUser`, and update `compaction.txt` / `buildSummaryMessage` / `compaction_continue` — acceptance: provider-overflow compaction summarizes the full turn without cloning any user message, falls back to a history-guided projection if the summary call itself overflows, and skips `compaction_continue` when a non-cancelled user arrived mid-compaction (covers: S2.1–S2.4)
+- [x] T2: Update overflow compaction tests (`prompt-effect.test.ts`, `turn-queue-admission.test.ts`, `compaction-projection.test.ts`) and add regression tests for summary-overflow fallback, `shrinkLargeToolResults` on overflow summary input, and arrived/cancelled steer handling — acceptance: all new and updated assertions verify zero cloned user bubbles, full-turn summarization, fallback continuity on summary 400, and arrived-steer gating (covers: S2.1–S2.4; depends: T1)
+- [x] T3: Run verification suites (`compaction-projection`, `turn-queue-admission`, `message-v2`, `queue-spec-points`, `prompt-effect -t compaction`, `compaction-agent-scope`, `typecheck`, `git diff --check`) — acceptance: all commands pass with 0 failures and 0 type errors (covers: S2.1–S2.4; depends: T1, T2)
 
 ## Journey log
-None
+
+- Independent review caught that `history` `operation="around"` strictly requires a `message_id` anchor (and `operation="search"` requires non-empty query tokens). Changed the summary-overflow fallback from a static string to `buildOverflowSummaryFallback({ sessionID, messageID: requestUser.info.id })` so the model can immediately call `history` around the compacted user turn.
+- Tightened the non-inbox branch of `hasArrivedUser` to require `message.info.id > msg.id` so a direct-persisted message racing before summary allocation cannot cause `classifyAssistantStep` to exit prematurely on `lastUser.id < summary.id`.
