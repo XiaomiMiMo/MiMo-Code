@@ -139,9 +139,10 @@ describe("compaction projection", () => {
     expect(shrunk.state.metadata.compaction_tail_shrunk_tokens).toBe(10_000)
   })
 
-  test("summary wrapper records trigger and tail presence without an unreadable transcript path", () => {
+  test("summary wrapper records trigger, history retrieval guidance, and tail presence without an unreadable transcript path", () => {
     const message = buildSummaryMessage("## Goal\nShip it", "provider-overflow", true)
     expect(message).toContain('trigger="provider-overflow"')
+    expect(message).toContain("`history` tool")
     expect(message).toContain("Complete API rounds")
     expect(message).toContain("## Goal")
     expect(message).not.toContain("transcript-path")
