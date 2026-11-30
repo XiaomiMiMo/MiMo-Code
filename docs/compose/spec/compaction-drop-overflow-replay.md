@@ -2,7 +2,7 @@
 feature: compaction-drop-overflow-replay
 status: delivered
 updated: 2026-11-30
-source: refactor/compaction-drop-overflow-replay
+source: https://github.com/XiaomiMiMo/MiMo-Code/pull/2888
 ---
 
 # Drop Provider-Overflow Compaction User Replay
