@@ -1,6 +1,12 @@
 import { describe, expect, test } from "bun:test"
 import { Effect } from "effect"
-import { buildFileManifest, buildSummaryMessage, buildTail, shrinkLargeToolResults } from "../../src/session/compaction"
+import {
+  buildFileManifest,
+  buildSummaryMessage,
+  buildTail,
+  selectOverflowReplay,
+  shrinkLargeToolResults,
+} from "../../src/session/compaction"
 import { Token } from "../../src/util"
 import { MessageV2 } from "../../src/session/message-v2"
 import { MessageID, PartID, SessionID } from "../../src/session/schema"
@@ -182,4 +188,233 @@ test("tail budgets native Responses images using the parent adapter", async () =
     messages,
   )
   expect(await Effect.runPromise(buildTail({ messages, model, budget, languageProvider: "openai.chat" }))).toEqual([])
+})
+
+describe("selectOverflowReplay", () => {
+  function compactionBoundary(id: string): MessageV2.WithParts {
+    return {
+      info: {
+        id: MessageID.make(id),
+        sessionID,
+        role: "user",
+        time: { created: 3 },
+        agent: "build",
+        model: { providerID: ProviderID.make("test"), modelID: ModelID.make("test") },
+      },
+      parts: [
+        {
+          id: PartID.ascending(),
+          sessionID,
+          messageID: MessageID.make(id),
+          type: "compaction",
+          auto: true,
+          overflow: true,
+        },
+      ],
+    }
+  }
+
+  test("replays the last user message when earlier user history exists", () => {
+    const u1 = user("msg_u1", "earlier")
+    const a1 = assistant("msg_a1", "msg_u1", [
+      { id: PartID.ascending(), sessionID, messageID: MessageID.make("msg_a1"), type: "text", text: "done" },
+    ])
+    const u2 = user("msg_u2", "latest request")
+    const a2 = assistant("msg_a2", "msg_u2", [tool("msg_a2", "read", { file_path: "/repo/a.ts" }, "ok")])
+    if (a2.info.role === "assistant") a2.info.finish = "tool-calls"
+    const boundary = compactionBoundary("msg_boundary")
+
+    const selected = selectOverflowReplay([u1, a1, u2, a2, boundary], boundary.info.id)
+    expect(selected.replay?.info.id).toBe(u2.info.id)
+    expect(selected.messages.map((m) => m.info.id)).toEqual([u1.info.id, a1.info.id])
+  })
+
+  test("skips replay when no earlier user exists before the last user message", () => {
+    const u1 = user("msg_u1", "only user")
+    const boundary = compactionBoundary("msg_boundary")
+    const scoped = [u1, boundary]
+
+    const selected = selectOverflowReplay(scoped, boundary.info.id)
+    expect(selected.replay).toBeUndefined()
+    expect(selected.messages).toEqual(scoped)
+  })
+
+  test("does not replay a synthetic-only user message", () => {
+    const u1 = user("msg_u1", "earlier")
+    const syntheticUser: MessageV2.WithParts = {
+      ...user("msg_syn", "Continue if you have next steps"),
+      parts: [
+        {
+          id: PartID.ascending(),
+          sessionID,
+          messageID: MessageID.make("msg_syn"),
+          type: "text",
+          synthetic: true,
+          text: "Continue if you have next steps",
+        },
+      ],
+    }
+    const boundary = compactionBoundary("msg_boundary")
+    const scoped = [u1, syntheticUser, boundary]
+
+    const selected = selectOverflowReplay(scoped, boundary.info.id)
+    expect(selected.replay).toBeUndefined()
+    expect(selected.messages).toEqual(scoped)
+  })
+})
+
+describe("projection replay hydration", () => {
+  function projectedBoundary(id: string, summaryID: string, replayID: string, tail?: { start: string; end: string }): MessageV2.WithParts {
+    return {
+      info: {
+        id: MessageID.make(id),
+        sessionID,
+        role: "user",
+        time: { created: 3 },
+        agent: "build",
+        model: { providerID: ProviderID.make("test"), modelID: ModelID.make("test") },
+      },
+      parts: [
+        {
+          id: PartID.ascending(),
+          sessionID,
+          messageID: MessageID.make(id),
+          type: "compaction",
+          auto: true,
+          overflow: true,
+          projection: {
+            version: 1,
+            summary_message_id: MessageID.make(summaryID),
+            summary: buildSummaryMessage("Summary body", "provider-overflow", Boolean(tail)),
+            trigger: "provider-overflow",
+            replay_message_id: MessageID.make(replayID),
+            ...(tail ? { tail_start_id: MessageID.make(tail.start), tail_end_id: MessageID.make(tail.end) } : {}),
+          },
+        },
+      ],
+    }
+  }
+
+  test("filterCompacted hydrates trigger message with original text and media and is idempotent under toModelMessages", async () => {
+    const u1 = user("msg_01", "earlier")
+    const u2: MessageV2.WithParts = {
+      ...user("msg_02", "inspect image"),
+      parts: [
+        {
+          id: PartID.ascending(),
+          sessionID,
+          messageID: MessageID.make("msg_02"),
+          type: "text",
+          text: "inspect image",
+        },
+        {
+          id: PartID.ascending(),
+          sessionID,
+          messageID: MessageID.make("msg_02"),
+          type: "file",
+          mime: "image/png",
+          filename: "sample.png",
+          url: "data:image/png;base64,AQID",
+        },
+      ],
+    }
+    const boundary = projectedBoundary("msg_03", "msg_04", "msg_02")
+    const summary = assistant("msg_04", "msg_03", [
+      { id: PartID.ascending(), sessionID, messageID: MessageID.make("msg_04"), type: "text", text: "Summary body" },
+    ])
+    if (summary.info.role === "assistant") summary.info.summary = true
+    const trigger: MessageV2.WithParts = {
+      ...user("msg_05", ""),
+      parts: [
+        {
+          id: PartID.ascending(),
+          sessionID,
+          messageID: MessageID.make("msg_05"),
+          type: "text",
+          synthetic: true,
+          ignored: true,
+          metadata: { compaction_replay: "msg_02" },
+          text: "",
+        },
+        {
+          id: PartID.ascending(),
+          sessionID,
+          messageID: MessageID.make("msg_05"),
+          type: "text",
+          synthetic: true,
+          text: "<system-reminder>env</system-reminder>",
+        },
+      ],
+    }
+
+    const full = [u1, u2, boundary, summary, trigger]
+    // filterCompacted consumes reverse-chronological order.
+    const filtered = MessageV2.filterCompacted([...full].reverse())
+    expect(filtered.map((m) => m.info.id)).toEqual([boundary.info.id, summary.info.id, trigger.info.id])
+    const hydrated = filtered[2]!
+    expect(hydrated.parts.some((p) => p.type === "text" && p.text === "inspect image")).toBe(true)
+    expect(hydrated.parts.some((p) => p.type === "file" && p.filename === "sample.png")).toBe(true)
+    expect(hydrated.parts.some((p) => p.type === "text" && p.text === "<system-reminder>env</system-reminder>")).toBe(true)
+    expect(hydrated.parts.some((p) => p.type === "text" && p.metadata?.compaction_replay)).toBe(false)
+
+    // Idempotent when passed through toModelMessages (which calls compactionProjection again).
+    const model = ProviderTest.model()
+    model.capabilities.input.image = true
+    const fromFiltered = await MessageV2.toModelMessages(filtered, model)
+    const fromFull = await MessageV2.toModelMessages(full, model)
+    expect(fromFiltered).toEqual(fromFull)
+    const serialized = JSON.stringify(fromFiltered)
+    expect(serialized).toContain("inspect image")
+    expect(serialized).toContain("AQID")
+    expect(serialized).toContain("env")
+  })
+
+  test("inserts replayed turn between summary and arrived steer when no trigger exists", async () => {
+    const u1 = user("msg_01", "earlier")
+    const u2 = user("msg_02", "original request")
+    const boundary = projectedBoundary("msg_03", "msg_04", "msg_02", { start: "msg_05", end: "msg_05" })
+    const summary = assistant("msg_04", "msg_03", [
+      { id: PartID.ascending(), sessionID, messageID: MessageID.make("msg_04"), type: "text", text: "Summary body" },
+    ])
+    if (summary.info.role === "assistant") summary.info.summary = true
+    const steer = user("msg_05", "arrived steer")
+
+    const full = [u1, u2, boundary, summary, steer]
+    const filtered = MessageV2.filterCompacted([...full].reverse())
+    expect(filtered.map((m) => m.info.id)).toEqual([boundary.info.id, summary.info.id, u2.info.id, steer.info.id])
+
+    const model = ProviderTest.model()
+    const fromFiltered = await MessageV2.toModelMessages(filtered, model)
+    const fromFull = await MessageV2.toModelMessages(full, model)
+    expect(fromFiltered).toEqual(fromFull)
+  })
+
+  test("falls back silently when replay_message_id target is missing", async () => {
+    const boundary = projectedBoundary("msg_03", "msg_04", "msg_missing")
+    const summary = assistant("msg_04", "msg_03", [
+      { id: PartID.ascending(), sessionID, messageID: MessageID.make("msg_04"), type: "text", text: "Summary body" },
+    ])
+    if (summary.info.role === "assistant") summary.info.summary = true
+    const trigger: MessageV2.WithParts = {
+      ...user("msg_05", ""),
+      parts: [
+        {
+          id: PartID.ascending(),
+          sessionID,
+          messageID: MessageID.make("msg_05"),
+          type: "text",
+          synthetic: true,
+          ignored: true,
+          metadata: { compaction_replay: "msg_missing" },
+          text: "",
+        },
+      ],
+    }
+
+    const filtered = MessageV2.filterCompacted([trigger, summary, boundary])
+    expect(filtered.map((m) => m.info.id)).toEqual([boundary.info.id, summary.info.id, trigger.info.id])
+    const modelMessages = await MessageV2.toModelMessages(filtered, ProviderTest.model())
+    expect(modelMessages).toHaveLength(1)
+    expect(JSON.stringify(modelMessages)).toContain("Summary body")
+  })
 })

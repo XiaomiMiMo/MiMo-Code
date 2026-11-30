@@ -385,6 +385,9 @@ export const CompactionPart = PartBase.extend({
       // post-compaction traffic and always stay live.
       tail_start_id: MessageID.zod.optional(),
       tail_end_id: MessageID.zod.optional(),
+      // Original pre-compaction user message replayed after provider-overflow
+      // compaction via projection rather than cloning its parts into storage.
+      replay_message_id: MessageID.zod.optional(),
       compacted_tool_calls: z
         .array(
           z.object({
@@ -788,46 +791,80 @@ function compactionProjection(messages: WithParts[]) {
   if (!projection) return messages
 
   const after = messages.slice(boundaryIdx + 1)
-  if (!projection.tail_end_id) return messages.slice(boundaryIdx)
+  const base = (() => {
+    if (!projection.tail_end_id) return messages.slice(boundaryIdx)
 
-  const tailEndIdx = after.findIndex((message) => message.info.id === projection.tail_end_id)
-  if (tailEndIdx < 0) return messages.slice(boundaryIdx)
+    const tailEndIdx = after.findIndex((message) => message.info.id === projection.tail_end_id)
+    if (tailEndIdx < 0) return messages.slice(boundaryIdx)
 
-  const observed = after.slice(0, tailEndIdx + 1)
-  const summary = after.find((message) => message.info.id === projection.summary_message_id)
-  const tailStartIdx = projection.tail_start_id
-    ? observed.findIndex((message) => message.info.id === projection.tail_start_id)
-    : -1
-  const compacted = new Map((projection.compacted_tool_calls ?? []).map((item) => [item.call_id, item.tokens]))
-  const shrink = (message: WithParts): WithParts => ({
-    info: message.info,
-    parts: message.parts.map((part) => {
-      if (part.type !== "tool" || part.state.status !== "completed") return part
-      const tokens = compacted.get(part.callID)
-      if (tokens === undefined) return part
-      return {
-        ...part,
-        state: {
-          ...part.state,
-          output: `[Tool result omitted during compaction: ${tokens} tokens. Re-run "${part.tool}" if this result is needed.]`,
-          providerOutput: undefined,
-          attachments: undefined,
-        },
-      }
-    }),
-  })
+    const observed = after.slice(0, tailEndIdx + 1)
+    const summary = after.find((message) => message.info.id === projection.summary_message_id)
+    const tailStartIdx = projection.tail_start_id
+      ? observed.findIndex((message) => message.info.id === projection.tail_start_id)
+      : -1
+    const compacted = new Map((projection.compacted_tool_calls ?? []).map((item) => [item.call_id, item.tokens]))
+    const shrink = (message: WithParts): WithParts => ({
+      info: message.info,
+      parts: message.parts.map((part) => {
+        if (part.type !== "tool" || part.state.status !== "completed") return part
+        const tokens = compacted.get(part.callID)
+        if (tokens === undefined) return part
+        return {
+          ...part,
+          state: {
+            ...part.state,
+            output: `[Tool result omitted during compaction: ${tokens} tokens. Re-run "${part.tool}" if this result is needed.]`,
+            providerOutput: undefined,
+            attachments: undefined,
+          },
+        }
+      }),
+    })
 
-  return [
-    boundary,
-    ...(summary ? [summary] : []),
-    ...(tailStartIdx < 0
-      ? []
-      : observed
-          .slice(tailStartIdx)
-          .filter((message) => message.info.id !== projection.summary_message_id)
-          .map(shrink)),
-    ...after.slice(tailEndIdx + 1).filter((message) => message.info.id !== projection.summary_message_id),
-  ]
+    return [
+      boundary,
+      ...(summary ? [summary] : []),
+      ...(tailStartIdx < 0
+        ? []
+        : observed
+            .slice(tailStartIdx)
+            .filter((message) => message.info.id !== projection.summary_message_id)
+            .map(shrink)),
+      ...after.slice(tailEndIdx + 1).filter((message) => message.info.id !== projection.summary_message_id),
+    ]
+  })()
+
+  if (!projection.replay_message_id) return base
+  const replayed = messages.find((message) => message.info.id === projection.replay_message_id)
+  if (!replayed) return base
+
+  const replayParts = replayed.parts.filter((part) => part.type !== "compaction" && part.type !== "checkpoint")
+  const triggerIdx = base.findIndex(
+    (message, idx) =>
+      idx > 0 &&
+      message.info.role === "user" &&
+      message.parts.some((part) => part.type === "text" && part.metadata?.compaction_replay === projection.replay_message_id),
+  )
+  if (triggerIdx >= 0) {
+    const trigger = base[triggerIdx]
+    const next = [...base]
+    next[triggerIdx] = {
+      info: trigger.info,
+      parts: [
+        ...replayParts,
+        ...trigger.parts.filter(
+          (part) => !(part.type === "text" && part.metadata?.compaction_replay === projection.replay_message_id),
+        ),
+      ],
+    }
+    return next
+  }
+
+  if (base.some((message, idx) => idx > 0 && message.info.id === projection.replay_message_id)) return base
+
+  const summaryIdx = base.findIndex((message) => message.info.id === projection.summary_message_id)
+  const insertAt = summaryIdx >= 0 ? summaryIdx + 1 : 1
+  return [...base.slice(0, insertAt), { info: replayed.info, parts: replayParts }, ...base.slice(insertAt)]
 }
 
 const Cursor = z.object({
@@ -1533,12 +1570,25 @@ export function get(input: { sessionID: SessionID; messageID: MessageID }): With
 
 export function filterCompacted(msgs: Iterable<WithParts>) {
   const result = [] as WithParts[]
+  let replayID: MessageID | undefined
+  let replayed: WithParts | undefined
   for (const msg of msgs) {
-    result.push(msg)
-    if (msg.info.role === "user" && msg.parts.some((p) => p.type === "checkpoint" || p.type === "compaction")) break
+    if (!replayID) {
+      result.push(msg)
+      if (msg.info.role === "user" && msg.parts.some((p) => p.type === "checkpoint" || p.type === "compaction")) {
+        const compactionPart = msg.parts.find(
+          (p): p is CompactionPart => p.type === "compaction" && p.projection?.version === 1,
+        )
+        replayID = compactionPart?.projection?.replay_message_id
+        if (!replayID) break
+      }
+    } else if (msg.info.id === replayID) {
+      replayed = msg
+      break
+    }
   }
   result.reverse()
-  return compactionProjection(result)
+  return compactionProjection(replayed ? [replayed, ...result] : result)
 }
 
 /**

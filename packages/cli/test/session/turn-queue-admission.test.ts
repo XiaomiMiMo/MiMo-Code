@@ -956,9 +956,17 @@ describe("InboxController admission and claim acceptance without child execution
           expect(yield* llm.calls).toBe(5)
           const messages = yield* sessions.messages({ sessionID: session.id })
           expect(messages.some((m) => m.info.role === "assistant" && m.info.summary === true)).toBe(true)
-          expect(
-            messages.some((m) => m.info.role === "user" && m.parts.some((p) => p.type === "text" && p.text === "OVERFLOW_USER_REQUEST")),
-          ).toBe(true)
+          const overflowUsers = messages.filter(
+            (m) => m.info.role === "user" && m.parts.some((p) => p.type === "text" && !p.synthetic && p.text === "OVERFLOW_USER_REQUEST"),
+          )
+          // Persisted history keeps only the original user message — no cloned duplicate bubble.
+          expect(overflowUsers).toHaveLength(1)
+          const compactionPart = messages
+            .flatMap((m) => m.parts)
+            .find((p) => p.type === "compaction")
+          expect(compactionPart?.type === "compaction" && compactionPart.projection?.replay_message_id).toBe(
+            overflowUsers[0]!.info.id,
+          )
           expect(result.info.role).toBe("assistant")
           if (result.info.role !== "assistant") throw new Error("assistant result missing")
           expect(result.info.error).toBeUndefined()

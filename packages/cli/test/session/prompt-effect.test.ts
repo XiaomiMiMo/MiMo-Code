@@ -2143,24 +2143,39 @@ it.live("provider-overflow compaction uses its configured model and keeps replay
       }
       expect(JSON.stringify(request)).not.toContain(mcpErrorImage)
 
-      // The prompt path persists `source`; the replayed user message must keep
-      // the media file part (including source) verbatim.
+      // The prompt path persists `source`; overflow compaction projects the
+      // original message without cloning text or media file parts into storage.
       const after = yield* sessions.messages({ sessionID: chat.id })
       const userMessages = after.filter((message) => message.info.role === "user")
-      const originalFile = userMessages
-        .find((message) => message.info.id !== userMessages.at(-1)!.info.id && message.parts.some((part) => part.type === "file"))!
-        .parts.find((part) => part.type === "file")
+      const originalMsg = userMessages.find((message) => message.parts.some((part) => part.type === "file"))!
+      const originalFile = originalMsg.parts.find((part) => part.type === "file")
       expect(originalFile?.type).toBe("file")
       if (originalFile?.type === "file") expect(originalFile.source).toEqual(imageSource)
-      const replayed = userMessages.at(-1)!
-      expect(replayed.parts.some((part) => part.type === "text" && part.text.includes("[Attached image/png"))).toBe(false)
-      const replayedFile = replayed.parts.find((part) => part.type === "file")
-      expect(replayedFile?.type).toBe("file")
-      expect(replayedFile?.source).toEqual(imageSource)
-      if (replayedFile?.type === "file") {
-        expect(replayedFile.mime).toBe("image/png")
-        expect(replayedFile.filename).toBe("large.png")
-        expect(replayedFile.url).toBe(mcpErrorImageURL)
+
+      const boundary = userMessages.find((message) => message.parts.some((part) => part.type === "compaction"))!
+      const compactionPart = boundary.parts.find((part): part is MessageV2.CompactionPart => part.type === "compaction")!
+      expect(compactionPart.projection?.replay_message_id).toBe(originalMsg.info.id)
+
+      const trigger = userMessages.at(-1)!
+      expect(trigger.info.id).not.toBe(originalMsg.info.id)
+      expect(trigger.parts.some((part) => part.type === "file")).toBe(false)
+      expect(trigger.parts.every((part) => part.type === "text" && part.synthetic === true && part.ignored === true)).toBe(true)
+      expect(
+        trigger.parts.some((part) => part.type === "text" && part.metadata?.compaction_replay === originalMsg.info.id),
+      ).toBe(true)
+
+      // Projection hydrates the trigger message with the original media file part verbatim.
+      const projected = yield* MessageV2.filterCompactedEffect(chat.id)
+      const hydrated = projected.at(-1)!
+      expect(hydrated.info.id).toBe(trigger.info.id)
+      expect(hydrated.parts.some((part) => part.type === "text" && part.text.includes("[Attached image/png"))).toBe(false)
+      const hydratedFile = hydrated.parts.find((part) => part.type === "file")
+      expect(hydratedFile?.type).toBe("file")
+      expect(hydratedFile?.source).toEqual(imageSource)
+      if (hydratedFile?.type === "file") {
+        expect(hydratedFile.mime).toBe("image/png")
+        expect(hydratedFile.filename).toBe("large.png")
+        expect(hydratedFile.url).toBe(mcpErrorImageURL)
       }
 
       // The next model turn for the replayed message sends the image on the wire.
@@ -2188,6 +2203,298 @@ it.live("provider-overflow compaction uses its configured model and keeps replay
         agent: { compaction: { model: "test/gpt-5-test" } },
       }),
     },
+  ),
+)
+
+it.live("auto compaction skips autocontinue when a real user arrives mid-compaction, but keeps it when the arrived inbox input is cancelled", () =>
+  provideTmpdirServer(
+    Effect.fnUntraced(function* ({ llm }) {
+      const prompt = yield* SessionPrompt.Service
+      const sessions = yield* Session.Service
+      const compaction = yield* SessionCompaction.Service
+      const chat = yield* sessions.create({ title: "Compaction arrived steer guard" })
+
+      yield* prompt.prompt({
+        sessionID: chat.id,
+        agent: "build",
+        model: ref,
+        noReply: true,
+        parts: [{ type: "text", text: "first turn" }],
+      })
+      yield* llm.text("first reply")
+      yield* prompt.loop({ sessionID: chat.id })
+
+      // Case A: non-cancelled user arrives mid-compaction → no synthetic compaction_continue.
+      const boundaryA = yield* compaction.create({
+        sessionID: chat.id,
+        agent: "build",
+        model: ref,
+        auto: true,
+        agentID: "main",
+      })
+      const snapA = yield* sessions.messages({ sessionID: chat.id, agentID: "main" })
+      const releaseA = defer<void>()
+      yield* llm.hold("SUMMARY_WITH_STEER", releaseA.promise)
+      const procA = yield* compaction
+        .process({
+          parentID: boundaryA,
+          messages: snapA,
+          sessionID: chat.id,
+          auto: true,
+          agentID: "main",
+        })
+        .pipe(Effect.forkChild)
+      yield* llm.wait(2)
+
+      const steerUser = yield* sessions.updateMessage({
+        id: MessageID.ascending(),
+        sessionID: chat.id,
+        agentID: "main",
+        role: "user" as const,
+        time: { created: Date.now() },
+        agent: "build",
+        model: ref,
+      })
+      yield* sessions.updatePart({
+        id: PartID.ascending(),
+        sessionID: chat.id,
+        messageID: steerUser.id,
+        type: "text",
+        text: "steer arrived during compaction",
+      })
+
+      releaseA.resolve(undefined)
+      expect(yield* Fiber.join(procA)).toBe("continue")
+
+      const afterA = yield* sessions.messages({ sessionID: chat.id, agentID: "main" })
+      const postUsersA = afterA
+        .slice(afterA.findIndex((m) => m.info.id === boundaryA) + 1)
+        .filter((m) => m.info.role === "user")
+      expect(postUsersA.map((m) => m.info.id)).toEqual([steerUser.id])
+
+      // Case B: arrived user whose inbox receipt is already cancelled → compaction_continue is still injected.
+      yield* llm.text("steer reply")
+      yield* prompt.loop({ sessionID: chat.id })
+      const boundaryB = yield* compaction.create({
+        sessionID: chat.id,
+        agent: "build",
+        model: ref,
+        auto: true,
+        agentID: "main",
+      })
+      const snapB = yield* sessions.messages({ sessionID: chat.id, agentID: "main" })
+      const releaseB = defer<void>()
+      yield* llm.hold("SUMMARY_WITH_CANCELLED_STEER", releaseB.promise)
+      const procB = yield* compaction
+        .process({
+          parentID: boundaryB,
+          messages: snapB,
+          sessionID: chat.id,
+          auto: true,
+          agentID: "main",
+        })
+        .pipe(Effect.forkChild)
+      yield* llm.wait(4)
+
+      const cancelledUser = yield* sessions.updateMessage({
+        id: MessageID.ascending(),
+        sessionID: chat.id,
+        agentID: "main",
+        role: "user" as const,
+        time: { created: Date.now() },
+        agent: "build",
+        model: ref,
+      })
+      yield* sessions.updatePart({
+        id: PartID.ascending(),
+        sessionID: chat.id,
+        messageID: cancelledUser.id,
+        type: "text",
+        text: "cancelled steer",
+      })
+      const now = Date.now()
+      Database.use((db) =>
+        db
+          .insert(InboxTable)
+          .values({
+            id: `inbox_${cancelledUser.id}`,
+            receiver_session_id: chat.id,
+            receiver_actor_id: "main",
+            type: "prompt",
+            input_message_id: cancelledUser.id,
+            state: "cancelled",
+            outcome: "never_ran",
+            epoch: 0,
+            consumed: false,
+            idempotency_key: "",
+            created_at: now,
+            time_updated: now,
+          })
+          .run(),
+      )
+
+      releaseB.resolve(undefined)
+      expect(yield* Fiber.join(procB)).toBe("continue")
+
+      const afterB = yield* sessions.messages({ sessionID: chat.id, agentID: "main" })
+      const postUsersB = afterB
+        .slice(afterB.findIndex((m) => m.info.id === boundaryB) + 1)
+        .filter((m) => m.info.role === "user")
+      expect(
+        postUsersB.some((m) => m.parts.some((p) => p.type === "text" && p.metadata?.compaction_continue === true)),
+      ).toBe(true)
+    }),
+    { git: true, config: providerCfg },
+  ),
+)
+
+it.live("overflow compaction with arrived steer projects replay before steer and Session.fork remaps projection IDs", () =>
+  provideTmpdirServer(
+    Effect.fnUntraced(function* ({ llm }) {
+      const prompt = yield* SessionPrompt.Service
+      const sessions = yield* Session.Service
+      const compaction = yield* SessionCompaction.Service
+      const chat = yield* sessions.create({ title: "Overflow steer and fork projection" })
+
+      // Turn 1
+      yield* prompt.prompt({
+        sessionID: chat.id,
+        agent: "build",
+        model: ref,
+        noReply: true,
+        parts: [{ type: "text", text: "first turn" }],
+      })
+      yield* llm.text("first reply")
+      yield* prompt.loop({ sessionID: chat.id })
+
+      // Turn 2 triggers overflow compaction while a steer arrives mid-compaction.
+      const overflowUser = yield* prompt.prompt({
+        sessionID: chat.id,
+        agent: "build",
+        model: ref,
+        noReply: true,
+        parts: [{ type: "text", text: "ORIGINAL_OVERFLOW_PROMPT" }],
+      })
+      const boundaryA = yield* compaction.create({
+        sessionID: chat.id,
+        agent: "build",
+        model: ref,
+        auto: true,
+        overflow: true,
+        agentID: "main",
+      })
+      const snapA = yield* sessions.messages({ sessionID: chat.id, agentID: "main" })
+      const release = defer<void>()
+      yield* llm.hold("OVERFLOW_SUMMARY_WITH_STEER", release.promise)
+      const proc = yield* compaction
+        .process({
+          parentID: boundaryA,
+          messages: snapA,
+          sessionID: chat.id,
+          auto: true,
+          overflow: true,
+          agentID: "main",
+        })
+        .pipe(Effect.forkChild)
+      yield* llm.wait(2)
+
+      const steerUser = yield* sessions.updateMessage({
+        id: MessageID.ascending(),
+        sessionID: chat.id,
+        agentID: "main",
+        role: "user" as const,
+        time: { created: Date.now() },
+        agent: "build",
+        model: ref,
+      })
+      yield* sessions.updatePart({
+        id: PartID.ascending(),
+        sessionID: chat.id,
+        messageID: steerUser.id,
+        type: "text",
+        text: "MID_COMPACTION_STEER",
+      })
+
+      release.resolve(undefined)
+      expect(yield* Fiber.join(proc)).toBe("continue")
+
+      // No trigger message persisted when steer arrived; projection points to overflowUser.
+      const afterA = yield* sessions.messages({ sessionID: chat.id, agentID: "main" })
+      const postUsersA = afterA
+        .slice(afterA.findIndex((m) => m.info.id === boundaryA) + 1)
+        .filter((m) => m.info.role === "user")
+      expect(postUsersA.map((m) => m.info.id)).toEqual([steerUser.id])
+      const boundaryPartA = afterA
+        .find((m) => m.info.id === boundaryA)!
+        .parts.find((p): p is MessageV2.CompactionPart => p.type === "compaction")!
+      expect(boundaryPartA.projection?.replay_message_id).toBe(overflowUser.info.id)
+
+      // Next model call sees original overflow request before the arrived steer.
+      yield* llm.text("ANSWER_BOTH")
+      yield* prompt.loop({ sessionID: chat.id })
+      const nextReq = JSON.stringify((yield* llm.inputs).at(-1)!)
+      const origIdx = nextReq.indexOf("ORIGINAL_OVERFLOW_PROMPT")
+      const steerIdx = nextReq.indexOf("MID_COMPACTION_STEER")
+      expect(origIdx).toBeGreaterThan(-1)
+      expect(steerIdx).toBeGreaterThan(origIdx)
+
+      // Turn 3: trigger-backed overflow compaction, then fork and verify ID remapping.
+      const thirdUser = yield* prompt.prompt({
+        sessionID: chat.id,
+        agent: "build",
+        model: ref,
+        noReply: true,
+        parts: [{ type: "text", text: "FORK_REPLAY_REQUEST" }],
+      })
+      const boundaryB = yield* compaction.create({
+        sessionID: chat.id,
+        agent: "build",
+        model: ref,
+        auto: true,
+        overflow: true,
+        agentID: "main",
+      })
+      const snapB = yield* sessions.messages({ sessionID: chat.id, agentID: "main" })
+      yield* llm.text("SECOND_OVERFLOW_SUMMARY")
+      expect(
+        yield* compaction.process({
+          parentID: boundaryB,
+          messages: snapB,
+          sessionID: chat.id,
+          auto: true,
+          overflow: true,
+          agentID: "main",
+        }),
+      ).toBe("continue")
+
+      const forked = yield* sessions.fork({ sessionID: chat.id })
+      const forkedMsgs = yield* sessions.messages({ sessionID: forked.id, agentID: "main" })
+      const forkedOriginal = forkedMsgs.find(
+        (m) => m.info.role === "user" && m.parts.some((p) => p.type === "text" && p.text === "FORK_REPLAY_REQUEST"),
+      )!
+      expect(forkedOriginal.info.id).not.toBe(thirdUser.info.id)
+
+      const forkedBoundary = forkedMsgs.findLast(
+        (m) => m.info.role === "user" && m.parts.some((p) => p.type === "compaction"),
+      )!
+      const forkedCompaction = forkedBoundary.parts.find(
+        (p): p is MessageV2.CompactionPart => p.type === "compaction",
+      )!
+      expect(forkedCompaction.projection?.replay_message_id).toBe(forkedOriginal.info.id)
+
+      const forkedTrigger = forkedMsgs.at(-1)!
+      expect(
+        forkedTrigger.parts.some(
+          (p) => p.type === "text" && p.metadata?.compaction_replay === forkedOriginal.info.id,
+        ),
+      ).toBe(true)
+
+      const forkedProjected = yield* MessageV2.filterCompactedEffect(forked.id)
+      const forkedHydrated = forkedProjected.at(-1)!
+      expect(forkedHydrated.info.id).toBe(forkedTrigger.info.id)
+      expect(forkedHydrated.parts.some((p) => p.type === "text" && p.text === "FORK_REPLAY_REQUEST")).toBe(true)
+    }),
+    { git: true, config: providerCfg },
   ),
 )
 

@@ -1568,6 +1568,7 @@ export type CompactionPart = {
     trigger: "manual" | "automatic" | "provider-overflow"
     tail_start_id?: string
     tail_end_id?: string
+    replay_message_id?: string
     compacted_tool_calls?: Array<{
       call_id: string
       tokens: number

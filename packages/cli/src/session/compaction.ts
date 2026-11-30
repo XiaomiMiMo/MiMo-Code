@@ -22,6 +22,9 @@ import { NamedError } from "@mimo-ai/shared/util/error"
 import path from "path"
 import { SessionPrefixSnapshot } from "./prefix-snapshot"
 import { mediaToolKind } from "@/tool/media-kind"
+import { Database, and, eq, inArray } from "@/storage"
+import { InboxTable } from "@/inbox/inbox.sql"
+import { isBoundaryUser } from "./tail-digest"
 
 const log = Log.create({ service: "session.compaction" })
 
@@ -232,6 +235,54 @@ export function buildSummaryMessage(summary: string, trigger: CompactionTrigger,
   ].join("\n")
 }
 
+function isSyntheticOnlyUser(message: MessageV2.WithParts) {
+  return (
+    message.info.role === "user" &&
+    message.parts.length > 0 &&
+    message.parts.every((part) => part.type === "text" && part.synthetic === true)
+  )
+}
+
+function resolveReplaySourceID(messages: MessageV2.WithParts[], messageID: MessageID): MessageID {
+  const seen = new Set<MessageID>()
+  let current = messageID
+  while (!seen.has(current)) {
+    seen.add(current)
+    const raw = messages.find((message) => message.info.id === current)
+    const target = raw?.parts.find(
+      (part): part is MessageV2.TextPart =>
+        part.type === "text" && typeof part.metadata?.compaction_replay === "string",
+    )?.metadata?.compaction_replay
+    if (typeof target !== "string") break
+    current = MessageID.make(target)
+  }
+  return current
+}
+
+export function selectOverflowReplay(
+  scoped: MessageV2.WithParts[],
+  parentID: MessageID,
+): {
+  replay?: { info: MessageV2.User; parts: MessageV2.Part[] }
+  messages: MessageV2.WithParts[]
+} {
+  const idx = scoped.findIndex((m) => m.info.id === parentID)
+  if (idx <= 0) return { messages: scoped }
+  for (let i = idx - 1; i >= 0; i--) {
+    const msg = scoped[i]
+    if (msg.info.role !== "user" || isBoundaryUser(msg)) continue
+    if (isSyntheticOnlyUser(msg)) return { messages: scoped }
+    const prefix = scoped.slice(0, i)
+    const hasEarlierUser = prefix.some((m) => m.info.role === "user" && !isBoundaryUser(m))
+    if (!hasEarlierUser) return { messages: scoped }
+    return {
+      replay: { info: msg.info, parts: msg.parts },
+      messages: prefix,
+    }
+  }
+  return { messages: scoped }
+}
+
 export interface Interface {
   readonly isOverflow: (input: {
     tokens: MessageV2.Assistant["tokens"]
@@ -335,24 +386,9 @@ export const layer: Layer.Layer<
           }
         | undefined
       if (input.overflow) {
-        const idx = scoped.findIndex((m) => m.info.id === input.parentID)
-        for (let i = idx - 1; i >= 0; i--) {
-          const msg = scoped[i]
-          if (msg.info.role === "user" && !msg.parts.some((p) => p.type === "compaction" || p.type === "checkpoint")) {
-            replay = { info: msg.info, parts: msg.parts }
-            messages = scoped.slice(0, i)
-            break
-          }
-        }
-        const hasContent =
-          replay &&
-          messages.some(
-            (m) => m.info.role === "user" && !m.parts.some((p) => p.type === "compaction" || p.type === "checkpoint"),
-          )
-        if (!hasContent) {
-          replay = undefined
-          messages = scoped
-        }
+        const selected = selectOverflowReplay(scoped, input.parentID)
+        replay = selected.replay
+        messages = selected.messages
       }
 
       const agent = yield* agents.get("compaction")
@@ -521,6 +557,8 @@ export const layer: Layer.Layer<
       )
         return yield* rollback("Compaction produced no usable summary")
 
+      const replaySourceID = replay ? resolveReplaySourceID(input.messages, replay.info.id) : undefined
+      let hasArrivedUser = false
       if (compactionPart) {
         const current = yield* session.messages({
           sessionID: input.sessionID,
@@ -531,6 +569,48 @@ export const layer: Layer.Layer<
           messages: arrived,
           model: parentModel,
           languageProvider: (yield* provider.getLanguage(parentModel)).provider,
+        })
+        const arrivedUsers = arrived.filter(
+          (message) =>
+            message.info.role === "user" &&
+            !isBoundaryUser(message) &&
+            !isSyntheticOnlyUser(message) &&
+            !message.info.provenance,
+        )
+        const tailIDs = new Set(tail.map((message) => message.info.id))
+        const receiptStates = new Map<MessageID, string[]>()
+        if (arrivedUsers.length > 0) {
+          const rows = yield* Effect.sync(() =>
+            Database.use((db) =>
+              db
+                .select({ id: InboxTable.input_message_id, state: InboxTable.state })
+                .from(InboxTable)
+                .where(
+                  and(
+                    eq(InboxTable.receiver_session_id, input.sessionID),
+                    eq(InboxTable.receiver_actor_id, input.agentID ?? "main"),
+                    inArray(
+                      InboxTable.input_message_id,
+                      arrivedUsers.map((message) => message.info.id),
+                    ),
+                  ),
+                )
+                .all(),
+            ),
+          )
+          for (const row of rows) {
+            if (!row.id) continue
+            const states = receiptStates.get(row.id) ?? []
+            states.push(row.state)
+            receiptStates.set(row.id, states)
+          }
+        }
+        hasArrivedUser = arrivedUsers.some((message) => {
+          const states = receiptStates.get(message.info.id)
+          if (states && states.length > 0) {
+            return states.some((state) => state !== "cancelled" && state !== "rejected")
+          }
+          return tailIDs.has(message.info.id)
         })
         const summary = MessageV2.parts(msg.id)
           .filter((part): part is MessageV2.TextPart => part.type === "text")
@@ -547,6 +627,7 @@ export const layer: Layer.Layer<
             trigger,
             tail_start_id: tail.at(0)?.info.id,
             tail_end_id: arrived.at(-1)?.info.id,
+            ...(replaySourceID ? { replay_message_id: replaySourceID } : {}),
             compacted_tool_calls: compactedToolCalls(tail),
           },
         })
@@ -554,7 +635,7 @@ export const layer: Layer.Layer<
       }
 
       if (result === "continue" && input.auto) {
-        if (replay) {
+        if (replay && !hasArrivedUser) {
           const original = replay.info
           const replayMsg = yield* session.updateMessage({
             id: MessageID.ascending(),
@@ -571,18 +652,36 @@ export const layer: Layer.Layer<
             systemMode: promptConfig.systemMode,
             harness: promptConfig.harness,
           })
-          for (const part of replay.parts) {
-            if (part.type === "compaction") continue
+          if (compactionPart && replaySourceID) {
+            const now = Date.now()
             yield* session.updatePart({
-              ...part,
               id: PartID.ascending(),
               messageID: replayMsg.id,
               sessionID: input.sessionID,
+              type: "text",
+              synthetic: true,
+              ignored: true,
+              metadata: { compaction_replay: replaySourceID },
+              text: "",
+              time: {
+                start: now,
+                end: now,
+              },
             })
+          } else {
+            for (const part of replay.parts) {
+              if (part.type === "compaction") continue
+              yield* session.updatePart({
+                ...part,
+                id: PartID.ascending(),
+                messageID: replayMsg.id,
+                sessionID: input.sessionID,
+              })
+            }
           }
         }
 
-        if (!replay) {
+        if (!replay && !hasArrivedUser) {
           const info = yield* provider.getProvider(userMessage.model.providerID)
           if (
             (yield* plugin.trigger(

@@ -904,6 +904,25 @@ export const layer: Layer.Layer<Service, never, Bus.Service | Storage.Service | 
           SyncEvent.run(MessageV2.Event.Updated, { sessionID: session.id, info })
           for (const part of msg.parts) {
             const copy = { ...structuredClone(part), id: PartID.ascending(), messageID: info.id, sessionID: session.id }
+            if (copy.type === "compaction" && copy.projection) {
+              copy.projection = {
+                ...copy.projection,
+                summary_message_id: idMap.get(copy.projection.summary_message_id) ?? copy.projection.summary_message_id,
+                ...(copy.projection.tail_start_id
+                  ? { tail_start_id: idMap.get(copy.projection.tail_start_id) ?? copy.projection.tail_start_id }
+                  : {}),
+                ...(copy.projection.tail_end_id
+                  ? { tail_end_id: idMap.get(copy.projection.tail_end_id) ?? copy.projection.tail_end_id }
+                  : {}),
+                ...(copy.projection.replay_message_id
+                  ? { replay_message_id: idMap.get(copy.projection.replay_message_id) ?? copy.projection.replay_message_id }
+                  : {}),
+              }
+            }
+            if (copy.type === "text" && typeof copy.metadata?.compaction_replay === "string") {
+              const mapped = idMap.get(MessageID.make(copy.metadata.compaction_replay))
+              if (mapped) copy.metadata = { ...copy.metadata, compaction_replay: mapped }
+            }
             if (copy.type === "tool") {
               const source = tx.select().from(PartTable).where(eq(PartTable.id, part.id)).get()
               if (source) {
