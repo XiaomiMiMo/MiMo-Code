@@ -1569,9 +1569,9 @@ export const layer = Layer.effect(
     })
 
     const removeAuth = Effect.fn("MCP.removeAuth")(function* (mcpName: string) {
-      yield* auth.remove(mcpName)
       McpOAuthCallback.cancelPending(mcpName)
       pendingOAuthTransports.delete(mcpName)
+      yield* auth.remove(mcpName)
       log.info("removed oauth credentials", { mcpName })
     })
 
