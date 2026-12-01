@@ -509,6 +509,20 @@ describe("filesystem", () => {
       if (process.platform !== "win32") expect((await fs.stat(filepath)).mode & 0o777).toBe(0o600)
     })
 
+    test("releases the input stream when the destination is a directory", async () => {
+      await using tmp = await tmpdir()
+      const destination = path.join(tmp.path, "archive")
+      await fs.mkdir(destination)
+      const { Readable } = await import("stream")
+      const stream = Readable.from(["new content"])
+
+      const result = await Filesystem.writeStream(destination, stream).catch((error: unknown) => error)
+
+      expect(result).toBeInstanceOf(Error)
+      expect(stream.destroyed).toBe(true)
+      expect(await fs.readdir(tmp.path)).toEqual(["archive"])
+    })
+
     test.skipIf(process.platform === "win32")("writes through an existing symlink", async () => {
       await using tmp = await tmpdir()
       const target = path.join(tmp.path, "target.txt")

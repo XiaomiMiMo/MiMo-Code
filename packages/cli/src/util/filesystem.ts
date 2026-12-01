@@ -15,7 +15,7 @@ import { constants, createWriteStream, existsSync, statSync } from "fs"
 import { realpathSync } from "fs"
 import { dirname, isAbsolute, join, relative, resolve as pathResolve, win32 } from "path"
 import { Readable } from "stream"
-import { pipeline } from "stream/promises"
+import { finished, pipeline } from "stream/promises"
 import { Glob } from "@mimo-ai/shared/util/glob"
 
 // Fast sync version for metadata checks
@@ -98,35 +98,39 @@ export async function writeStream(
   stream: ReadableStream<Uint8Array> | Readable,
   mode?: number,
 ): Promise<void> {
-  let target = p
-  let existing = await lstat(p).catch((e) => {
-    if (isEnoent(e)) return undefined
-    throw e
-  })
-  if (existing?.isSymbolicLink()) {
-    target = await realpath(p)
-    existing = await statFile(target)
-  }
-  if (existing) {
-    if (!existing.isFile()) throw new Error("Expected a regular file")
-    await access(target, constants.W_OK)
-  }
-
-  const dir = dirname(target)
-  if (!existsSync(dir)) {
-    await mkdir(dir, { recursive: true })
-  }
-
-  const staging = await mkdtemp(join(dir, ".write-stream-"))
-  const stagedFile = join(staging, "download")
+  const nodeStream = stream instanceof ReadableStream ? Readable.fromWeb(stream as any) : stream
+  // Observe input errors during staging setup, before pipeline takes ownership.
+  void finished(nodeStream, { cleanup: true, writable: false }).catch(() => {})
+  let staging: string | undefined
   try {
-    const nodeStream = stream instanceof ReadableStream ? Readable.fromWeb(stream as any) : stream
+    let target = p
+    let existing = await lstat(p).catch((e) => {
+      if (isEnoent(e)) return undefined
+      throw e
+    })
+    if (existing?.isSymbolicLink()) {
+      target = await realpath(p)
+      existing = await statFile(target)
+    }
+    if (existing) {
+      if (!existing.isFile()) throw new Error("Expected a regular file")
+      await access(target, constants.W_OK)
+    }
+
+    const dir = dirname(target)
+    if (!existsSync(dir)) {
+      await mkdir(dir, { recursive: true })
+    }
+
+    staging = await mkdtemp(join(dir, ".write-stream-"))
+    const stagedFile = join(staging, "download")
     await pipeline(nodeStream, createWriteStream(stagedFile))
     const permissions = mode || (existing ? existing.mode & 0o777 : undefined)
     if (permissions != null) await chmod(stagedFile, permissions)
     await rename(stagedFile, target)
   } finally {
-    await rm(staging, { recursive: true, force: true })
+    if (!nodeStream.destroyed && !nodeStream.readableEnded) nodeStream.destroy()
+    if (staging) await rm(staging, { recursive: true, force: true })
   }
 }
 
