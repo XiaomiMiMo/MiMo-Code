@@ -32,7 +32,7 @@ export interface ActorPromptOps {
 const id = "actor"
 
 const MODEL_PARAM_DESCRIPTION =
-  "(optional) Model for this subagent: a model group name (e.g. ultra/standard/lite) or a literal provider/model (e.g. mimo-v2.5-pro). Overrides the agent's configured model; defaults to the agent's model, else the parent's. If no model_groups are configured, the tier names resolve to the default model. To discover valid provider/model values (e.g. a vision-capable model for image tasks), run `actor models` (or `actor models --vision`)."
+  "Omit this field unless the user or active skill/workflow explicitly requires an override. Without it, use the subagent's configured model or inherit the parent turn's provider and model. For an override, pass a full provider/model (e.g. test/model) or an explicitly requested model group (e.g. lite). If a specific model is requested but the intended provider is unclear, ask the user before spawning; the same model can be billed differently across providers. `actor models` lists configured candidates, not verified availability."
 
 export const ActorTool = Tool.define(
   id,
@@ -200,7 +200,7 @@ export const ActorTool = Tool.define(
       })
 
       const modelsSchema = z.strictObject({
-        action: z.literal("models"),
+        action: z.literal("models").describe("List configured model candidates. A listed model can still fail when called; listing is not an availability check or a reason to override the subagent's model."),
         vision: z.boolean().optional().describe("(optional) If true, list only vision-capable models (models that accept image input)."),
         limit: z.number().int().positive().optional().describe("(optional) Max number of models to return. Default 50."),
       })
@@ -418,11 +418,11 @@ export const ActorTool = Tool.define(
           const limit = op.limit ?? 50
           const shown = ordered.slice(0, limit)
           const lines = shown.map((m) => `${m.providerID}/${m.id}${m.capabilities.input.image ? " (vision)" : ""}`)
-          const header = op.vision ? `Vision-capable models` : `Available models`
-          const more = ordered.length > shown.length ? `\n… and ${ordered.length - shown.length} more (raise --limit)` : ""
+          const header = op.vision ? "Configured vision-capable model candidates" : "Configured model candidates"
+          const more = ordered.length > shown.length ? `\n… and ${ordered.length - shown.length} more (raise limit)` : ""
           const output = shown.length === 0
             ? (op.vision ? "No vision-capable models are configured. Configure a vision model or use an OCR tool." : "No models are configured.")
-            : `${header} (${shown.length} of ${ordered.length}):\n${lines.join("\n")}${more}\nPass any of these to actor --model.`
+            : `${header} (${shown.length} of ${ordered.length}):\n${lines.join("\n")}${more}\nA listed model can still fail when called (for example, due to access, credentials, or quota). Only specify a model when the user or active skill/workflow explicitly requires an override.`
           return { title: header, output, metadata: { count: shown.length, total: ordered.length, vision: !!op.vision } as Record<string, any> }
         }
 

@@ -132,6 +132,24 @@ function ctxFor(sessionID: SessionID) {
   }
 }
 
+it.live("actor description and launch schemas tell the model when to omit an override", () =>
+  provideTmpdirInstance(() =>
+    Effect.gen(function* () {
+      const def = yield* (yield* ActorTool).init()
+      expect(def.description).toContain("Omit `model` by default")
+      expect(def.description).toContain("billed differently")
+
+      for (const action of ["spawn", "run"] as const) {
+        const schema = def.parameters.shape.operation.options.find((option) => option.shape.action.value === action)
+        const description = schema && "model" in schema.shape ? schema.shape.model.description : undefined
+        expect(description).toContain("Omit this field unless the user or active skill/workflow explicitly requires an override")
+        expect(description).toContain("ask the user before spawning")
+        expect(description).toContain("billed differently")
+      }
+    }),
+  ),
+)
+
 describe("actor tool — models action", () => {
   it.live(
     "models lists all configured models (both refs, vision tagged)",
@@ -144,6 +162,7 @@ describe("actor tool — models action", () => {
         const result = yield* def.execute({ operation: { action: "models" } }, ctxFor(chat.id))
 
         expect(result.output).toContain(visionRef)
+        expect(result.output).toContain("A listed model can still fail when called")
         expect(result.output).toContain(textRef)
         expect(result.output).toContain(`${visionRef} (vision)`)
         expect(result.metadata.count).toBe(3)
@@ -163,6 +182,7 @@ describe("actor tool — models action", () => {
         const result = yield* def.execute({ operation: { action: "models", vision: true } }, ctxFor(chat.id))
 
         expect(result.output).toContain(visionRef)
+        expect(result.output).toContain("A listed model can still fail when called")
         expect(result.output).toContain(inHouseVisionRef)
         expect(result.output).not.toContain(textRef)
         expect(result.metadata.count).toBe(2)

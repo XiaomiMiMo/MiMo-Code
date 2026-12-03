@@ -88,12 +88,12 @@ function define<ID extends string>(id: ID, kind: MediaKind) {
         }
         const preferred = yield* provider.getVisionModel().pipe(Effect.orElseSucceed(() => undefined))
         const preferredRef = preferred ? `${preferred.providerID}/${preferred.id}` : undefined
-        const dispatch = preferredRef
-          ? `dispatch a vision-capable subagent: actor run <type> "<desc>" "analyze the image at ${filepath}" --model ${preferredRef} (run \`actor models --vision\` for the full list)`
-          : `no vision-capable model is configured — ask the user to configure one or use an OCR tool`
         return [
           `Cannot read image "${name}" — the current model has no vision support, so its visual content is unavailable.`,
-          `If you need to understand the image visually, ${dispatch}.`,
+          `Use a subagent already configured for vision without a model override. If an override is needed and the user or active skill/workflow has not explicitly chosen a route, ask the user which vision-capable provider/model to use.`,
+          preferredRef
+            ? `\`actor models --vision\` lists candidates such as ${preferredRef}; listing does not guarantee availability.`
+            : `No vision-capable model is configured. Ask the user to configure one, or use OCR if you only need the image's text.`,
           `If you instead need the file's raw binary structure, use a shell tool such as \`hexdump -C ${filepath}\`.`,
         ].join("\n")
       })

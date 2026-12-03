@@ -177,6 +177,8 @@ describe("tool.read_image vision harness", () => {
       expect(result.output).toContain("no vision support")
       expect(result.output).toContain(visionRef)
       expect(result.output).toContain("actor models --vision")
+      expect(result.output).toContain("ask the user which vision-capable provider/model to use")
+      expect(result.output).not.toContain("--model ")
     }),
   )
 
