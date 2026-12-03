@@ -105,7 +105,7 @@ export class DeviceGroup {
       },
       this.context.backend,
       this.context.submissions,
-      (lane, frame, signal) => this.reply(lane, frame, signal),
+      (replyTo, lane, frame, signal) => this.reply(replyTo, lane, frame, signal),
       this.context.clock,
     )
     const events: BusEvents = {
@@ -208,18 +208,20 @@ export class DeviceGroup {
     this.context.onIgnored?.(category)
   }
 
-  /** Queue one answer on its request's reply channel; never carry it into another group. */
-  private reply(lane: Lane, frame: Record<string, Json>, signal?: AbortSignal): Promise<boolean> {
+  /**
+   * Queue one answer on the reply channel its request named (`rep:{bindingId}:{replyTo}`, one per
+   * phone bus connection); never carry it into another group.
+   */
+  private reply(replyTo: string, lane: Lane, frame: Record<string, Json>, signal?: AbortSignal): Promise<boolean> {
     const bus = this.bus
-    const requestId = frame.requestId
-    if (this.ended || !bus || signal?.aborted || typeof requestId !== "string") return Promise.resolve(false)
+    if (this.ended || !bus || signal?.aborted) return Promise.resolve(false)
     if (this.replies.length >= MAX_PENDING_REPLIES) {
       // Dropping one reply and leaving the group live would leave a gap.
       this.end({ reason: "publish_queue_full", revoked: false })
       return Promise.resolve(false)
     }
     return new Promise((resolve) => {
-      this.replies.push({ channel: `rep:${this.grant.bindingId}:${requestId}`, data: { lane, frame }, signal, resolve })
+      this.replies.push({ channel: `rep:${this.grant.bindingId}:${replyTo}`, data: { lane, frame }, signal, resolve })
       if (this.replies.length === 1) void this.flushReplies(bus)
     })
   }

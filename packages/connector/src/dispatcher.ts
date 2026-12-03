@@ -2,9 +2,10 @@
 // service on the command lane: sessions-list, sessions-watch,
 // subscribe-session, unsubscribe, send and submission-status.
 //
-// Every answer echoes the request target exactly. An operation that has not
-// published anything fails with request-error; once it has, it ends with
-// subscription-closed. Observations are re-read when the agent reports a change
+// Every answer echoes the request target exactly and is published to the reply
+// channel the request names (`replyTo`, one per phone bus connection). An
+// operation that has not published anything fails with request-error; once it
+// has, it ends with subscription-closed. Observations are re-read when the agent reports a change
 // and published at most every 200 ms, always as full replacements.
 
 import type { Lane } from "./api"
@@ -26,10 +27,19 @@ export type GroupScope = {
   canSend: boolean
 }
 
-/** Publishes one reply; true only after its ACK while the reply still belongs to a live request. */
-export type Outbox = (lane: Lane, frame: Record<string, Json>, signal?: AbortSignal) => Promise<boolean>
+/**
+ * Publishes one reply to the reply channel `replyTo`; true only after its ACK while the reply still
+ * belongs to a live request.
+ */
+export type Outbox = (
+  replyTo: string,
+  lane: Lane,
+  frame: Record<string, Json>,
+  signal?: AbortSignal,
+) => Promise<boolean>
 
-type Target = Record<string, Json>
+/** Where a request's answers go: the fields every answer echoes, and the reply channel it named. */
+type Target = { readonly echo: Record<string, Json>; readonly replyTo: string }
 
 const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/
 const SESSION_SCOPED_OPERATIONS = new Set(["subscribe-session", "send", "submission-status"])
@@ -120,13 +130,13 @@ export class Dispatcher {
   }
 
   private async send(frame: Record<string, unknown>, target: Target): Promise<void> {
-    if (typeof frame.text !== "string" || typeof target.sessionId !== "string") {
+    if (typeof frame.text !== "string" || typeof target.echo.sessionId !== "string") {
       return this.reply(target, "submission-result", { status: "rejected", reason: "invalid" })
     }
     const result = this.submissions.send({
       bindingId: this.scope.bindingId,
-      sessionId: target.sessionId,
-      requestId: target.requestId as string,
+      sessionId: target.echo.sessionId,
+      requestId: target.echo.requestId as string,
       text: frame.text,
       canSend: this.scope.canSend,
     })
@@ -134,18 +144,18 @@ export class Dispatcher {
   }
 
   private async status(target: Target): Promise<void> {
-    if (typeof target.sessionId !== "string") return this.reply(target, "submission-result", { status: "unknown" })
+    if (typeof target.echo.sessionId !== "string") return this.reply(target, "submission-result", { status: "unknown" })
     const result = this.submissions.status({
       bindingId: this.scope.bindingId,
-      sessionId: target.sessionId,
-      requestId: target.requestId as string,
+      sessionId: target.echo.sessionId,
+      requestId: target.echo.requestId as string,
     })
     await this.reply(target, "submission-result", await answerBy(result, SUBMIT_ANSWER_MS))
   }
 
   private observe(target: Target, observation: Observation): void {
-    this.retire(target.dispatchId as string)
-    this.observations.set(target.dispatchId as string, observation)
+    this.retire(target.echo.dispatchId as string)
+    this.observations.set(target.echo.dispatchId as string, observation)
     void observation.start()
   }
 
@@ -160,7 +170,7 @@ export class Dispatcher {
 
   private async reply(target: Target, type: string, fields: Record<string, Json>): Promise<void> {
     if (this.closed) return
-    await this.outbox("command", { ...target, type, ...fields })
+    await this.outbox(target.replyTo, "command", { ...target.echo, type, ...fields })
   }
 
   /** The exact target every answer must carry, or undefined for a frame outside this group. */
@@ -175,11 +185,13 @@ export class Dispatcher {
       typeof frame.requestId !== "string" ||
       !UUID.test(frame.requestId) ||
       typeof frame.dispatchId !== "string" ||
-      !UUID.test(frame.dispatchId)
+      !UUID.test(frame.dispatchId) ||
+      typeof frame.replyTo !== "string" ||
+      !UUID.test(frame.replyTo)
     ) {
       return undefined
     }
-    const target: Target = {
+    const echo: Record<string, Json> = {
       protocolVersion: 1,
       bindingId,
       connectionEpoch,
@@ -190,9 +202,9 @@ export class Dispatcher {
     }
     if (typeof frame.operation === "string" && SESSION_SCOPED_OPERATIONS.has(frame.operation) && "sessionId" in frame) {
       if (typeof frame.sessionId !== "string") return undefined
-      target.sessionId = frame.sessionId
+      echo.sessionId = frame.sessionId
     }
-    return target
+    return { echo, replyTo: frame.replyTo }
   }
 }
 
@@ -212,11 +224,11 @@ abstract class Observation {
   ) {}
 
   get requestId(): string {
-    return this.target.requestId as string
+    return this.target.echo.requestId as string
   }
 
   get dispatchId(): string {
-    return this.target.dispatchId as string
+    return this.target.echo.dispatchId as string
   }
 
   protected get stopped(): boolean {
@@ -269,7 +281,12 @@ abstract class Observation {
 
   protected async publish(lane: Lane, frame: Record<string, Json>): Promise<boolean> {
     if (this.stopped) return false
-    const acknowledged = await this.outbox(lane, { ...this.target, ...frame }, this.lifetime.signal)
+    const acknowledged = await this.outbox(
+      this.target.replyTo,
+      lane,
+      { ...this.target.echo, ...frame },
+      this.lifetime.signal,
+    )
     return acknowledged && !this.stopped
   }
 

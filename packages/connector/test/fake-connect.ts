@@ -65,6 +65,8 @@ export class FakeConnect {
   readonly frames: { path: string; frame: Record<string, unknown> }[] = []
   /** Scripted refusal of the next publish: Centrifuge error code. */
   refusePublish: number | undefined
+  /** The phone's bus connection (`client` of its connect): every command names it in `Mimo-Reply-To`. */
+  readonly phoneClient = crypto.randomUUID()
   private offset = 0
 
   constructor(options: FakeOptions = {}) {
@@ -567,7 +569,7 @@ export class FakeConnect {
   }
 
   /** The phone submits a collection frame (bus-commands): forwarded on `cmd:{bindingId}` with the routing fields. */
-  phoneCommand(bindingId: string, frame: Record<string, unknown>): string {
+  phoneCommand(bindingId: string, frame: Record<string, unknown>, replyTo = this.phoneClient): string {
     const registration = this.registrations.get(bindingId)!
     const dispatchId = crypto.randomUUID()
     const forwarded = {
@@ -579,6 +581,7 @@ export class FakeConnect {
       deviceGroupId: registration.deviceGroupId,
       grantVersion: registration.grantVersion,
       dispatchId,
+      replyTo,
     }
     const ws = this.subscriptions.get(`cmd:${bindingId}`)!
     this.offset += 1

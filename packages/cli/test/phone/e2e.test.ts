@@ -122,8 +122,9 @@ describe("phone connection end to end", () => {
               }
               const replies = (requestId: string) =>
                 service.published
-                  .filter(({ channel }) => channel === `rep:${bindingId}:${requestId}`)
+                  .filter(({ channel }) => channel === `rep:${bindingId}:${service.phoneClient}`)
                   .map(({ data }) => ({ lane: data.lane, frame: data.frame as Record<string, unknown> }))
+                  .filter(({ frame }) => frame.requestId === requestId)
               const answer = async ({ requestId, dispatchId }: ReturnType<typeof ask>, type: string) => {
                 const reply = await until(
                   () =>

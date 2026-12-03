@@ -201,7 +201,7 @@ describe("connector", () => {
     expect(registration).toMatchObject({ connectionEpoch: 1, grantVersion: 1 })
     expect(s.service.subscriptions.has(`cmd:${bindingId}`)).toBe(true)
 
-    // A phone request pushed on cmd is answered on that request's reply channel.
+    // A phone request pushed on cmd is answered on the reply channel of the phone connection it names.
     const listRequestId = crypto.randomUUID()
     const dispatchId = s.service.phoneCommand(bindingId, {
       protocolVersion: 1,
@@ -213,7 +213,8 @@ describe("connector", () => {
     })
     await s.until(() => s.service.published.length > 0)
     const page = s.service.published[0]!
-    expect(page.channel).toBe(`rep:${bindingId}:${listRequestId}`)
+    expect(page.channel).toBe(`rep:${bindingId}:${s.service.phoneClient}`)
+    expect(page.data.frame).not.toHaveProperty("replyTo")
     expect(page.data).toMatchObject({
       lane: "command",
       frame: { type: "sessions-page", requestId: listRequestId, dispatchId, deviceGroupId: registration.deviceGroupId },

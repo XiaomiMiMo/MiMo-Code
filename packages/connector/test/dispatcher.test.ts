@@ -3,7 +3,7 @@ import { mkdtemp, rm } from "node:fs/promises"
 import { tmpdir } from "node:os"
 import path from "node:path"
 import type { Lane } from "../src/api"
-import { Dispatcher, type GroupScope, type Outbox } from "../src/dispatcher"
+import { Dispatcher, type GroupScope } from "../src/dispatcher"
 import type { Json } from "../src/json"
 import { StateFile } from "../src/state"
 import { Submissions } from "../src/submissions"
@@ -19,9 +19,12 @@ const scope: GroupScope = {
 
 const { canSend: _canSend, ...wire } = scope
 
-type Sent = { lane: Lane; frame: Record<string, any> }
+type Sent = { replyTo: string; lane: Lane; frame: Record<string, any> }
+type Acknowledge = (lane: Lane, frame: Record<string, any>, signal?: AbortSignal) => Promise<boolean>
+/** The phone bus connection every request of these tests comes from. */
+const REPLY_TO = "6f1c2a7e-0b3d-4c5e-8f9a-1b2c3d4e5f60"
 
-async function setup(options: { canSend?: boolean; acknowledge?: Outbox } = {}) {
+async function setup(options: { canSend?: boolean; acknowledge?: Acknowledge } = {}) {
   const dir = await mkdtemp(path.join(tmpdir(), "dispatch-"))
   const backend = new FakeBackend()
   backend.snapshots.set("ses_1", {
@@ -37,9 +40,9 @@ async function setup(options: { canSend?: boolean; acknowledge?: Outbox } = {}) 
     { ...scope, canSend: options.canSend ?? true },
     backend,
     submissions,
-    async (lane, frame, signal) => {
+    async (replyTo, lane, frame, signal) => {
       if (!open[lane]) return false
-      sent.push({ lane, frame })
+      sent.push({ replyTo, lane, frame })
       return options.acknowledge ? options.acknowledge(lane, frame, signal) : true
     },
   )
@@ -58,6 +61,7 @@ async function setup(options: { canSend?: boolean; acknowledge?: Outbox } = {}) 
         connectionEpoch: scope.connectionEpoch,
         deviceGroupId: scope.deviceGroupId,
         grantVersion: scope.grantVersion,
+        replyTo: REPLY_TO,
         ...ids,
         ...fields,
       })
@@ -100,6 +104,31 @@ describe("dispatcher", () => {
     expect(frame.entries).toEqual([
       { sessionId: "ses_1", title: "First", updatedAt: new Date(1_700_000_000_000).toISOString() },
     ])
+  })
+
+  test("every answer, and every later push of an observation, goes to the reply channel its request named", async () => {
+    await using s = await setup()
+    const other = "0a1b2c3d-4e5f-4a6b-8c7d-9e0f1a2b3c4d"
+    s.request("sessions-watch", { revision: null })
+    s.request("subscribe-session", { sessionId: "ses_1", replyTo: other })
+    await s.until(() => s.sent.some((m) => m.replyTo === REPLY_TO) && s.sent.some((m) => m.replyTo === other))
+    s.backend.sessions = [...s.backend.sessions, { id: "ses_2", title: "Second", updatedAt: 1 }]
+    s.backend.changed()
+    await s.until(() => s.sent.filter((m) => m.frame.type === "sessions-changed").length === 2)
+    for (const message of s.sent) {
+      expect(message.replyTo).toBe(message.frame.type === "sessions-changed" ? REPLY_TO : other)
+      // The address is not part of the answer.
+      expect(message.frame).not.toHaveProperty("replyTo")
+    }
+  })
+
+  test("a request that names no valid reply channel is not answered", async () => {
+    await using s = await setup()
+    s.request("sessions-list", { replyTo: null })
+    s.request("sessions-list", { replyTo: "6F1C2A7E-0B3D-4C5E-8F9A-1B2C3D4E5F60" })
+    s.request("sessions-list", { replyTo: "not-a-uuid" })
+    await Bun.sleep(30)
+    expect(s.sent).toEqual([])
   })
 
   test("frames for another group or grant are ignored", async () => {
@@ -311,6 +340,7 @@ describe("dispatcher", () => {
       ...wire,
       requestId: send.requestId,
       dispatchId: crypto.randomUUID(),
+      replyTo: REPLY_TO,
       sessionId: "ses_1",
     })
     await s.until(() => s.sent.length === 2)

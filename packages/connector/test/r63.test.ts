@@ -85,6 +85,7 @@ describe("device-group reply lifecycle", () => {
       registered: () => h.service.registrations.has(bindingId),
       request(operation: string, fields: Record<string, unknown> = {}) {
         const ids = { requestId: crypto.randomUUID(), dispatchId: crypto.randomUUID() }
+        const replyTo = crypto.randomUUID()
         receive({
           type: "request",
           protocolVersion: 1,
@@ -93,10 +94,11 @@ describe("device-group reply lifecycle", () => {
           connectionEpoch: 1,
           deviceGroupId: group.deviceGroupId,
           operation,
+          replyTo,
           ...ids,
           ...fields,
         })
-        return { ...ids, channel: `rep:${bindingId}:${ids.requestId}` }
+        return { ...ids, channel: `rep:${bindingId}:${replyTo}` }
       },
       ack(index: number, result: Record<string, unknown> = { publish: {} }) {
         handlers.onFrame({ id: publish[index].id, ...result })
@@ -404,7 +406,7 @@ describe("forward compatibility (connect-protocol R63)", () => {
         grantVersion: 1,
         canSend: true,
       }
-      const dispatcher = new Dispatcher(scope, backend, submissions, async (_lane, frame) => {
+      const dispatcher = new Dispatcher(scope, backend, submissions, async (_replyTo, _lane, frame) => {
         sent.push(frame)
         return true
       })
@@ -415,6 +417,7 @@ describe("forward compatibility (connect-protocol R63)", () => {
         operation: "sessions-list",
         requestId: crypto.randomUUID(),
         dispatchId: crypto.randomUUID(),
+        replyTo: crypto.randomUUID(),
         sessionId: "should-be-ignored",
         cursor: null,
         limit: 10,
