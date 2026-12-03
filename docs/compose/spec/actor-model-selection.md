@@ -42,3 +42,4 @@ A created `spawn`/`run` actor's tool receipt already carries its identity (`sess
 ## Journey log
 
 - The `exec` tool exposes `actor` through a declaration that keeps only the first 200 characters of the description's first line and omits member descriptions. Keep the model-selection guidance in that short summary as well as the direct tool schema, and test the rendered declaration.
+- An explicit vision preference can point at a text-only model. Read failures now direct the model to the existing capability-filtered discovery action instead of naming a preferred route.
