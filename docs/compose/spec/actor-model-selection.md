@@ -40,4 +40,5 @@ A created `spawn`/`run` actor's tool receipt already carries its identity (`sess
 - [ ] T3: Pin the current resolved model contract with regression coverage — acceptance: a recorded actor launch with omitted `model` exposes the parent's provider/model pair, and an explicit group exposes the resolved pair instead of the alias; the inputs stay unchanged and the receipt is available from persisted tool data (covers: S2.3).
 
 ## Journey log
-None
+
+- The `exec` tool exposes `actor` through a declaration that keeps only the first 200 characters of the description's first line and omits member descriptions. Keep the model-selection guidance in that short summary as well as the direct tool schema, and test the rendered declaration.

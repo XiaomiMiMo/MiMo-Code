@@ -11,6 +11,7 @@ import { SessionCheckpoint } from "../../src/session/checkpoint"
 import { MessageID, type SessionID } from "../../src/session/schema"
 import { ModelID, ProviderID } from "../../src/provider/schema"
 import { ActorTool } from "../../src/tool/actor"
+import { renderToolScriptDeclarations } from "../../src/tool/tool-script"
 import { ActorRegistry } from "../../src/actor/registry"
 import { TaskRegistry } from "../../src/task/registry"
 import { ActorWaiter } from "../../src/actor/waiter"
@@ -131,6 +132,19 @@ function ctxFor(sessionID: SessionID) {
     ask: () => Effect.void,
   }
 }
+
+it.live("the exec declaration keeps the actor model-override guidance", () =>
+  provideTmpdirInstance(() =>
+    Effect.gen(function* () {
+      const actor = yield* ActorTool
+      const def = yield* actor.init()
+      const declarations = renderToolScriptDeclarations([{ id: actor.id, ...def }])
+      expect(declarations).toContain("Omit `model` unless the user or active skill/workflow explicitly requires it")
+      expect(declarations).toContain("Ask the user if the provider is unclear (billing can differ)")
+      expect(declarations).toContain("Listed models can still fail when called")
+    }),
+  ),
+)
 
 it.live("actor description and launch schemas tell the model when to omit an override", () =>
   provideTmpdirInstance(() =>

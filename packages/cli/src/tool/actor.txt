@@ -1,4 +1,4 @@
-Launch a new actor (subagent) to handle complex, multi-step tasks autonomously.
+Launch a subagent. Omit `model` unless the user or active skill/workflow explicitly requires it. Ask the user if the provider is unclear (billing can differ). Listed models can still fail when called.
 
 **Subagent restriction:** When you are running as a subagent, you can ONLY use
 `actor send` to communicate with the parent agent. Other actions (spawn, run,
