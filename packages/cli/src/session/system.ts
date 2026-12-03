@@ -59,10 +59,8 @@ export const layer = Layer.effect(
           `IMPORTANT: Your response must ALWAYS strictly follow the same major language as the user.`,
         ]
         if (!model.capabilities.input.image) {
-          // NOTE: vision models are resolved per-call (lazy). If provider list changes
-          // mid-session, this block may differ between turns and break cached system prefix.
-          // In practice provider config is stable within a session.
-          const preferred = yield* providerService.getVisionModel().pipe(Effect.orElseSucceed(() => undefined))
+          // If the provider list changes mid-session, this block may differ
+          // between turns and break the cached system prefix.
           const visionModels = yield* providerService
             .list()
             .pipe(
@@ -77,16 +75,15 @@ export const layer = Layer.effect(
               ),
             )
             .pipe(Effect.orElseSucceed(() => [] as string[]))
-          const preferredRef = preferred ? `${preferred.providerID}/${preferred.id}` : visionModels[0]
           base.push(
             [
               `<vision-capability>`,
-              `You CANNOT see or interpret image content — this model has no vision support.`,
-              `Never attempt to analyze an image's visual content yourself. If a task needs image understanding, dispatch a vision-capable subagent via the actor tool, passing the image file path so the subagent can \`read_image\` it.`,
+              `The current model cannot interpret images.`,
+              `For visual analysis, switch to a model that supports image input or delegate to a vision-capable subagent. Pass the image file path so the subagent can \`read_image\` it.`,
               visionModels.length
-                ? `Vision-capable models you can pass to --model: ${visionModels.join(", ")}. Run \`actor models --vision\` to see all of them. Example: actor run <type> "<desc>" "analyze the image at <path>" --model ${preferredRef}.`
-                : `No vision-capable model is currently configured. Ask the user to configure a vision model, or use an OCR tool to extract text.`,
-              `If instead you need a file's raw binary structure (not its visual content), use a shell tool such as \`hexdump -C <path>\`, NOT the read tool.`,
+                ? `Configured vision candidates: ${visionModels.join(", ")}. See \`actor models --vision\` for the full list.`
+                : `Configure a vision-capable model if needed.`,
+              `Use OCR if you only need the text, or \`hexdump -C <path>\` to inspect the raw bytes.`,
             ].join("\n"),
           )
         }
