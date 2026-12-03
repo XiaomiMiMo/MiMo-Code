@@ -17,6 +17,7 @@ explicitly requires an override. The subagent uses its configured model, or inhe
 the parent turn's provider and model if none is configured. If the provider for a
 requested model is unclear, ask the user which provider to use before launching;
 the same model can be billed differently across providers.
+A configured or listed model can still fail when called.
 
 Examples:
 {"operation":{"action":"spawn","subagent_type":"explore","description":"Find error recovery","prompt":"<full task>"}}

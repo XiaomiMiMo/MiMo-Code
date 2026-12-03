@@ -139,6 +139,7 @@ it.live("actor gives model-selection guidance once, in the detailed tool descrip
       expect(def.description.split("\n")[0]).toBe("Launch a new actor (subagent) to handle complex, multi-step tasks autonomously.")
       expect(def.description).toContain("Leave `model` unset unless the user or active skill/workflow")
       expect(def.description).toContain("ask the user which provider to use")
+      expect(def.description).toContain("A configured or listed model can still fail when called.")
       expect(def.description).toContain("billed differently")
 
       for (const action of ["spawn", "run"] as const) {
