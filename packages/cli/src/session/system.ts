@@ -78,13 +78,12 @@ export const layer = Layer.effect(
           base.push(
             [
               `<vision-capability>`,
-              `You CANNOT see or interpret image content — this model has no vision support.`,
-              `Never attempt to analyze an image's visual content yourself. If a task needs image understanding, use a subagent already configured for vision without overriding its model. Pass the image file path so the subagent can \`read_image\` it.`,
-              `If an override is needed and the user or active skill/workflow has not explicitly chosen a route, ask the user which vision-capable provider/model to use.`,
+              `The current model cannot interpret images.`,
+              `For visual analysis, switch to a model that supports image input or delegate to a vision-capable subagent. Pass the image file path so the subagent can \`read_image\` it.`,
               visionModels.length
-                ? `Configured vision candidates: ${visionModels.join(", ")}. Use \`actor models --vision\` to discover other candidates; listing does not guarantee availability.`
-                : `No vision-capable model is currently configured. Ask the user to configure a vision model, or use an OCR tool to extract text.`,
-              `If instead you need a file's raw binary structure (not its visual content), use a shell tool such as \`hexdump -C <path>\`, NOT the read tool.`,
+                ? `Configured vision candidates: ${visionModels.join(", ")}. See \`actor models --vision\` for the full list.`
+                : `Configure a vision-capable model if needed.`,
+              `Use OCR if you only need the text, or \`hexdump -C <path>\` to inspect the raw bytes.`,
             ].join("\n"),
           )
         }

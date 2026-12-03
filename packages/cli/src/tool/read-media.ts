@@ -87,10 +87,9 @@ function define<ID extends string>(id: ID, kind: MediaKind) {
           ].join("\n")
         }
         return [
-          `Cannot read image "${name}" — the current model has no vision support, so its visual content is unavailable.`,
-          `Use a subagent already configured for vision without a model override. If an override is needed and the user or active skill/workflow has not explicitly chosen a route, ask the user which vision-capable provider/model to use.`,
-          `Use \`actor models --vision\` to discover configured candidates; listing does not guarantee availability. If there is no suitable candidate, ask the user to configure one, or use OCR if you only need the image's text.`,
-          `If you instead need the file's raw binary structure, use a shell tool such as \`hexdump -C ${filepath}\`.`,
+          `Cannot read image "${name}" — the current model has no vision support.`,
+          `To inspect the image, switch to a model that supports image input or delegate to a vision-capable subagent. Find candidates with \`actor models --vision\`.`,
+          `Use OCR if you only need the text, or \`hexdump -C ${filepath}\` to inspect the raw bytes.`,
         ].join("\n")
       }
 

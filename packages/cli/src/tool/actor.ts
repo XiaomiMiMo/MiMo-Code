@@ -31,8 +31,7 @@ export interface ActorPromptOps {
 
 const id = "actor"
 
-const MODEL_PARAM_DESCRIPTION =
-  "Omit this field unless the user or active skill/workflow explicitly requires an override. Without it, use the subagent's configured model or inherit the parent turn's provider and model. For an override, pass a full provider/model (e.g. test/model) or an explicitly requested model group (e.g. lite). If a specific model is requested but the intended provider is unclear, ask the user before spawning; the same model can be billed differently across providers. `actor models` lists configured candidates, not verified availability."
+const MODEL_PARAM_DESCRIPTION = "A full provider/model ID or a model group name."
 
 export const ActorTool = Tool.define(
   id,
@@ -200,7 +199,7 @@ export const ActorTool = Tool.define(
       })
 
       const modelsSchema = z.strictObject({
-        action: z.literal("models").describe("List configured model candidates. A listed model can still fail when called; listing is not an availability check or a reason to override the subagent's model."),
+        action: z.literal("models").describe("List configured models."),
         vision: z.boolean().optional().describe("(optional) If true, list only vision-capable models (models that accept image input)."),
         limit: z.number().int().positive().optional().describe("(optional) Max number of models to return. Default 50."),
       })
@@ -422,7 +421,7 @@ export const ActorTool = Tool.define(
           const more = ordered.length > shown.length ? `\n… and ${ordered.length - shown.length} more (raise limit)` : ""
           const output = shown.length === 0
             ? (op.vision ? "No vision-capable models are configured. Configure a vision model or use an OCR tool." : "No models are configured.")
-            : `${header} (${shown.length} of ${ordered.length}):\n${lines.join("\n")}${more}\nA listed model can still fail when called (for example, due to access, credentials, or quota). Only specify a model when the user or active skill/workflow explicitly requires an override.`
+            : `${header} (${shown.length} of ${ordered.length}):\n${lines.join("\n")}${more}\nA listed model can still fail when called (for example, due to access, credentials, or quota).`
           return { title: header, output, metadata: { count: shown.length, total: ordered.length, vision: !!op.vision } as Record<string, any> }
         }
 

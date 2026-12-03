@@ -1,4 +1,4 @@
-Launch a subagent. Omit `model` unless the user or active skill/workflow explicitly requires it. Ask the user if the provider is unclear (billing can differ). Listed models can still fail when called.
+Launch a new actor (subagent) to handle complex, multi-step tasks autonomously.
 
 **Subagent restriction:** When you are running as a subagent, you can ONLY use
 `actor send` to communicate with the parent agent. Other actions (spawn, run,
@@ -12,13 +12,11 @@ its actor_id immediately, so several subagents run in PARALLEL and you keep
 responding to the user while they work. `run` waits for the subagent's result until
 completion, user input, or timeout — it is the rare exception, not the normal path.
 
-**Omit `model` by default.** Only set it when the user or the active skill/workflow
-explicitly requires an override. Without it, the subagent uses its configured model,
-or inherits the parent turn's provider and model if it has none. Do not pass the
-parent's ID to request inheritance. If a specific model is requested but the intended
-provider is unclear, ask the user before spawning: the same model can be billed differently
-by different providers. An explicitly requested model group can be passed by name.
-`actor models` lists configured candidates, not verified availability; a listed model can still fail when called.
+**Model selection.** Leave `model` unset unless the user or active skill/workflow
+explicitly requires an override. The subagent uses its configured model, or inherits
+the parent turn's provider and model if none is configured. If the provider for a
+requested model is unclear, ask the user which provider to use before launching;
+the same model can be billed differently across providers.
 
 Examples:
 {"operation":{"action":"spawn","subagent_type":"explore","description":"Find error recovery","prompt":"<full task>"}}
@@ -66,7 +64,6 @@ THE EXCEPTION — `run` blocks the conversation; only for a tiny lookup that gat
           optional: to_session_id, type (default "text").
           Receiver sees wrapped in <inbox from="..." sent_at="...">...</inbox> at next iteration.
           Returns once queued, not when the woken turn finishes — that turn's result arrives as a completion notification.
-- models: list configured model candidates without testing availability. optional: vision, limit.
 
 ## When to use actor
 

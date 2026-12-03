@@ -1,6 +1,6 @@
 ---
 feature: actor-model-selection
-status: delivered
+status: in-progress
 updated: 2026-12-03
 source: https://github.com/XiaomiMiMo/MiMo-Code/pull/2895
 ---
@@ -9,19 +9,7 @@ source: https://github.com/XiaomiMiMo/MiMo-Code/pull/2895
 
 ## Report
 
-**What was built** — The direct Actor tool and its `exec` declaration tell the model to omit model overrides by default. Explicit overrides require a user or active skill/workflow request; an unclear provider calls for clarification rather than a billing guess. Discovery reports configured candidates without promising availability, and image guidance does not choose a route. SQLite-backed tests verify the existing launch metadata for inherited and group-resolved routes. Desktop integration remains a separate follow-up.
-
-**Verification** — `bun ci` succeeded without lockfile changes. `bun run typecheck` passed across all workspaces and scripts; `git diff --check` passed. The following command passed **173 tests across 10 files** from `packages/cli`:
-
-```sh
-bun test --timeout 30000 \
-  test/tool/actor-models.test.ts test/tool/actor-prompt-spawn-first.test.ts \
-  test/tool/read-vision-harness.test.ts test/tool/read-media.test.ts test/session/system.test.ts \
-  test/tool/actor.test.ts test/tool/actor-subagent-gating.test.ts test/tool/tool-script.test.ts \
-  test/cli/tui/actor-tool-state.test.ts test/actor/model-receipt.test.ts
-```
-
-Independent re-review approved all three acceptance criteria with no critical findings.
+[Not finalized yet]
 
 ## [S1] Problem
 
@@ -31,11 +19,11 @@ The actor tool describes how to override the child's model but not when to do so
 
 ### S2.1 · Omit the override by default
 
-For model-authored `actor spawn` and `actor run` calls, the tool description and the optional `operation.model` field both say to omit the field unless the user or the active skill/workflow explicitly requires an override. Omission preserves existing routing: an explicitly configured subagent model takes precedence; otherwise the child uses the parent turn's provider and model. Do not pass the parent's ID explicitly to obtain inheritance. When a specific model is requested but its intended provider is unclear, ask the user before spawning rather than guessing or switching providers; the same model can be billed differently across providers. An explicitly requested configured model group is still supported as a group. This is guidance, not a runtime permission check.
+For model-authored `actor spawn` and `actor run` calls, the detailed Actor description explains model choice once. Leave `model` unset unless the user or the active skill/workflow explicitly requires an override. Omission preserves existing routing: an explicitly configured subagent model takes precedence; otherwise the child uses the parent turn's provider and model. When a specific model is requested but its intended provider is unclear, ask the user before launching; the same model can be billed differently across providers. The `operation.model` parameter description gives only the accepted reference formats. The general Actor introduction remains unchanged, including when shown in the compact `exec` declaration. This is guidance, not a runtime permission check.
 
 ### S2.2 · Discovery is not an availability check
 
-`actor models` (including the vision filter) lists configured catalog candidates, not routes verified for the user's credentials, access, or quota. The model-facing schema and nonempty list output say that a listed route can still fail when called. Discovery does not authorize a model override. The dynamic vision system guidance and unsupported image-read response must not prescribe a model override just because the parent lacks vision. They still give useful alternatives: request the user's choice or an appropriate model, and suggest OCR where applicable. No provider probing, retry policy, or routing behavior changes.
+`actor models` lists configured models and can filter to models with image input. Its schema describes discovery; the nonempty results say that access, credentials, or quota can still cause a call to fail. When the current model cannot interpret images, the system guidance and the read failure lead with the next step: switch to a model with image input or delegate to a vision-capable subagent. Point to `actor models --vision` for candidates and offer OCR for text-only extraction. Keep model-override policy in the actor launch guidance (S2.1); the vision hints do not select a provider/model. No provider probing, retry policy, or routing behavior changes.
 
 ### S2.3 · Reuse the persisted launch metadata
 
@@ -48,11 +36,11 @@ A created `spawn`/`run` actor's tool receipt already carries its identity (`sess
 - SQLite/SDK schema changes, historical backfill, APIs for actors not created through this tool, and tracking the model for subsequent turns.
 
 ## Tasks
-- [x] T1: Clarify the default and the exception in the actor description and both launch schemas — acceptance: default examples and instructions leave `model` absent; both schemas teach explicit user/workflow consent and ask-before-selecting when the provider is unclear, with the billing reason (covers: S2.1).
-- [x] T2: Align the `models` discovery surface and vision hints — acceptance: model results explicitly disclaim runtime availability, vision guidance does not suggest guessing or auto-selecting an override, and vision filtering/order remain unchanged (covers: S2.2).
+- [ ] T1: Keep model-selection guidance in the detailed Actor description — acceptance: the original opening sentence and default examples are unchanged, the description covers omission and provider choice once, and both launch schemas describe only the accepted model reference formats (covers: S2.1).
+- [ ] T2: Align the `models` discovery surface and vision hints — acceptance: the action schema describes what it lists; results warn that calls can fail; vision guidance leads with a capable model or subagent and keeps provider selection separate. Vision filtering/order remain unchanged (covers: S2.2).
 - [x] T3: Pin the current resolved model contract with regression coverage — acceptance: a recorded actor launch with omitted `model` exposes the parent's provider/model pair, and an explicit group exposes the resolved pair instead of the alias; the inputs stay unchanged and the receipt is available from persisted tool data (covers: S2.3).
 
 ## Journey log
 
-- The `exec` tool exposes `actor` through a declaration that keeps only the first 200 characters of the description's first line and omits member descriptions. Keep the model-selection guidance in that short summary as well as the direct tool schema, and test the rendered declaration.
+- The compact `exec` declaration shows the generic introduction; the full description remains available through the `ALL_TOOLS` catalog. Model-selection guidance stays in the detailed description rather than being copied into the introduction, parameter schema, or error hints.
 - An explicit vision preference can point at a text-only model. Read failures now direct the model to the existing capability-filtered discovery action instead of naming a preferred route. The configuration schema still describes automatic selection for `vision_model`; the CLI guidance no longer consults that setting. Updating the configuration contract and generated schema is separate from this tool-guidance change.

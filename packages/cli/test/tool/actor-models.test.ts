@@ -11,7 +11,6 @@ import { SessionCheckpoint } from "../../src/session/checkpoint"
 import { MessageID, type SessionID } from "../../src/session/schema"
 import { ModelID, ProviderID } from "../../src/provider/schema"
 import { ActorTool } from "../../src/tool/actor"
-import { renderToolScriptDeclarations } from "../../src/tool/tool-script"
 import { ActorRegistry } from "../../src/actor/registry"
 import { TaskRegistry } from "../../src/task/registry"
 import { ActorWaiter } from "../../src/actor/waiter"
@@ -133,32 +132,19 @@ function ctxFor(sessionID: SessionID) {
   }
 }
 
-it.live("the exec declaration keeps the actor model-override guidance", () =>
-  provideTmpdirInstance(() =>
-    Effect.gen(function* () {
-      const actor = yield* ActorTool
-      const def = yield* actor.init()
-      const declarations = renderToolScriptDeclarations([{ id: actor.id, ...def }])
-      expect(declarations).toContain("Omit `model` unless the user or active skill/workflow explicitly requires it")
-      expect(declarations).toContain("Ask the user if the provider is unclear (billing can differ)")
-      expect(declarations).toContain("Listed models can still fail when called")
-    }),
-  ),
-)
-
-it.live("actor description and launch schemas tell the model when to omit an override", () =>
+it.live("actor gives model-selection guidance once, in the detailed tool description", () =>
   provideTmpdirInstance(() =>
     Effect.gen(function* () {
       const def = yield* (yield* ActorTool).init()
-      expect(def.description).toContain("Omit `model` by default")
+      expect(def.description.split("\n")[0]).toBe("Launch a new actor (subagent) to handle complex, multi-step tasks autonomously.")
+      expect(def.description).toContain("Leave `model` unset unless the user or active skill/workflow")
+      expect(def.description).toContain("ask the user which provider to use")
       expect(def.description).toContain("billed differently")
 
       for (const action of ["spawn", "run"] as const) {
         const schema = def.parameters.shape.operation.options.find((option) => option.shape.action.value === action)
         const description = schema && "model" in schema.shape ? schema.shape.model.description : undefined
-        expect(description).toContain("Omit this field unless the user or active skill/workflow explicitly requires an override")
-        expect(description).toContain("ask the user before spawning")
-        expect(description).toContain("billed differently")
+        expect(description).toBe("A full provider/model ID or a model group name.")
       }
     }),
   ),
@@ -173,10 +159,14 @@ describe("actor tool — models action", () => {
         const chat = yield* sessions.create({ title: "chat" })
         const def = yield* (yield* ActorTool).init()
 
+        const schema = def.parameters.shape.operation.options.find((option) => option.shape.action.value === "models")
+        expect(schema?.shape.action.description).toBe("List configured models.")
+
         const result = yield* def.execute({ operation: { action: "models" } }, ctxFor(chat.id))
 
         expect(result.output).toContain(visionRef)
         expect(result.output).toContain("A listed model can still fail when called")
+        expect(result.output).not.toContain("override")
         expect(result.output).toContain(textRef)
         expect(result.output).toContain(`${visionRef} (vision)`)
         expect(result.metadata.count).toBe(3)
