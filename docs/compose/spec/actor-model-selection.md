@@ -1,6 +1,6 @@
 ---
 feature: actor-model-selection
-status: in-progress
+status: delivered
 updated: 2026-12-03
 source: https://github.com/XiaomiMiMo/MiMo-Code/pull/2895
 ---
@@ -9,7 +9,7 @@ source: https://github.com/XiaomiMiMo/MiMo-Code/pull/2895
 
 ## Report
 
-**What was built** — The Actor introduction is unchanged. Its detailed description explains when to omit or override `model` and when to clarify the provider; the launch schema describes accepted reference formats. Discovery lists configured models and notes possible call failures in the results. Image guidance tells the caller to use a model or subagent that can interpret images, with OCR for text extraction. SQLite-backed tests verify the existing launch metadata for inherited and group-resolved routes. Desktop integration remains a separate follow-up.
+**What was built** — The Actor introduction is unchanged. Its detailed description explains when to omit or override `model`, when to clarify the provider, and that a configured or listed model can still fail when called. The launch schema describes accepted reference formats. Discovery lists configured models and notes possible call failures in the results. Image guidance tells the caller to use a model or subagent that can interpret images, with OCR for text extraction. SQLite-backed tests verify the existing launch metadata for inherited and group-resolved routes. Desktop integration remains a separate follow-up.
 
 **Verification** — `bun run typecheck` passed across all workspaces and scripts; `git diff --check` passed. The following command passed **172 tests across 10 files** from `packages/cli`:
 
@@ -21,7 +21,7 @@ bun test --timeout 30000 --reporter=dots \
   test/cli/tui/actor-tool-state.test.ts test/actor/model-receipt.test.ts
 ```
 
-Independent review approved all three acceptance criteria with no critical findings.
+The availability-copy amendment also passed `bun test --timeout 30000 --reporter=dots test/tool/actor-models.test.ts test/tool/actor-prompt-spawn-first.test.ts test/tool/actor.test.ts` (39 tests), the workspace typecheck, and `git diff --check`. Independent review approved the feature and the amendment with no critical findings.
 
 ## [S1] Problem
 
