@@ -2,7 +2,7 @@
 feature: actor-model-selection
 status: delivered
 updated: 2026-12-03
-source: fix/actor-model-selection
+source: https://github.com/XiaomiMiMo/MiMo-Code/pull/2895
 ---
 
 # Actor model selection and resolved model identity
