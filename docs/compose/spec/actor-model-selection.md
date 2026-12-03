@@ -1,6 +1,6 @@
 ---
 feature: actor-model-selection
-status: in-progress
+status: delivered
 updated: 2026-12-03
 source: https://github.com/XiaomiMiMo/MiMo-Code/pull/2895
 ---
@@ -9,7 +9,19 @@ source: https://github.com/XiaomiMiMo/MiMo-Code/pull/2895
 
 ## Report
 
-[Not finalized yet]
+**What was built** — The Actor introduction is unchanged. Its detailed description explains when to omit or override `model` and when to clarify the provider; the launch schema describes accepted reference formats. Discovery lists configured models and notes possible call failures in the results. Image guidance tells the caller to use a model or subagent that can interpret images, with OCR for text extraction. SQLite-backed tests verify the existing launch metadata for inherited and group-resolved routes. Desktop integration remains a separate follow-up.
+
+**Verification** — `bun run typecheck` passed across all workspaces and scripts; `git diff --check` passed. The following command passed **172 tests across 10 files** from `packages/cli`:
+
+```sh
+bun test --timeout 30000 --reporter=dots \
+  test/tool/actor-models.test.ts test/tool/actor-prompt-spawn-first.test.ts \
+  test/tool/read-vision-harness.test.ts test/tool/read-media.test.ts test/session/system.test.ts \
+  test/tool/actor.test.ts test/tool/actor-subagent-gating.test.ts test/tool/tool-script.test.ts \
+  test/cli/tui/actor-tool-state.test.ts test/actor/model-receipt.test.ts
+```
+
+Independent review approved all three acceptance criteria with no critical findings.
 
 ## [S1] Problem
 
@@ -36,8 +48,8 @@ A created `spawn`/`run` actor's tool receipt already carries its identity (`sess
 - SQLite/SDK schema changes, historical backfill, APIs for actors not created through this tool, and tracking the model for subsequent turns.
 
 ## Tasks
-- [ ] T1: Keep model-selection guidance in the detailed Actor description — acceptance: the original opening sentence and default examples are unchanged, the description covers omission and provider choice once, and both launch schemas describe only the accepted model reference formats (covers: S2.1).
-- [ ] T2: Align the `models` discovery surface and vision hints — acceptance: the action schema describes what it lists; results warn that calls can fail; vision guidance leads with a capable model or subagent and keeps provider selection separate. Vision filtering/order remain unchanged (covers: S2.2).
+- [x] T1: Keep model-selection guidance in the detailed Actor description — acceptance: the original opening sentence and default examples are unchanged, the description covers omission and provider choice once, and both launch schemas describe only the accepted model reference formats (covers: S2.1).
+- [x] T2: Align the `models` discovery surface and vision hints — acceptance: the action schema describes what it lists; results warn that calls can fail; vision guidance leads with a capable model or subagent and keeps provider selection separate. Vision filtering/order remain unchanged (covers: S2.2).
 - [x] T3: Pin the current resolved model contract with regression coverage — acceptance: a recorded actor launch with omitted `model` exposes the parent's provider/model pair, and an explicit group exposes the resolved pair instead of the alias; the inputs stay unchanged and the receipt is available from persisted tool data (covers: S2.3).
 
 ## Journey log
