@@ -209,6 +209,36 @@ describe("Format", () => {
     ),
   )
 
+  it.live("passes file paths containing dollar signs literally to formatters", () =>
+    provideTmpdirInstance(
+      (path) =>
+        Effect.gen(function* () {
+          const file = `${path}/sample$&.format-path`
+          yield* Effect.promise(() => Bun.write(file, "source"))
+
+          yield* Format.Service.use((fmt) => fmt.file(file))
+
+          expect(yield* Effect.promise(() => Bun.file(file).text())).toBe("source formatted")
+        }),
+      {
+        config: {
+          formatter: {
+            literal: {
+              command: [
+                process.execPath,
+                "--eval",
+                'const file = Bun.file(process.argv[1]); await Bun.write(file, (await file.text()) + " formatted")',
+                "--",
+                "$FILE",
+              ],
+              extensions: [".format-path"],
+            },
+          },
+        },
+      },
+    ),
+  )
+
   it.live("runs matching formatters sequentially for the same file", () =>
     provideTmpdirInstance(
       (path) =>
