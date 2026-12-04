@@ -5,6 +5,7 @@ import { dict as es } from "../../../src/cli/cmd/tui/i18n/es"
 import { dict as fr } from "../../../src/cli/cmd/tui/i18n/fr"
 import { dict as ja } from "../../../src/cli/cmd/tui/i18n/ja"
 import { dict as ru } from "../../../src/cli/cmd/tui/i18n/ru"
+import { dict as tr } from "../../../src/cli/cmd/tui/i18n/tr"
 import { dict as zh } from "../../../src/cli/cmd/tui/i18n/zh"
 import { dict as zht } from "../../../src/cli/cmd/tui/i18n/zht"
 
@@ -28,7 +29,7 @@ const i18nKeys = [
 
 describe("try-best handoff", () => {
   test("translates the dialog in every TUI locale", () => {
-    const dictionaries: ReadonlyArray<Record<string, string>> = [en, es, fr, ja, ru, zh, zht]
+    const dictionaries: ReadonlyArray<Record<string, string>> = [en, es, fr, ja, ru, tr, zh, zht]
     dictionaries.forEach((dict) => i18nKeys.forEach((key) => expect(dict[key]).toBeTruthy()))
   })
 
