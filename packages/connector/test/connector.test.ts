@@ -12,6 +12,7 @@ async function setup(
     answer?: { canSend: boolean } | undefined
     confirm?: () => Promise<{ canSend: boolean } | undefined>
     secrets?: MemorySecrets
+    pairingUnreadableMs?: number
   } = {},
 ) {
   let signedIn = true
@@ -39,6 +40,7 @@ async function setup(
         status: (status) => statuses.push(status),
       },
       pairingPollMs: 20,
+      ...(options.pairingUnreadableMs !== undefined ? { pairingUnreadableMs: options.pairingUnreadableMs } : {}),
     })
   const connector = make()
   return {
@@ -219,6 +221,79 @@ describe("connector", () => {
       lane: "command",
       frame: { type: "sessions-page", requestId: listRequestId, dispatchId, deviceGroupId: registration.deviceGroupId },
     })
+  })
+
+  test("[TP-R61-05] a pairing status that cannot be read is shown and ends the pairing with its reason", async () => {
+    await using s = await setup({ pairingUnreadableMs: 200 })
+    await s.connector.start()
+    await s.until(() => online(s.connector.status))
+    const outcome = s.connector.pair()
+    await s.until(() => s.service.challenges.size > 0)
+    const challengeId = [...s.service.challenges.keys()][0]!
+    s.service.failures.set(`/api/connect/pairing/challenges/${challengeId}`, {
+      status: 500,
+      code: "internal",
+      remaining: 100,
+    })
+    const result = await outcome
+    // The reason names the failure and the request the service answered, so it can be traced.
+    expect(result).toMatchObject({ kind: "unreadable" })
+    expect((result as { reason: string }).reason).toMatch(/^500 internal · request [0-9a-f-]{36}$/)
+    // The failure reached the status while the code was still shown, instead of looking like an unclaimed code.
+    expect(
+      s.statuses.some(
+        (status) => status.state === "online" && status.pairing?.problem?.startsWith("500 internal") === true,
+      ),
+    ).toBe(true)
+    expect((await s.state()).consents).toEqual({})
+    // The code is withdrawn, so a phone that still types it is not left waiting for a confirmation.
+    await s.until(() => s.service.challenges.get(challengeId)?.status === "cancelled")
+  })
+
+  test("[TP-R61-05] a 503 cooldown that outlasts the wait ends the pairing instead of spinning to expiry", async () => {
+    await using s = await setup({ pairingUnreadableMs: 300 })
+    await s.connector.start()
+    await s.until(() => online(s.connector.status))
+    const outcome = s.connector.pair()
+    await s.until(() => s.service.challenges.size > 0)
+    const challengeId = [...s.service.challenges.keys()][0]!
+    // One 503 puts every following read into the client's cooldown, so nothing is read again for a minute.
+    s.service.failNext.set(`/api/connect/pairing/challenges/${challengeId}`, [503, "dependency_unavailable"])
+    const result = await outcome
+    expect(result).toMatchObject({ kind: "unreadable" })
+    expect((result as { reason: string }).reason).toContain("cooldown")
+  })
+
+  test("[TP-R61-05] a pairing status the client cannot parse ends the pairing at once", async () => {
+    await using s = await setup({ pairingUnreadableMs: 60_000 })
+    await s.connector.start()
+    await s.until(() => online(s.connector.status))
+    const outcome = s.connector.pair()
+    await s.until(() => s.service.challenges.size > 0)
+    const [challengeId, challenge] = [...s.service.challenges.entries()][0]!
+    challenge.status = "something-new"
+    // Waiting cannot make a contract the client does not know readable: the outcome names it at once.
+    expect(await outcome).toEqual({ kind: "unreadable", reason: "protocol" })
+    expect(s.service.challenges.has(challengeId)).toBe(true)
+  })
+
+  test("[TP-R61-05] a failed read that recovers leaves the pairing working", async () => {
+    await using s = await setup({ pairingUnreadableMs: 200 })
+    await s.connector.start()
+    await s.until(() => online(s.connector.status))
+    const outcome = s.connector.pair()
+    await s.until(() => s.service.challenges.size > 0)
+    const challengeId = [...s.service.challenges.keys()][0]!
+    s.service.failures.set(`/api/connect/pairing/challenges/${challengeId}`, {
+      status: 500,
+      code: "internal",
+      remaining: 1,
+    })
+    const requestId = s.claim("Pixel 9")
+    expect(await outcome).toBe("approved")
+    expect(s.service.decisions.get(requestId)?.status).toBe("approved")
+    const last = s.statuses.filter((status) => status.state === "online").at(-1)!
+    expect("pairing" in last ? last.pairing?.problem : undefined).toBeUndefined()
   })
 
   test("a phone the user declines is rejected and never bound", async () => {

@@ -23,13 +23,24 @@ import { Submissions } from "./submissions"
 
 const KEY_SECRET = "device-key"
 const PAIRING_POLL_MS = 2_000
+/** How long a code is kept while its status cannot be read at all, before the pairing is given up. */
+const PAIRING_UNREADABLE_MS = 20_000
 const PENDING_TTL_MS = 10 * 60_000
 const RECONNECT_MIN_MS = 1_000
 const RECONNECT_MAX_MS = 30_000
 /** A generation that stayed up this long resets the reconnect backoff. */
 const STABLE_MS = 60_000
+
 /** How often the account is read again, so a newer credential of the same sign-in is picked up. */
 const ACCOUNT_CHECK_MS = 30_000
+/** What went wrong while reading a pairing status, in the words a user and a report need. */
+function readFailure(error: unknown): string {
+  if (error instanceof ConnectError) {
+    const code = error.status === undefined ? error.code : `${error.status} ${error.code}`
+    return error.requestId ? `${code} · request ${error.requestId}` : code
+  }
+  return error instanceof Error ? error.message : String(error)
+}
 const READ_ONLY: Consent["scopes"] = ["sessions:list", "sessions:read"]
 const READ_SEND: Consent["scopes"] = ["sessions:list", "sessions:read", "sessions:send"]
 
@@ -53,7 +64,11 @@ export type UnavailableReason =
   | "in_use"
 
 export type PhoneStatus = { bindingId: string; phoneName: string; canSend: boolean; connected: boolean }
-export type PairingStatus = { code: string; expiresAt: string; phoneName?: string }
+/**
+ * `problem` is set while the service cannot be read for this code, so a caller
+ * can tell a failing read apart from a code nobody has claimed yet.
+ */
+export type PairingStatus = { code: string; expiresAt: string; phoneName?: string; problem?: string }
 
 export type ConnectorStatus =
   | { state: "off" }
@@ -62,7 +77,15 @@ export type ConnectorStatus =
   | { state: "reconnecting"; retryInMs: number; phones: PhoneStatus[]; reason?: "service_unreachable" }
   | { state: "online"; phones: PhoneStatus[]; pairing?: PairingStatus }
 
-export type PairingOutcome = "approved" | "rejected" | "expired" | "cancelled" | "failed" | "protocol_incompatible"
+export type PairingOutcome =
+  | "approved"
+  | "rejected"
+  | "expired"
+  | "cancelled"
+  | "failed"
+  | "protocol_incompatible"
+  /** The code was shown but its status could not be read; `reason` names the failure. */
+  | { kind: "unreadable"; reason: string }
 
 export interface ConnectorHost {
   /** Ask the local user whether this phone may connect; undefined rejects it. */
@@ -83,6 +106,8 @@ export type ConnectorOptions = {
   clock?: () => number
   /** How often a shown pairing code is polled for a claim. */
   pairingPollMs?: number
+  /** How long a shown code is kept while its status cannot be read before the pairing is given up. */
+  pairingUnreadableMs?: number
 }
 
 type GrantAttempt = { expectedVersion: number; scopes: Scopes; sent: boolean }
@@ -647,12 +672,46 @@ export class Connector {
     pairing: { challengeId: string; status: PairingStatus; cancelled: boolean },
   ): Promise<PairingOutcome> {
     const expiresAt = Date.parse(pairing.status.expiresAt)
+    const giveUpAfter = this.options.pairingUnreadableMs ?? PAIRING_UNREADABLE_MS
+    // A read that fails is not a code nobody claimed: the failure is published while the
+    // code is shown, and a run that never reads the status gives up naming the reason
+    // instead of waiting out the code and reporting it expired.
+    let failingSince: number | undefined
+    // A code nobody is reading any more must not stay claimable and leave the phone waiting.
+    const withdraw = () =>
+      void runtime.api.cancelPairingCode(pairing.challengeId, generation.epoch).catch(() => undefined)
     while (!pairing.cancelled && this.clock() < expiresAt) {
       await Bun.sleep(this.options.pairingPollMs ?? PAIRING_POLL_MS)
       if (pairing.cancelled) break
-      const status = await runtime.api.pairingStatus(pairing.challengeId).catch(() => undefined)
+      let status: Awaited<ReturnType<ConnectApi["pairingStatus"]>>
+      try {
+        status = await runtime.api.pairingStatus(pairing.challengeId)
+      } catch (error) {
+        if (pairing.cancelled || !this.live(generation)) return "cancelled"
+        const reason = readFailure(error)
+        // Waiting cannot make a contract the client does not know readable.
+        if (error instanceof ConnectError && error.code === "protocol") {
+          withdraw()
+          return { kind: "unreadable", reason }
+        }
+        failingSince ??= this.clock()
+        if (pairing.status.problem !== reason) {
+          pairing.status = { ...pairing.status, problem: reason }
+          this.refresh()
+        }
+        if (this.clock() - failingSince >= giveUpAfter) {
+          withdraw()
+          return { kind: "unreadable", reason }
+        }
+        continue
+      }
       if (pairing.cancelled || !this.live(generation)) return "cancelled"
-      if (!status) continue
+      failingSince = undefined
+      if (pairing.status.problem !== undefined) {
+        const { problem: _problem, ...rest } = pairing.status
+        pairing.status = rest
+        this.refresh()
+      }
       if (status.status === "open") continue
       if (status.status !== "claimed" || !status.request) {
         return status.status === "approved" || status.status === "rejected" || status.status === "cancelled"

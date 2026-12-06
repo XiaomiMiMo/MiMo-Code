@@ -555,6 +555,8 @@ export const dict = {
   "tui.phone.confirm.read": "僅允許查看",
   "tui.phone.confirm.decline": "拒絕",
   "tui.phone.paired": "{{name}} 已配對",
+  "tui.phone.pairing.retrying": "讀不到配對狀態（{{reason}}），正在重試。",
+  "tui.phone.pairing.unreadable": "讀不到配對狀態（{{reason}}），請檢查網路後重試。",
   "tui.phone.pairing.ended": "配對已結束：{{outcome}}",
   "tui.phone.unavailable.secure_storage_unavailable": "沒有可用的系統保護儲存（macOS 鑰匙圈、Linux Secret Service 或 Windows DPAPI）。",
   "tui.phone.unavailable.not_signed_in": "請先在 /phone 中登入小米帳號。",

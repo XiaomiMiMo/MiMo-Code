@@ -585,6 +585,8 @@ export const dict = {
   "tui.phone.confirm.read": "仅允许查看",
   "tui.phone.confirm.decline": "拒绝",
   "tui.phone.paired": "{{name}} 已配对",
+  "tui.phone.pairing.retrying": "读不到配对状态（{{reason}}），正在重试。",
+  "tui.phone.pairing.unreadable": "读不到配对状态（{{reason}}），请检查网络后重试。",
   "tui.phone.pairing.ended": "配对已结束：{{outcome}}",
   "tui.phone.unavailable.secure_storage_unavailable": "没有可用的系统保护存储（macOS 钥匙串、Linux Secret Service 或 Windows DPAPI）。",
   "tui.phone.unavailable.not_signed_in": "请先在 /phone 里登录小米账号。",

@@ -42,6 +42,8 @@ export class FakeConnect {
   readonly requests: { method: string; path: string; headers: Headers; body?: unknown }[] = []
   /** Scripted failures: path -> [status, code, retryAfter?] consumed once. */
   readonly failNext = new Map<string, [number, string, string?]>()
+  /** Scripted outages: path -> status, code and how many requests still fail. */
+  readonly failures = new Map<string, { status: number; code: string; remaining: number }>()
   /** Mutations applied to the next envelope for `path` (to break the wire on purpose). */
   readonly tamper = new Map<string, (response: Response) => Response | Promise<Response>>()
   devices = new Map<string, { name: string; thumbprint: string }>()
@@ -132,6 +134,11 @@ export class FakeConnect {
     const text = await request.text()
     const body = text ? JSON.parse(text) : undefined
     this.requests.push({ method: request.method, path, headers: request.headers, body })
+    const failing = this.failures.get(path)
+    if (failing) {
+      if (--failing.remaining <= 0) this.failures.delete(path)
+      return this.error(id, failing.status, failing.code, "1.0")
+    }
     const scripted = this.failNext.get(path)
     if (scripted) {
       this.failNext.delete(path)
@@ -204,6 +211,12 @@ export class FakeConnect {
       const code = String(Math.floor(Math.random() * 10000)).padStart(4, "0")
       this.challenges.set(challengeId, { code, status: "open", request: null })
       return { challengeId, code, expiresAt: new Date(Date.now() + 300_000).toISOString().replace(/\.\d+Z$/, ".000Z") }
+    }
+    const cancel = path.match(/^\/api\/connect\/pairing\/challenges\/([^/]+)\/cancel$/)
+    if (cancel && method === "POST") {
+      const c = this.challenges.get(cancel[1])
+      if (c) c.status = "cancelled"
+      return { challengeId: cancel[1] }
     }
     const challenge = path.match(/^\/api\/connect\/pairing\/challenges\/([^/]+)$/)
     if (challenge) {

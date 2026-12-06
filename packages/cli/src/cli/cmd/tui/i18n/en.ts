@@ -581,6 +581,8 @@ export const dict: Record<string, string> = {
   "tui.phone.confirm.read": "Allow reading only",
   "tui.phone.confirm.decline": "Decline",
   "tui.phone.paired": "{{name}} is paired",
+  "tui.phone.pairing.retrying": "Cannot read the pairing status ({{reason}}). Retrying.",
+  "tui.phone.pairing.unreadable": "Could not read the pairing status ({{reason}}). Check the network and try again.",
   "tui.phone.pairing.ended": "Pairing ended: {{outcome}}",
   "tui.phone.unavailable.secure_storage_unavailable": "No protected storage available (macOS Keychain, Linux Secret Service or Windows DPAPI).",
   "tui.phone.unavailable.not_signed_in": "Sign in with your Xiaomi account in /phone first.",

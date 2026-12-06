@@ -221,13 +221,15 @@ const tui: TuiPlugin = async (api) => {
     if (shown) {
       let open = true
       codeDialog = { close: () => (open = false) }
+      // The code dialog says so when the status cannot be read, instead of looking like nobody claimed it.
+      const message = () => {
+        const current = status()
+        const problem = current.state === "online" ? current.pairing?.problem : undefined
+        const code = t("tui.phone.pairing.code", { code: shown })
+        return problem ? `${code}\n${t("tui.phone.pairing.retrying", { reason: problem })}` : code
+      }
       api.ui.dialog.replace(
-        () => (
-          <api.ui.DialogAlert
-            title={t("tui.phone.pairing.title")}
-            message={t("tui.phone.pairing.code", { code: shown })}
-          />
-        ),
+        () => <api.ui.DialogAlert title={t("tui.phone.pairing.title")} message={message()} />,
         () => {
           // Closed by the user while the code was still on screen: withdraw it.
           if (open && codeDialog) void phone.connector.cancelPairing()
@@ -256,6 +258,15 @@ const tui: TuiPlugin = async (api) => {
   }
 
   function report(outcome: PairingOutcome) {
+    if (typeof outcome !== "string") {
+      api.ui.toast({
+        title: t("tui.command.phone"),
+        message: t("tui.phone.pairing.unreadable", { reason: outcome.reason }),
+        variant: "warning",
+        duration: 12_000,
+      })
+      return
+    }
     if (outcome === "protocol_incompatible") {
       return void explainUnavailable(outcome)
     }
