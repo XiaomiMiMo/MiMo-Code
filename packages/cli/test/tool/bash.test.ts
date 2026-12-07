@@ -7,6 +7,8 @@ import { Shell } from "../../src/shell/shell"
 import { Bus } from "../../src/bus"
 import * as BashInteractive from "../../src/tool/bash-interactive"
 import { BashTool, DEFAULT_MAX_OUTPUT_TOKENS } from "../../src/tool/bash"
+import { withCallLog } from "../../src/tool/call-log"
+import { expectCall, toolCallCapture } from "../lib/tool-call-log"
 import { Instance } from "../../src/project/instance"
 import { Filesystem } from "../../src/util"
 import { tmpdir } from "../fixture/fixture"
@@ -32,6 +34,15 @@ const runtime = ManagedRuntime.make(
 
 function initBash() {
   return runtime.runPromise(BashTool.pipe(Effect.flatMap((info) => info.init())))
+}
+
+function loggedBash<A>(body: Effect.Effect<A>, call: { messageID: string; callID: string }, expected: { end: string; spawned?: boolean }) {
+  return Effect.runPromise(Effect.scoped(Effect.gen(function* () {
+    const logs = yield* toolCallCapture
+    const result = yield* withCallLog({ ...call, name: "bash", bash: true }, body)
+    expectCall(yield* Effect.promise(logs), call, "bash", expected)
+    return result
+  })))
 }
 
 const ctx = {
@@ -1374,7 +1385,7 @@ describe("tool.bash abort", () => {
         const bash = await initBash()
         const controller = new AbortController()
         const collected: string[] = []
-        const res = await Effect.runPromise(
+        const res = await loggedBash(
           bash.execute(
             {
               command: `echo before && sleep 30`,
@@ -1393,7 +1404,10 @@ describe("tool.bash abort", () => {
                 }),
             },
           ),
+          ctx,
+          { end: " outcome=aborted", spawned: true },
         )
+        expect(res.metadata.exit).toBeNull()
         expect(res.output).toContain("before")
         expect(res.output).toContain("User aborted the command")
         expect(collected.length).toBeGreaterThan(0)
@@ -1406,7 +1420,7 @@ describe("tool.bash abort", () => {
       directory: projectRoot,
       fn: async () => {
         const bash = await initBash()
-        const result = await Effect.runPromise(
+        const result = await loggedBash(
           bash.execute(
             {
               command: `echo started && sleep 60`,
@@ -1415,7 +1429,10 @@ describe("tool.bash abort", () => {
             },
             ctx,
           ),
+          ctx,
+          { end: " outcome=timeout", spawned: true },
         )
+        expect(result.metadata.exit).toBeNull()
         expect(result.output).toContain("started")
         expect(result.output).toContain("bash tool terminated command after exceeding timeout")
         expect(result.output).toContain("retry with a larger timeout value in milliseconds")
@@ -1662,11 +1679,13 @@ test("[TP-R4-04b] interactive bash publishes each real tool context without cros
             messageID: MessageID.make(`msg_${name}`),
             callID: `call_${name}`,
           }
-          const result = await Effect.runPromise(
+          const result = await loggedBash(
             tool.execute(
               { command: "echo example", description: "Interactive example", interactive: true },
               { ...ctx, ...source },
             ),
+            source,
+            { end: " outcome=replied exitCode=1" },
           )
           expect({
             sessionID: seen.at(-1)?.sessionID,

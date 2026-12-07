@@ -1,6 +1,7 @@
 import path from "path"
 import fs from "fs/promises"
 import { createWriteStream } from "fs"
+import { createHash } from "node:crypto"
 import { Global } from "../global"
 import { Flag } from "../flag/flag"
 import z from "zod"
@@ -101,6 +102,33 @@ function swallow() {}
 
 function write(msg: string) {
   void enqueue(() => append(msg))
+}
+
+export type BashOutcome =
+  | { outcome: "exited" | "replied"; exitCode: number }
+  | { outcome: "timeout" | "aborted" | "failed"; exitCode?: never }
+
+const shortHash = (value: string) => createHash("sha256").update(value).digest("hex").slice(0, 16)
+
+// Independent of ordinary log tags: the only variable text is a registered tool name.
+export function startToolCall(name: string, messageID: string, callID: string) {
+  if (!shouldLog("WARN") || (!stream && !printing)) return
+  const assistantId = shortHash(messageID)
+  const callRef = shortHash(JSON.stringify([messageID, callID]))
+  const fields = `name=${JSON.stringify(name)} assistantId=${assistantId} callRef=${callRef}`
+  const record = (phase: "start" | "spawned" | "end", extra = "") => {
+    const line = `TOOLCALL ${new Date().toISOString()} ${phase} ${fields}${extra}\n`
+    return enqueue(() => append(line))
+  }
+  return {
+    started: record("start"),
+    spawned: () => { void record("spawned") },
+    end(durationMs: number, bash?: BashOutcome) {
+      const outcome = bash ? ` outcome=${bash.outcome}` : ""
+      const code = bash && Number.isInteger(bash.exitCode) ? ` exitCode=${bash.exitCode}` : ""
+      return record("end", ` durationMs=${durationMs}${outcome}${code}`)
+    },
+  }
 }
 
 function enqueue(operation: () => void | Promise<void>) {

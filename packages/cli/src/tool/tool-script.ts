@@ -12,6 +12,7 @@ import type { ModelID, ProviderID } from "../provider/schema"
 import { MessageV2 } from "../session/message-v2"
 import { evalScript, type HostFn } from "../workflow/sandbox"
 import { toolScriptRegistry, TOOL_SCRIPT_ALIASES, TOOL_SCRIPT_EXCLUDED } from "./tool-script-ref"
+import { withCallLog } from "./call-log"
 import type { HarnessMode } from "./gpt"
 import DESCRIPTION from "./tool-script.txt"
 import * as Tool from "./tool"
@@ -911,7 +912,7 @@ export const ToolScriptTool = Tool.define(
             return withSlot(() => {
               if (closing || abort.aborted) throw new Error("exec tool admission is closed")
               return bridge
-                .promise(executeBuiltin)
+                .promise(withCallLog({ name: id, messageID: ctx.messageID, callID, bash: def?.id === "bash", signal: abort }, executeBuiltin))
                 .then(
                   (result) => {
                     if (progress.closed || subPart.state.status !== "running")

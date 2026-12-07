@@ -8,6 +8,7 @@ import { Session } from "../../src/session"
 import { SessionPrompt } from "../../src/session/prompt"
 import { provideTmpdirInstance } from "../fixture/fixture"
 import { testEffect } from "../lib/effect"
+import { expectCall, toolCallCapture } from "../lib/tool-call-log"
 import { startScriptedLLMServer, textStopResponse, toolCallsResponse } from "../lib/scripted-llm-server"
 
 const it = testEffect(
@@ -46,6 +47,29 @@ function config(origin: string) {
 }
 
 describe("tool gate orchestration", () => {
+  it.live("Bash records the observed exit code and distinguishes a pre-spawn failure", () => Effect.gen(function* () {
+    const commands = [{ command: "exit 7" }, { command: "echo example", workdir: "missing-directory" }]
+    const server = startScriptedLLMServer([
+      ...commands.map((args, i) => ({ lines: toolCallsResponse([{
+        name: "bash", id: `example-${i}`, args: JSON.stringify({ ...args, description: "Example command" }),
+      }]) })),
+      { lines: textStopResponse("Finished") },
+    ])
+    yield* Effect.addFinalizer(() => Effect.promise(() => server.stop()))
+    yield* provideTmpdirInstance(() => Effect.gen(function* () {
+      const logs = yield* toolCallCapture
+      const sessions = yield* Session.Service
+      const prompt = yield* SessionPrompt.Service
+      const session = yield* sessions.create({ title: "Bash outcomes" })
+      yield* prompt.prompt({ sessionID: session.id, agent: "build", harness: "default", parts: [{ type: "text", text: "Run the tools" }] })
+      const parts = (yield* sessions.messages({ sessionID: session.id })).flatMap((message) => message.parts).filter((p) => p.type === "tool")
+      const rows = yield* Effect.promise(logs)
+      expect(rows).toHaveLength(5)
+      expectCall(rows, parts.find((p) => p.callID === "example-0")!, "bash", { end: " outcome=exited exitCode=7", spawned: true })
+      expectCall(rows, parts.find((p) => p.callID === "example-1")!, "bash", { end: " outcome=failed" })
+    }), { git: true, config: config(server.origin) })
+  }), 20_000)
+
   it.live(
     "top-level Codex exec calls serialize while each script retains Promise.all",
     () =>
@@ -78,6 +102,7 @@ describe("tool gate orchestration", () => {
             Effect.gen(function* () {
               const sessions = yield* Session.Service
               const prompt = yield* SessionPrompt.Service
+              const logs = yield* toolCallCapture
               const session = yield* sessions.create({ title: "Exec ordering" })
               yield* prompt
                 .prompt({
@@ -105,6 +130,14 @@ describe("tool gate orchestration", () => {
               if (next?.type !== "tool" || next.state.status !== "completed")
                 throw new Error("Missing next exec result")
               expect(next.state.output).toContain("command complete")
+              const rows = yield* Effect.promise(logs)
+              expect(rows).toHaveLength(12) // five pairs plus two confirmed shell spawns
+              const bash = { end: " outcome=exited exitCode=0", spawned: true }
+              expectCall(rows, execution, "exec")
+              expectCall(rows, next, "exec")
+              expectCall(rows, { ...execution, callID: "exec-call:1" }, "apply_patch")
+              expectCall(rows, { ...execution, callID: "exec-call:2" }, "exec_command", bash)
+              expectCall(rows, { ...next, callID: "next-exec:1" }, "exec_command", bash)
             }),
           { git: true, config: config(server.origin) },
         )

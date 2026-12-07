@@ -64,6 +64,7 @@ import { Ripgrep } from "../../src/file/ripgrep"
 import { Format } from "../../src/format"
 import { provideTmpdirInstance, provideTmpdirServer } from "../fixture/fixture"
 import { testEffect } from "../lib/effect"
+import { expectCall, toolCallCapture } from "../lib/tool-call-log"
 import { reply, TestLLMServer } from "../lib/llm-server"
 
 function usersWithoutWindowReminders(messages: MessageV2.WithParts[]) {
@@ -3678,6 +3679,7 @@ mcpIt.live("rejects direct deferred calls and returns recoverable mcp_tool_use e
     Effect.fnUntraced(function* ({ llm }) {
       const prompt = yield* SessionPrompt.Service
       const sessions = yield* Session.Service
+      const logs = yield* toolCallCapture
       const session = yield* sessions.create({
         title: "mcp_tool_use errors",
         permission: [{ permission: "*", pattern: "*", action: "allow" }],
@@ -3713,6 +3715,11 @@ mcpIt.live("rejects direct deferred calls and returns recoverable mcp_tool_use e
       expect(errors[0].state.metadata?.recoverable).toBe(true)
       expect(errors[1].state.error).toContain("must be an object")
       expect(errors[1].state.error).toContain("<functions>")
+      const rows = yield* Effect.promise(logs)
+      expect(rows).toHaveLength(6)
+      expectCall(rows, direct!, "mcp_success")
+      expectCall(rows, errors[0], "mcp_tool_use") // never log an unregistered name from arguments
+      expectCall(rows, errors[1], "mcp_success")
       expect(errors[1].state.metadata?.recoverable).toBe(true)
     }),
     { git: true, config: providerCfg },
@@ -3724,6 +3731,7 @@ mcpIt.live("keeps exec reachable when permissions allow only an MCP tool", () =>
     Effect.fnUntraced(function* ({ llm }) {
       const prompt = yield* SessionPrompt.Service
       const sessions = yield* Session.Service
+      const logs = yield* toolCallCapture
       const session = yield* sessions.create({
         title: "Least privilege MCP",
         permission: [
@@ -3754,6 +3762,10 @@ mcpIt.live("keeps exec reachable when permissions allow only an MCP tool", () =>
             part.type === "tool" && part.tool === "exec" && part.state.status === "completed",
         )
       expect(tool?.state.output).toContain("Window updated")
+      const rows = yield* Effect.promise(logs)
+      expect(rows).toHaveLength(4)
+      expectCall(rows, tool!, "exec")
+      expectCall(rows, { messageID: tool!.messageID, callID: `${tool!.callID}:1` }, "mcp_success")
     }),
     { git: true, config: providerCfg },
   ),

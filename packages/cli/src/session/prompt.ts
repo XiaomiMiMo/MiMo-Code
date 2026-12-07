@@ -2264,7 +2264,7 @@ NOTE: At any point in time through this workflow you should feel free to ask the
             }).pipe((body) =>
               // Only model-facing calls join this batch. Exec guest calls keep
               // the same execution pipeline with script-controlled concurrency.
-              batch ? input.processor.executeTool(batch, opts.toolCallId, body, { signal: opts.abortSignal }) : body,
+              batch ? input.processor.executeTool(batch, opts.toolCallId, body, { signal: opts.abortSignal, logName: key }) : body,
             ),
           )
         }

@@ -26,6 +26,7 @@ import { Effect, Fiber, Stream } from "effect"
 import { ChildProcess } from "effect/unstable/process"
 import { ChildProcessSpawner } from "effect/unstable/process/ChildProcessSpawner"
 import * as BashInteractive from "./bash-interactive"
+import { BashCall } from "./call-log"
 import * as BashTokenEfficient from "./bash_token_efficient_pipeline"
 import * as BashTokenEfficientHeuristic from "./bash_token_efficient_heuristic"
 
@@ -713,7 +714,9 @@ export const BashTool = Tool.define(
 
       const code: number | null = yield* Effect.scoped(
         Effect.gen(function* () {
+          const diagnostic = yield* BashCall
           const handle = yield* spawner.spawn(cmd(input.shell, input.name, input.command, input.cwd, input.env))
+          diagnostic?.spawned()
 
           const output = yield* Effect.forkScoped(
             Stream.runForEach(Stream.decodeText(handle.all), (chunk) => {
@@ -783,6 +786,9 @@ export const BashTool = Tool.define(
             timeout.pipe(Effect.map(() => ({ kind: "timeout" as const, code: null }))),
           ])
 
+          if (diagnostic) diagnostic.result = exit.kind === "exit"
+            ? { outcome: "exited", exitCode: exit.code }
+            : { outcome: exit.kind === "timeout" ? "timeout" : "aborted" }
           if (exit.kind === "abort") {
             aborted = true
             yield* handle.kill({ forceKillAfter: "3 seconds" }).pipe(Effect.orDie)
@@ -962,6 +968,9 @@ export const BashTool = Tool.define(
                     description: params.description,
                   }),
                 ).pipe(Effect.orDie)
+                // A client may reply without ever spawning the process (e.g. a declined handoff).
+                const diagnostic = yield* BashCall
+                if (diagnostic) diagnostic.result = { outcome: "replied", exitCode: interactiveResult.exitCode }
                 return {
                   title: params.description,
                   metadata: {

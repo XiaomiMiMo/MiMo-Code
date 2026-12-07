@@ -1,5 +1,8 @@
 import { afterEach, expect, test } from "bun:test"
 import fs from "fs/promises"
+import { Cause, Effect, Exit, Fiber } from "effect"
+import { withCallLog } from "../../src/tool/call-log"
+import { expectCall, toolCallCapture } from "../lib/tool-call-log"
 import path from "path"
 import { Global } from "../../src/global"
 import { Log } from "../../src/util"
@@ -145,6 +148,53 @@ test("queued writes are ordered and flush waits for persistence", async () => {
   expect(lines).toHaveLength(1_000)
   expect(lines[0]?.endsWith("entry-0")).toBe(true)
   expect(lines.at(-1)?.endsWith("entry-999")).toBe(true)
+})
+
+test("overlapping calls with the same name retain independent starts, ends and durations at WARN", async () => {
+  await Effect.runPromise(Effect.scoped(Effect.gen(function* () {
+    const logs = yield* toolCallCapture
+    const entered = Promise.withResolvers<void>()
+    const slow = { name: "read", messageID: "example-message", callID: "example-call", bash: false }
+    const fast = { ...slow, callID: "other-call" }
+    const other = { ...slow, messageID: "other-message" }
+    const fiber = yield* withCallLog(slow, Effect.sync(entered.resolve).pipe(Effect.andThen(Effect.never))).pipe(Effect.forkScoped)
+    yield* Effect.promise(() => entered.promise)
+    expect(yield* Effect.promise(logs)).toHaveLength(1)
+    yield* Effect.sleep("30 millis")
+    const failure = new Error("example private error")
+    expect(yield* withCallLog(fast, Effect.fail(failure)).pipe(Effect.flip)).toBe(failure)
+    yield* Fiber.interrupt(fiber)
+    const exit = yield* Fiber.await(fiber)
+    expect(Exit.isFailure(exit) && Cause.hasInterruptsOnly(exit.cause)).toBe(true)
+    expect(yield* withCallLog(other, Effect.succeed("example private result"))).toBe("example private result")
+    const rows = yield* Effect.promise(logs)
+    expect(rows).toHaveLength(6)
+    for (const call of [slow, fast, other]) expectCall(rows, call, "read")
+    const duration = (line: string) => Number(line.split("durationMs=")[1])
+    expect(duration(rows[3]!) - duration(rows[2]!)).toBeGreaterThanOrEqual(20)
+    yield* Effect.promise(() => Log.init({ print: false, level: "ERROR" }))
+    expect(yield* withCallLog(slow, Effect.succeed(42))).toBe(42)
+    expect(yield* Effect.promise(() => Bun.file(Log.file()).text())).not.toContain("TOOLCALL")
+  })))
+})
+
+test("abrupt exit inside a call leaves its start in the engine file, with no end", async () => {
+  await using tmp = await tmpdir()
+  const child = Bun.spawn([process.execPath, "-e", `
+    import { Global } from './src/global';
+    import * as Log from './src/util/log';
+    import { withCallLog } from './src/tool/call-log';
+    import { Effect } from 'effect';
+    Global.Path.log = process.env.TEST_TOOL_LOG_DIR;
+    await Log.init({ print: false, level: 'WARN' });
+    await Effect.runPromise(withCallLog({ name: 'read', messageID: 'example-message', callID: 'example-call', bash: false },
+      Effect.sync(() => process.exit(42))));
+  `], { cwd: path.resolve(import.meta.dir, "../.."), env: { ...process.env, TEST_TOOL_LOG_DIR: tmp.path } })
+  expect(await child.exited).toBe(42)
+  const [active] = (await fs.readdir(tmp.path)).filter((file) => file.endsWith(".active.log"))
+  expect(await fs.readFile(path.join(tmp.path, active!), "utf8")).toMatch(
+    /^TOOLCALL \S+ start name="read" assistantId=[\da-f]{16} callRef=[\da-f]{16}\n$/,
+  )
 })
 
 test("rotation serializes writes before the active file exceeds 50 MiB", async () => {

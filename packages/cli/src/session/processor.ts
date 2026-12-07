@@ -24,6 +24,7 @@ import { Question } from "@/question"
 import { errorMessage } from "@/util/error"
 import { ToolGate, FAIL_CASCADE_MESSAGE } from "@/tool/gate"
 import { ResultRef } from "@/tool/settlement"
+import { withCallLog } from "@/tool/call-log"
 import { isRecoverableError } from "@/tool/recoverable"
 import { getToolResultAttachments, getToolResultMetadata } from "@/tool/result-error"
 import { Log } from "@/util"
@@ -175,7 +176,7 @@ export interface Handle {
     tool: string,
     callID: string,
     body: Effect.Effect<A, E, R>,
-    options?: { signal?: AbortSignal; gateTool?: string },
+    options?: { signal?: AbortSignal; gateTool?: string; logName?: string },
   ) => Effect.Effect<A, E | Error, R>
   readonly message: MessageV2.Assistant
   readonly updateToolCall: (
@@ -527,7 +528,14 @@ export const layer: Layer.Layer<
               return { ...part, execution: "started" }
             })
             const settled: { callID: string; result?: Effect.Effect<unknown, unknown> } = { callID }
-            return yield* Effect.uninterruptibleMask((restore) => restore(body.pipe(
+            const logged = withCallLog({
+              name: options?.logName ?? tool,
+              messageID: ctx.assistantMessage.id,
+              callID,
+              bash: tool === "bash",
+              signal: options?.signal,
+            }, body)
+            return yield* Effect.uninterruptibleMask((restore) => restore(logged.pipe(
               Effect.provideService(ResultRef, settled),
             )).pipe(
               Effect.tap((output) => completeToolCall(callID, output)),
