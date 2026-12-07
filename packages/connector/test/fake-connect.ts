@@ -169,6 +169,11 @@ export class FakeConnect {
     }
     if (path === "/api/connect/device-challenges") {
       if (!this.admitted) return this.error(id, 403, "allowlist_denied", version)
+      // Connect issues a challenge for a CLI-only read (a pairing status, a binding list, ...) only to a
+      // challenge request made in the CLI profile; the writes every role uses need no profile.
+      if (cliOnlyRead(body.method, body.path) && profile !== "cli-connector") {
+        return this.error(id, 400, "invalid_request", version)
+      }
       const nonce = crypto.randomUUID()
       this.nonces.set(nonce, { method: body.method, path: body.path, thumbprint: body.keyThumbprint })
       const now = Date.now()
@@ -623,4 +628,15 @@ export class FakeConnect {
     this.subscriptions.delete(channel)
     ws.send(JSON.stringify({ push: { channel, unsubscribe: { code, reason: "withdrawn" } } }))
   }
+}
+
+/** Connect's CLI-only challenge targets: the reads a phone or Desktop never signs. */
+function cliOnlyRead(method: string, path: string): boolean {
+  if (method !== "GET") return false
+  return [
+    /^\/api\/connect\/pairing\/challenges\/[^/]+$/,
+    /^\/api\/connect\/pairing\/requests\/[^/]+$/,
+    /^\/api\/connect\/devices\/[^/]+\/bindings$/,
+    /^\/api\/connect\/bindings\/[^/]+$/,
+  ].some((pattern) => pattern.test(path))
 }

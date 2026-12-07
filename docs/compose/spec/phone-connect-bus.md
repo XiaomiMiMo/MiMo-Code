@@ -3,6 +3,9 @@
 The existing Passport login supplies the Connect account. The connector registers its own device proof key and uses the `cli-connector` profile. Pairing still requires a local confirmation; approval alone does not grant session access.
 
 - Capability discovery precedes registration. An empty profile list means CLI access is not offered; a nonempty list without `cli-connector` means the version is incompatible. A failed request (including a 404) is not capability evidence. A correlated Connect 426 is also a version incompatibility: the terminal asks the user to update both MiMo Code and the phone app, without switching profiles or clearing saved bindings.
+- A device challenge is requested in the profile of the request it signs. Connect issues a challenge for a
+  CLI-only read (pairing status, pairing request, binding list, binding) only to a challenge request in the
+  `cli-connector` profile, and answers any other with `invalid_request`.
 - A pairing status that cannot be read is not an unclaimed code. While the code is shown the dialog names the
   failure (service code, HTTP status and request ID); a status the client cannot parse ends the pairing at once,
   and a read that never recovers ends it after 20 seconds naming the reason, instead of waiting out the code

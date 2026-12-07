@@ -226,7 +226,7 @@ export class ConnectHttp {
     if (!input.proof) return headers
     const key = this.options.key
     if (!key) throw new Error("a device proof needs the device key")
-    const challenge = await this.challenge(account, key, input.method, input.path)
+    const challenge = await this.challenge(account, key, input)
     headers.set(
       "X-Device-Proof",
       await deviceProof({
@@ -252,12 +252,16 @@ export class ConnectHttp {
    * issued at the service time the challenge carries: the local clock never stands
    * in for the service clock, which accepts a proof at most 1 s ahead of its own.
    */
-  private async challenge(account: AccountSession, key: DeviceKey, method: string, path: string) {
+  /**
+   * The challenge is asked for in the profile of the request it signs: Connect issues one for a
+   * CLI-only read (a pairing status, the binding list) only to a challenge request in that profile.
+   */
+  private async challenge(account: AccountSession, key: DeviceKey, input: HttpRequest) {
     const data = await this.request({
       method: "POST",
       path: "/api/connect/device-challenges",
-      body: { method, path, keyThumbprint: await keyThumbprint(key.jwk) },
-      profile: false,
+      body: { method: input.method, path: input.path, keyThumbprint: await keyThumbprint(key.jwk) },
+      profile: input.profile,
       proof: false,
     })
     const serverTime = typeof data.serverTime === "string" && ISO.test(data.serverTime) ? Date.parse(data.serverTime) : NaN
