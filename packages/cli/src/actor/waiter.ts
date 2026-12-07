@@ -196,8 +196,17 @@ export const layer: Layer.Layer<
       const afterRev = input.afterRevision ?? (tq ? yield* tq.observeInput(lane, -1) : 0)
       const interrupted = yield* Deferred.make<void>()
       if (tq) {
-        yield* tq.observeInput(lane, afterRev, {
-          ignoreActorNotification: { sessionID: input.sessionID, actorID: input.actor_id },
+        yield* Effect.gen(function* () {
+          // An explicit wait may enter after a sibling's notification was accepted
+          // but before main could claim it. Reading after sampling covers that gap.
+          if (input.afterRevision === undefined) {
+            const pending = yield* tq.listAccepted(lane)
+            if (pending.some((r) => r.type !== "actor_notification" ||
+              r.senderSessionID !== input.sessionID || r.senderActorID !== input.actor_id)) return
+          }
+          yield* tq.observeInput(lane, afterRev, {
+            ignoreActorNotification: { sessionID: input.sessionID, actorID: input.actor_id },
+          })
         }).pipe(
           Effect.flatMap(() => Deferred.succeed(interrupted, undefined)),
           Effect.forkScoped,

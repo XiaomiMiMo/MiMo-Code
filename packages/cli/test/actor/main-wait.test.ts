@@ -1931,9 +1931,11 @@ describe("main automatically waits for subagent executions", () => {
   )
 
   // inbox (a), (b)
-  for (const explicit of [true, false]) it.live(
-    `${explicit ? "explicit" : "automatic"} wait is interrupted by another child's completion notification`,
+  for (const mode of ["explicit", "automatic", "before execution"] as const) it.live(
+    mode === "before execution" ? "explicit wait honors a sibling notification queued before tool execution" :
+      `${mode} wait is interrupted by another child's completion notification`,
     provideTmpdirServer(({ llm }) => Effect.gen(function* () {
+      const explicit = mode !== "automatic"
       const sessions = yield* Session.Service
       const registry = yield* ActorRegistry.Service
       const inbox = inboxServiceRef.current
@@ -1941,19 +1943,26 @@ describe("main automatically waits for subagent executions", () => {
       const session = yield* sessions.create({ title: "notification interrupts wait" })
       const first = yield* child(session.id, "child-a")
       const second = yield* child(session.id, "child-b")
-      if (explicit) yield* llm.tool("actor", { operation: { action: "wait", actor_id: "child-a", timeout_ms: 10000 } })
-      else yield* llm.text("WAITING-FOR-CHILDREN")
+      const toolReply = Promise.withResolvers<void>()
+      yield* Effect.addFinalizer(() => Effect.sync(toolReply.resolve))
+      if (explicit) {
+        const response = reply().tool("actor", { operation: { action: "wait", actor_id: "child-a", timeout_ms: 10000 } })
+        yield* llm.push(mode === "before execution" ? response.wait(toolReply.promise) : response)
+      } else yield* llm.text("WAITING-FOR-CHILDREN")
       yield* llm.text("NOTIFICATION-ACKNOWLEDGED")
       const main = yield* start(session.id)
-      if (explicit) yield* until(sessions.messages({ sessionID: session.id }).pipe(Effect.map((messages) =>
+      if (mode === "before execution") yield* llm.wait(1).pipe(Effect.timeout("5 seconds"))
+      else if (explicit) yield* until(sessions.messages({ sessionID: session.id }).pipe(Effect.map((messages) =>
         messages.some((message) => message.parts.some((part) => part.type === "tool" && part.tool === "actor" && part.state.status === "running")))))
       else yield* waiting(session.id)
       yield* complete(second)
       yield* makeTerminalNotifier({ inbox, registry, sessions })({
         sessionID: session.id, actorID: "child-b", source: "spawn", status: "completed", result: "CHILD-B-COMPLETED",
       })
+      toolReply.resolve()
       yield* llm.wait(2).pipe(Effect.timeout("5 seconds"))
       const inputs = yield* llm.inputs
+      expect(JSON.stringify(inputs[0].messages)).not.toContain("CHILD-B-COMPLETED")
       expect(JSON.stringify(inputs[1].messages)).toContain("CHILD-B-COMPLETED")
       if (explicit) {
         const parts = (yield* sessions.messages({ sessionID: session.id })).flatMap((message) => message.parts)
