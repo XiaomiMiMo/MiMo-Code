@@ -16,8 +16,8 @@ export const PATCH_DIFF_FLAGS = [
   "--no-ext-diff",
   "--no-renames",
   "--no-color",
-  // diff.relative=true would drop the directory prefixes and break matching.
-  "--no-relative",
+  // diff.relative is neutralised with `-c diff.relative=false` in the callers:
+  // --no-relative needs git >= 2.28, and the host git is user-provided.
   // diff.*.textconv must not run external converters over binary files.
   "--no-textconv",
   // diff.submodule=diff would emit nested `diff --git` sections.

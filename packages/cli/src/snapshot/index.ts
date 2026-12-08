@@ -34,7 +34,9 @@ const log = Log.create({ service: "snapshot" })
 const prune = "7.days"
 const limit = 2 * 1024 * 1024
 const core = ["-c", "core.longpaths=true", "-c", "core.symlinks=true"]
-const cfg = ["-c", "core.autocrlf=false", ...core]
+// diff.relative=false rather than --no-relative: that flag needs git >= 2.28
+// and the host git is whatever the user has installed.
+const cfg = ["-c", "core.autocrlf=false", "-c", "diff.relative=false", ...core]
 const quote = [...cfg, "-c", "core.quotepath=false"]
 interface GitResult {
   readonly code: ChildProcessSpawner.ExitCode

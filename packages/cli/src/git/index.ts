@@ -14,6 +14,11 @@ const cfg = [
   "core.symlinks=true",
   "-c",
   "core.quotepath=false",
+  // diff.relative=true would drop the directory prefixes and break matching.
+  // Passed as config rather than --no-relative: that flag needs git >= 2.28,
+  // and the host git is whatever the user has installed.
+  "-c",
+  "diff.relative=false",
 ] as const
 
 const out = (result: { text(): string }) => result.text().trim()
