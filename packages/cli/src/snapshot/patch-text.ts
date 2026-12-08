@@ -68,6 +68,8 @@ const binaryName = (line: string) => {
   const body = line.slice("Binary files ".length)
   if (!body.endsWith(" differ")) return undefined
   const inner = body.slice(0, -" differ".length)
+  if (inner.startsWith("/dev/null and ")) return pathOf(inner.slice("/dev/null and ".length), "b/")
+  if (inner.endsWith(" and /dev/null")) return pathOf(inner.slice(0, -" and /dev/null".length), "a/")
   if (inner.startsWith('"')) {
     // C-quoted form keeps the <a> and <b> tokens: ["a/…", "and", "b/…"].
     const pair = pathTokens(inner)
@@ -76,8 +78,6 @@ const binaryName = (line: string) => {
     const b = pathOf(pair[2], "b/")
     return a && a === b ? a : undefined
   }
-  if (inner.startsWith("/dev/null and ")) return pathOf(inner.slice("/dev/null and ".length), "b/")
-  if (inner.endsWith(" and /dev/null")) return pathOf(inner.slice(0, -" and /dev/null".length), "a/")
   const pair = halves(inner, " and ")
   if (!pair) return undefined
   const a = pathOf(pair[0], "a/")

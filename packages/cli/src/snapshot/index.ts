@@ -528,18 +528,7 @@ export const layer: Layer.Layer<
               const statuses = yield* git(
                 [
                   ...quote,
-                  ...args([
-                    "diff",
-                    "--no-ext-diff",
-                    "--no-relative",
-                    "--name-status",
-                    "--no-renames",
-                    "-z",
-                    from,
-                    to,
-                    "--",
-                    ".",
-                  ]),
+                  ...args(["diff", "--no-ext-diff", "--name-status", "--no-renames", "-z", from, to, "--", "."]),
                 ],
                 { cwd: state.directory },
               )
@@ -555,21 +544,7 @@ export const layer: Layer.Layer<
               }
 
               const numstat = yield* git(
-                [
-                  ...quote,
-                  ...args([
-                    "diff",
-                    "--no-ext-diff",
-                    "--no-relative",
-                    "--no-renames",
-                    "--numstat",
-                    "-z",
-                    from,
-                    to,
-                    "--",
-                    ".",
-                  ]),
-                ],
+                [...quote, ...args(["diff", "--no-ext-diff", "--no-renames", "--numstat", "-z", from, to, "--", "."])],
                 {
                   cwd: state.directory,
                 },

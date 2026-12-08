@@ -157,6 +157,14 @@ test("splitDiffSections resolves quoted binary paths", () => {
     file: "tab\tbin.png",
     patch: "",
   })
+  expect(parseSection(['Binary files /dev/null and "b/tab\\tbin.png" differ'])).toEqual({
+    file: "tab\tbin.png",
+    patch: "",
+  })
+  expect(parseSection(['Binary files "a/tab\\tbin.png" and /dev/null differ'])).toEqual({
+    file: "tab\tbin.png",
+    patch: "",
+  })
 })
 
 test("splitDiffSections resolves a binary file that was just added", () => {
