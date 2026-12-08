@@ -1,5 +1,6 @@
 import { test, expect } from "bun:test"
 import { insertionPatch, splitDiffSections } from "../../src/snapshot/patch-text"
+import { unquoteGitPath } from "../../src/util/git-path"
 
 // [TP-R11-06] Native git patch text keeps the per-file patch shape the session
 // summary exposes (`--- <file>` / `+++ <file>` / hunks), for every change kind.
@@ -69,10 +70,10 @@ test("splitDiffSections maps binary changes to an empty patch", () => {
 
 test("splitDiffSections keeps paths with spaces and drops the diff header", () => {
   const text = [
-    "diff --git a/my file.txt b/my file.txt",
+    'diff --git "a/my file.txt" "b/my file.txt"',
     "index 7777777..8888888 100644",
-    "--- a/my file.txt",
-    "+++ b/my file.txt",
+    '--- "a/my file.txt"',
+    '+++ "b/my file.txt"',
     "@@ -1 +1 @@",
     "-a",
     "+b",
@@ -139,4 +140,40 @@ test("insertionPatch marks a missing trailing newline", () => {
   expect(insertionPatch("a.txt", "one\ntwo")).toBe(
     ["--- a.txt", "+++ a.txt", "@@ -0,0 +1,2 @@", "+one", "+two", "\\ No newline at end of file"].join("\n"),
   )
+})
+
+test("splitDiffSections resolves quoted binary paths", () => {
+  const text = [
+    'diff --git "a/tab\\tbin.png" "b/tab\\tbin.png"',
+    "index 1234567..89abcde 100644",
+    'Binary files "a/tab\\tbin.png" and "b/tab\\tbin.png" differ',
+  ].join("\n")
+
+  expect(splitDiffSections(text).get("tab\tbin.png")).toBe("")
+})
+
+test("splitDiffSections resolves a binary file that was just added", () => {
+  const text = [
+    "diff --git a/logo.png b/logo.png",
+    "new file mode 100644",
+    "index 0000000..89abcde",
+    "Binary files /dev/null and b/logo.png differ",
+  ].join("\n")
+
+  expect(splitDiffSections(text).get("logo.png")).toBe("")
+})
+
+test("splitDiffSections resolves a header path containing a space and a b/ segment", () => {
+  const text = [
+    'diff --git "a/x b/y.txt" "b/x b/y.txt"',
+    "old mode 100644",
+    "new mode 100755",
+  ].join("\n")
+
+  expect(splitDiffSections(text).get("x b/y.txt")).toBe("")
+})
+
+test("unquoteGitPath keeps non-BMP characters intact", () => {
+  expect(unquoteGitPath('"a/rocket \\"🚀\\".txt"')).toBe('a/rocket "🚀".txt')
+  expect(unquoteGitPath('"a/\\360\\237\\232\\200.txt"')).toBe("a/🚀.txt")
 })

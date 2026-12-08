@@ -5,7 +5,7 @@
 // minutes. git's own diff is a C implementation with heuristics and runs in a
 // child process, so the process stays responsive even for huge files.
 
-import { unquoteGitPath } from "../util/git-path"
+import { pathTokens, unquoteGitPath } from "../util/git-path"
 
 export const MAX_PATCH_CONTEXT = 1_000_000
 
@@ -27,30 +27,38 @@ export const PATCH_DIFF_FLAGS = [
   `--unified=${MAX_PATCH_CONTEXT}`,
 ]
 
-const pathName = (line: string, prefix: "a/" | "b/") => {
-  const raw = unquoteGitPath(line.slice(4).replace(/\t$/, ""))
+const pathOf = (token: string | undefined, prefix: "a/" | "b/") => {
+  if (!token) return undefined
+  const raw = unquoteGitPath(token)
   if (raw === "/dev/null" || !raw.startsWith(prefix)) return undefined
   return raw.slice(prefix.length)
 }
 
+const pathName = (line: string, prefix: "a/" | "b/") => pathOf(pathTokens(line.slice(4).replace(/\t$/, ""))[0], prefix)
+
 // `diff --git a/x b/x` — of the two halves one is `a/<path>` and the other
-// `b/<path>`; with renames off they name the same file, so require it.
+// `b/<path>`; with renames off they name the same file, so require it. The
+// tokens are parsed like git quotes them (spaces, tabs, quotes).
 const headerName = (line: string) => {
   if (!line.startsWith("diff --git ")) return undefined
-  const rest = line.slice("diff --git ".length)
-  const split = rest.indexOf(" b/")
-  if (split <= 0 || !rest.startsWith("a/")) return undefined
-  const left = unquoteGitPath(rest.slice(2, split))
-  const right = unquoteGitPath(rest.slice(split + 3))
-  return left === right ? left : undefined
+  const [left, right] = pathTokens(line.slice("diff --git ".length))
+  const a = pathOf(left, "a/")
+  const b = pathOf(right, "b/")
+  return a && a === b ? a : undefined
 }
 
-// Binary sections carry no `---`/`+++` headers, only this line.
+// Binary sections carry no `---`/`+++` headers, only this line. Either side may
+// be /dev/null when the file is being added or deleted.
 const binaryName = (line: string) => {
   if (!line.startsWith("Binary files ")) return undefined
-  const match = line.match(/^Binary files a\/(.+) and b\/(.+)$/)
-  if (!match || match[1] !== match[2]) return undefined
-  return unquoteGitPath(match[1]!)
+  // <a> and <b> differ
+  const tokens = pathTokens(line.slice("Binary files ".length))
+  if (tokens[1] !== "and" || tokens[3] !== "differ") return undefined
+  const left = tokens[0]
+  const right = tokens[2]
+  const a = pathOf(left, "a/") ?? pathOf(right, "b/")
+  const b = pathOf(right, "b/") ?? pathOf(left, "a/")
+  return a && a === b ? a : undefined
 }
 
 const section = (input: string[]) => {

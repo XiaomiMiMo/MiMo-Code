@@ -48,18 +48,21 @@ const files = Effect.fnUntraced(function* (
   const base = ref ? yield* git.prefix(cwd) : ""
   // Working-tree patches come from git itself: computing them in JS is
   // quadratic on large near-total rewrites (see snapshot/patch-text.ts).
-  const patches =
-    ref && list.length
-      ? splitDiffSections((yield* git.run(["diff", ...PATCH_DIFF_FLAGS, ref, "--", "."], { cwd })).text())
-      : new Map<string, string>()
+  const patchDiff =
+    ref && list.length ? yield* git.run(["diff", ...PATCH_DIFF_FLAGS, ref, "--", "."], { cwd }) : undefined
+  if (patchDiff && patchDiff.exitCode !== 0) {
+    log.warn("failed to generate working-tree patches", { cwd, ref, exitCode: patchDiff.exitCode })
+  }
+  const patches = patchDiff ? splitDiffSections(patchDiff.text()) : new Map<string, string>()
   const next = yield* Effect.forEach(
     list,
     (item) =>
       Effect.gen(function* () {
         const stat = map.get(item.file)
-        // The working-tree copy is only needed when there is no git patch for
-        // the file (untracked/new) or when stats have to be counted from it.
-        const needsBody = item.status !== "deleted" && (!stat || !patches.has(item.file))
+        // The working-tree copy is only read for files that need a whole-file
+        // insertion patch or a line count from it; a modified file with a git
+        // patch and numstat never uses it.
+        const needsBody = item.status === "added" && (!stat || !patches.has(item.file))
         const after = needsBody ? yield* work(fs, cwd, item.file) : ""
         const before = item.status === "deleted" && !stat && ref ? yield* git.show(cwd, ref, item.file, base) : ""
         return {

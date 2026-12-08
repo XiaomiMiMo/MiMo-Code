@@ -524,30 +524,65 @@ export const layer: Layer.Layer<
               const status = new Map<string, "added" | "deleted" | "modified">()
 
               const statuses = yield* git(
-                [...quote, ...args(["diff", "--no-ext-diff", "--name-status", "--no-renames", from, to, "--", "."])],
+                [
+                  ...quote,
+                  ...args([
+                    "diff",
+                    "--no-ext-diff",
+                    "--no-relative",
+                    "--name-status",
+                    "--no-renames",
+                    "-z",
+                    from,
+                    to,
+                    "--",
+                    ".",
+                  ]),
+                ],
                 { cwd: state.directory },
               )
 
-              for (const line of statuses.text.trim().split("\n")) {
-                if (!line) continue
-                const [code, file] = line.split("\t")
+              // `-z` keeps paths unquoted and NUL-separated, so the keys match
+              // what splitDiffSections extracts from the patch headers.
+              const statusList = statuses.text.split("\0")
+              for (let i = 0; i + 1 < statusList.length; i += 2) {
+                const code = statusList[i]
+                const file = statusList[i + 1]
                 if (!code || !file) continue
                 status.set(file, code.startsWith("A") ? "added" : code.startsWith("D") ? "deleted" : "modified")
               }
 
               const numstat = yield* git(
-                [...quote, ...args(["diff", "--no-ext-diff", "--no-renames", "--numstat", from, to, "--", "."])],
+                [
+                  ...quote,
+                  ...args([
+                    "diff",
+                    "--no-ext-diff",
+                    "--no-relative",
+                    "--no-renames",
+                    "--numstat",
+                    "-z",
+                    from,
+                    to,
+                    "--",
+                    ".",
+                  ]),
+                ],
                 {
                   cwd: state.directory,
                 },
               )
 
               const rows = numstat.text
-                .trim()
-                .split("\n")
+                .split("\0")
                 .filter(Boolean)
                 .flatMap((line) => {
-                  const [adds, dels, file] = line.split("\t")
+                  const a = line.indexOf("\t")
+                  const b = line.indexOf("\t", a + 1)
+                  if (a === -1 || b === -1) return []
+                  const adds = line.slice(0, a)
+                  const dels = line.slice(a + 1, b)
+                  const file = line.slice(b + 1)
                   if (!file) return []
                   const binary = adds === "-" && dels === "-"
                   const additions = binary ? 0 : parseInt(adds)
