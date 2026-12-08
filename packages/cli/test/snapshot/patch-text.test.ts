@@ -69,11 +69,12 @@ test("splitDiffSections maps binary changes to an empty patch", () => {
 })
 
 test("splitDiffSections keeps paths with spaces and drops the diff header", () => {
+  // Real git output: spaces are not quoted, only a trailing tab is appended.
   const text = [
-    'diff --git "a/my file.txt" "b/my file.txt"',
+    "diff --git a/my file.txt b/my file.txt",
     "index 7777777..8888888 100644",
-    '--- "a/my file.txt"',
-    '+++ "b/my file.txt"',
+    "--- a/my file.txt\t",
+    "+++ b/my file.txt\t",
     "@@ -1 +1 @@",
     "-a",
     "+b",
@@ -164,13 +165,27 @@ test("splitDiffSections resolves a binary file that was just added", () => {
 })
 
 test("splitDiffSections resolves a header path containing a space and a b/ segment", () => {
-  const text = [
-    'diff --git "a/x b/y.txt" "b/x b/y.txt"',
-    "old mode 100644",
-    "new mode 100755",
-  ].join("\n")
+  const text = ["diff --git a/x b/y.txt b/x b/y.txt", "old mode 100644", "new mode 100755"].join("\n")
 
   expect(splitDiffSections(text).get("x b/y.txt")).toBe("")
+})
+
+test("splitDiffSections resolves binary files whose names contain spaces", () => {
+  const modified = [
+    "diff --git a/my img.png b/my img.png",
+    "index 1234567..89abcde 100644",
+    "Binary files a/my img.png and b/my img.png differ",
+  ].join("\n")
+  const added = [
+    "diff --git a/new img.png b/new img.png",
+    "new file mode 100644",
+    "index 0000000..89abcde",
+    "Binary files /dev/null and b/new img.png differ",
+  ].join("\n")
+
+  const patches = splitDiffSections(`${modified}\n${added}`)
+  expect(patches.get("my img.png")).toBe("")
+  expect(patches.get("new img.png")).toBe("")
 })
 
 test("unquoteGitPath keeps non-BMP characters intact", () => {

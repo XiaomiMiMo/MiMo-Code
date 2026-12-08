@@ -34,16 +34,30 @@ const pathOf = (token: string | undefined, prefix: "a/" | "b/") => {
   return raw.slice(prefix.length)
 }
 
-const pathName = (line: string, prefix: "a/" | "b/") => pathOf(pathTokens(line.slice(4).replace(/\t$/, ""))[0], prefix)
+// `--- <path>` / `+++ <path>` carry exactly one path, and git only quotes it
+// (C-style) when it holds a tab, a quote, a backslash or a control byte —
+// spaces stay unquoted and only get a trailing tab appended.
+const pathName = (line: string, prefix: "a/" | "b/") => pathOf(line.slice(4).replace(/\t$/, ""), prefix)
+
+// Splits `<left><sep><right>` where both halves are the same path, so the
+// separator sits at the exact midpoint: a path containing spaces or a ` b/`
+// segment cannot shift it.
+const halves = (input: string, sep: string) => {
+  const size = sep.length
+  const mid = (input.length - size) / 2
+  if (!Number.isInteger(mid) || input.slice(mid, mid + size) !== sep) return undefined
+  return [input.slice(0, mid), input.slice(mid + size)] as const
+}
 
 // `diff --git a/x b/x` — of the two halves one is `a/<path>` and the other
-// `b/<path>`; with renames off they name the same file, so require it. The
-// tokens are parsed like git quotes them (spaces, tabs, quotes).
+// `b/<path>`; with renames off they name the same file, so require it.
 const headerName = (line: string) => {
   if (!line.startsWith("diff --git ")) return undefined
-  const [left, right] = pathTokens(line.slice("diff --git ".length))
-  const a = pathOf(left, "a/")
-  const b = pathOf(right, "b/")
+  const rest = line.slice("diff --git ".length)
+  const pair = rest.startsWith('"') ? pathTokens(rest) : halves(rest, " ")
+  if (!pair || pair.length !== 2) return undefined
+  const a = pathOf(pair[0], "a/")
+  const b = pathOf(pair[1], "b/")
   return a && a === b ? a : undefined
 }
 
@@ -51,13 +65,22 @@ const headerName = (line: string) => {
 // be /dev/null when the file is being added or deleted.
 const binaryName = (line: string) => {
   if (!line.startsWith("Binary files ")) return undefined
-  // <a> and <b> differ
-  const tokens = pathTokens(line.slice("Binary files ".length))
-  if (tokens[1] !== "and" || tokens[3] !== "differ") return undefined
-  const left = tokens[0]
-  const right = tokens[2]
-  const a = pathOf(left, "a/") ?? pathOf(right, "b/")
-  const b = pathOf(right, "b/") ?? pathOf(left, "a/")
+  const body = line.slice("Binary files ".length)
+  if (!body.endsWith(" differ")) return undefined
+  const inner = body.slice(0, -" differ".length)
+  if (inner.startsWith('"')) {
+    const pair = pathTokens(inner)
+    if (pair.length !== 2) return undefined
+    const a = pathOf(pair[0], "a/") ?? pathOf(pair[1], "b/")
+    const b = pathOf(pair[1], "b/") ?? pathOf(pair[0], "a/")
+    return a && a === b ? a : undefined
+  }
+  if (inner.startsWith("/dev/null and ")) return pathOf(inner.slice("/dev/null and ".length), "b/")
+  if (inner.endsWith(" and /dev/null")) return pathOf(inner.slice(0, -" and /dev/null".length), "a/")
+  const pair = halves(inner, " and ")
+  if (!pair) return undefined
+  const a = pathOf(pair[0], "a/")
+  const b = pathOf(pair[1], "b/")
   return a && a === b ? a : undefined
 }
 
@@ -71,19 +94,21 @@ const section = (input: string[]) => {
   // mistaken for one.
   const hunk = lines.findIndex((line) => line.startsWith("@@"))
   const end = hunk >= 0 ? hunk : lines.length
-  const minus = lines.findIndex((line, i) => i < end && line.startsWith("--- "))
-  const plus = lines.findIndex((line, i) => i < end && line.startsWith("+++ "))
+  // Headers only ever live before the first hunk, so scanning the body of a
+  // large text diff costs nothing.
+  const head = lines.slice(0, end)
+  const minus = head.findIndex((line) => line.startsWith("--- "))
+  const plus = head.findIndex((line) => line.startsWith("+++ "))
+  const binary = head.find((line) => line.startsWith("Binary files ") || line.startsWith("GIT binary patch"))
 
   const file =
-    (plus >= 0 ? pathName(lines[plus]!, "b/") : undefined) ??
-    (minus >= 0 ? pathName(lines[minus]!, "a/") : undefined) ??
-    binaryName(lines.find((line) => line.startsWith("Binary files ")) ?? "") ??
+    (plus >= 0 ? pathName(head[plus]!, "b/") : undefined) ??
+    (minus >= 0 ? pathName(head[minus]!, "a/") : undefined) ??
+    binaryName(binary ?? "") ??
     headerName(lines[0] ?? "")
   if (!file) return undefined
 
-  if (lines.some((line) => line.startsWith("Binary files ") || line.startsWith("GIT binary patch"))) {
-    return { file, patch: "" }
-  }
+  if (binary) return { file, patch: "" }
 
   const start = minus >= 0 ? minus : plus
   if (start < 0 || hunk < 0) return { file, patch: "" }

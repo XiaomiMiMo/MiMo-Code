@@ -1114,6 +1114,34 @@ test("diffFull with new file additions", async () => {
 })
 
 // [TP-R11-06] A large near-total rewrite must not freeze the shared event loop.
+// [TP-R11-06] Real git output for space-containing paths: unquoted headers with
+// a trailing tab, and binary sections whose names contain spaces.
+test("diffFull matches files whose names contain spaces", async () => {
+  await using tmp = await bootstrap()
+  await Instance.provide({
+    directory: tmp.path,
+    fn: async () => {
+      await Filesystem.write(`${tmp.path}/my file.txt`, "before")
+      await Filesystem.write(`${tmp.path}/my img.png`, "not-really-png")
+      const before = await run(tmp.path, (snapshot) => snapshot.track())
+      expect(before).toBeTruthy()
+
+      await Filesystem.write(`${tmp.path}/my file.txt`, "after")
+      await Filesystem.write(`${tmp.path}/my img.png`, "still-not-png")
+
+      const after = await run(tmp.path, (snapshot) => snapshot.track())
+      expect(after).toBeTruthy()
+
+      const diffs = await run(tmp.path, (snapshot) => snapshot.diffFull(before!, after!))
+      const text = diffs.find((item) => item.file === "my file.txt")
+      const binary = diffs.find((item) => item.file === "my img.png")
+      expect(text?.patch).toContain("--- my file.txt")
+      expect(text?.patch).toContain("+after")
+      expect(binary).toBeTruthy()
+    },
+  })
+})
+
 test("diffFull does not block on a large line-ending rewrite", async () => {
   await using tmp = await bootstrap()
   await Instance.provide({
