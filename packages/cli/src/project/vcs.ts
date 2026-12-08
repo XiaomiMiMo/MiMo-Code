@@ -1,5 +1,4 @@
 import { Effect, Layer, Context, Stream, Scope } from "effect"
-import { formatPatch, structuredPatch } from "diff"
 import path from "path"
 import { Bus } from "@/bus"
 import { BusEvent } from "@/bus/bus-event"
@@ -7,6 +6,7 @@ import { InstanceState } from "@/effect"
 import { AppFileSystem } from "@mimo-ai/shared/filesystem"
 import { FileWatcher } from "@/file/watcher"
 import { Git } from "@/git"
+import { PATCH_DIFF_FLAGS, insertionPatch, splitDiffSections } from "@/snapshot/patch-text"
 import { Log } from "@/util"
 import z from "zod"
 
@@ -46,18 +46,25 @@ const files = Effect.fnUntraced(function* (
   map: Map<string, { additions: number; deletions: number }>,
 ) {
   const base = ref ? yield* git.prefix(cwd) : ""
-  const patch = (file: string, before: string, after: string) =>
-    formatPatch(structuredPatch(file, file, before, after, "", "", { context: Number.MAX_SAFE_INTEGER }))
+  // Working-tree patches come from git itself: computing them in JS is
+  // quadratic on large near-total rewrites (see snapshot/patch-text.ts).
+  const patches =
+    ref && list.length
+      ? splitDiffSections((yield* git.run(["diff", ...PATCH_DIFF_FLAGS, ref, "--", "."], { cwd })).text())
+      : new Map<string, string>()
   const next = yield* Effect.forEach(
     list,
     (item) =>
       Effect.gen(function* () {
-        const before = item.status === "added" || !ref ? "" : yield* git.show(cwd, ref, item.file, base)
-        const after = item.status === "deleted" ? "" : yield* work(fs, cwd, item.file)
         const stat = map.get(item.file)
+        // The working-tree copy is only needed when there is no git patch for
+        // the file (untracked/new) or when stats have to be counted from it.
+        const needsBody = item.status !== "deleted" && (!stat || !patches.has(item.file))
+        const after = needsBody ? yield* work(fs, cwd, item.file) : ""
+        const before = item.status === "deleted" && !stat && ref ? yield* git.show(cwd, ref, item.file, base) : ""
         return {
           file: item.file,
-          patch: patch(item.file, before, after),
+          patch: patches.get(item.file) ?? (item.status === "added" ? insertionPatch(item.file, after) : ""),
           additions: stat?.additions ?? (item.status === "added" ? count(after) : 0),
           deletions: stat?.deletions ?? (item.status === "deleted" ? count(before) : 0),
           status: item.status,

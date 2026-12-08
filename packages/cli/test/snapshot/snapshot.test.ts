@@ -1113,6 +1113,41 @@ test("diffFull with new file additions", async () => {
   })
 })
 
+// [TP-R11-06] A large near-total rewrite must not freeze the shared event loop.
+test("diffFull does not block on a large line-ending rewrite", async () => {
+  await using tmp = await bootstrap()
+  await Instance.provide({
+    directory: tmp.path,
+    fn: async () => {
+      const lines = Array.from({ length: 20_000 }, (_, i) => `entry-${i}`)
+      await Filesystem.write(`${tmp.path}/lock.txt`, lines.join("\n") + "\n")
+
+      const before = await run(tmp.path, (snapshot) => snapshot.track())
+      expect(before).toBeTruthy()
+
+      // Same lines, CRLF endings: every line "changed" for a line-based diff.
+      await Filesystem.write(`${tmp.path}/lock.txt`, lines.join("\r\n") + "\r\n")
+
+      const after = await run(tmp.path, (snapshot) => snapshot.track())
+      expect(after).toBeTruthy()
+
+      // jsdiff with full context needed minutes for this shape; git's diff is
+      // linear-ish and must stay well under the watchdog's stall window.
+      const started = Date.now()
+      const diffs = await run(tmp.path, (snapshot) => snapshot.diffFull(before!, after!))
+      expect(Date.now() - started).toBeLessThan(15_000)
+
+      const hit = diffs.find((item) => item.file === "lock.txt")
+      expect(hit).toBeTruthy()
+      expect(hit!.patch).toContain("--- lock.txt")
+      expect(hit!.patch).toContain("+++ lock.txt")
+      expect(hit!.patch).toContain("+entry-0\r")
+      expect(hit!.additions).toBe(20_000)
+      expect(hit!.deletions).toBe(20_000)
+    },
+  })
+})
+
 test("diffFull with a large interleaved mixed diff", async () => {
   await using tmp = await bootstrap()
   await Instance.provide({
