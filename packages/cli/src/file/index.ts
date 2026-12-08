@@ -84,6 +84,10 @@ export const Event = {
 
 const log = Log.create({ service: "file" })
 
+// Above this size the read result keeps git's own diff text and skips the
+// structured jsdiff patch, which is quadratic on large near-total rewrites.
+const LARGE_READ_PATCH_LIMIT = 200_000
+
 const binary = new Set([
   "exe",
   "dll",
@@ -564,7 +568,16 @@ export const layer = Layer.effect(
           diff = yield* gitText(["-c", "core.fsmonitor=false", "diff", "--staged", "--", file])
         }
         if (diff.trim()) {
+          // jsdiff is quadratic on large near-total rewrites; for big files the
+          // git diff text already computed above is what the caller needs, and
+          // reading the HEAD copy just to discard it would be wasted memory.
+          if (content.length > LARGE_READ_PATCH_LIMIT) {
+            return { type: "text" as const, content, diff }
+          }
           const original = yield* git.show(ctx.directory, "HEAD", file)
+          if (original.length + content.length > LARGE_READ_PATCH_LIMIT) {
+            return { type: "text" as const, content, diff }
+          }
           const patch = structuredPatch(file, file, original, content, "old", "new", {
             context: Infinity,
             ignoreWhitespace: true,

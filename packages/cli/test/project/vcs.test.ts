@@ -258,6 +258,33 @@ describe("Vcs diff", () => {
     })
   })
 
+  test("diff('git') ignores diff.relative=true from a subdirectory", async () => {
+    await using tmp = await tmpdir({ git: true })
+    const sub = path.join(tmp.path, "sub")
+    await fs.mkdir(sub, { recursive: true })
+    await fs.writeFile(path.join(sub, "file.txt"), "original\n", "utf-8")
+    await $`git add .`.cwd(tmp.path).quiet()
+    await $`git commit --no-gpg-sign -m "add nested file"`.cwd(tmp.path).quiet()
+    await $`git config diff.relative true`.cwd(tmp.path).quiet()
+    await fs.writeFile(path.join(sub, "file.txt"), "changed\n", "utf-8")
+
+    await withVcsOnly(sub, async () => {
+      const diff = await AppRuntime.runPromise(
+        Effect.gen(function* () {
+          const vcs = yield* Vcs.Service
+          return yield* vcs.diff("git")
+        }),
+      )
+      const hit = diff.find((item) => item.file === "sub/file.txt")
+      expect(hit).toBeDefined()
+      expect(hit!.status).toBe("modified")
+      expect(hit!.additions).toBe(1)
+      expect(hit!.deletions).toBe(1)
+      expect(hit!.patch).toContain("--- sub/file.txt")
+      expect(hit!.patch).toContain("+changed")
+    })
+  })
+
   test("diff('branch') returns changes against default branch", async () => {
     await using tmp = await tmpdir({ git: true })
     await $`git branch -M main`.cwd(tmp.path).quiet()
