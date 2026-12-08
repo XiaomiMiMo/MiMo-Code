@@ -1,5 +1,5 @@
 import { test, expect } from "bun:test"
-import { insertionPatch, splitDiffSections } from "../../src/snapshot/patch-text"
+import { insertionPatch, parseSection, splitDiffSections } from "../../src/snapshot/patch-text"
 import { unquoteGitPath } from "../../src/util/git-path"
 
 // [TP-R11-06] Native git patch text keeps the per-file patch shape the session
@@ -151,6 +151,12 @@ test("splitDiffSections resolves quoted binary paths", () => {
   ].join("\n")
 
   expect(splitDiffSections(text).get("tab\tbin.png")).toBe("")
+  // Without the header, binaryName is the only source for the name — this
+  // fails if that branch is dead code.
+  expect(parseSection(['Binary files "a/tab\\tbin.png" and "b/tab\\tbin.png" differ'])).toEqual({
+    file: "tab\tbin.png",
+    patch: "",
+  })
 })
 
 test("splitDiffSections resolves a binary file that was just added", () => {

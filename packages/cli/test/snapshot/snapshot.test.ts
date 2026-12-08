@@ -1122,12 +1122,13 @@ test("diffFull matches files whose names contain spaces", async () => {
     directory: tmp.path,
     fn: async () => {
       await Filesystem.write(`${tmp.path}/my file.txt`, "before")
-      await Filesystem.write(`${tmp.path}/my img.png`, "not-really-png")
+      // A real binary blob (NUL bytes) — plain ASCII would be diffed as text.
+      await Filesystem.write(`${tmp.path}/my img.png`, new Uint8Array([0, 1, 2]))
       const before = await run(tmp.path, (snapshot) => snapshot.track())
       expect(before).toBeTruthy()
 
       await Filesystem.write(`${tmp.path}/my file.txt`, "after")
-      await Filesystem.write(`${tmp.path}/my img.png`, "still-not-png")
+      await Filesystem.write(`${tmp.path}/my img.png`, new Uint8Array([0, 3, 4]))
 
       const after = await run(tmp.path, (snapshot) => snapshot.track())
       expect(after).toBeTruthy()
@@ -1138,6 +1139,7 @@ test("diffFull matches files whose names contain spaces", async () => {
       expect(text?.patch).toContain("--- my file.txt")
       expect(text?.patch).toContain("+after")
       expect(binary).toBeTruthy()
+      expect(binary?.patch).toBe("")
     },
   })
 })

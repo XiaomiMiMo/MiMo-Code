@@ -69,10 +69,11 @@ const binaryName = (line: string) => {
   if (!body.endsWith(" differ")) return undefined
   const inner = body.slice(0, -" differ".length)
   if (inner.startsWith('"')) {
+    // C-quoted form keeps the <a> and <b> tokens: ["a/…", "and", "b/…"].
     const pair = pathTokens(inner)
-    if (pair.length !== 2) return undefined
-    const a = pathOf(pair[0], "a/") ?? pathOf(pair[1], "b/")
-    const b = pathOf(pair[1], "b/") ?? pathOf(pair[0], "a/")
+    if (pair.length !== 3 || pair[1] !== "and") return undefined
+    const a = pathOf(pair[0], "a/")
+    const b = pathOf(pair[2], "b/")
     return a && a === b ? a : undefined
   }
   if (inner.startsWith("/dev/null and ")) return pathOf(inner.slice("/dev/null and ".length), "b/")
@@ -84,7 +85,8 @@ const binaryName = (line: string) => {
   return a && a === b ? a : undefined
 }
 
-const section = (input: string[]) => {
+/** Parse one file section (its lines start with the `diff --git` header). */
+export const parseSection = (input: string[]) => {
   const lines = [...input]
   while (lines.length && lines[lines.length - 1] === "") lines.pop()
   if (!lines.length) return undefined
@@ -151,7 +153,7 @@ export function splitDiffSections(text: string): Map<string, string> {
 
   const flush = () => {
     if (!lines) return
-    const parsed = section(lines)
+    const parsed = parseSection(lines)
     lines = undefined
     if (parsed) out.set(parsed.file, parsed.patch)
   }

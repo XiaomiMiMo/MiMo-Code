@@ -68,8 +68,10 @@ export function unquoteGitPath(input: string) {
 
 /**
  * Split one git output line into path tokens. git wraps a path in double quotes
- * exactly when it contains a space, a quote, a backslash or a control byte, so
- * a token is either a quoted C-string or a bare run up to the next space.
+ * when it contains a tab, a quote, a backslash or a control byte — spaces are
+ * *not* quoted, so a bare path keeps its spaces and must not be split on them.
+ * This is only for the lines that hold a single token or a quoted pair; the
+ * `<a> … <b>` lines are split at their known separator instead.
  */
 export function pathTokens(input: string) {
   const out: string[] = []
