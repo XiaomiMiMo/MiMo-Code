@@ -271,7 +271,8 @@ describe("tool.read_image", () => {
       })
       expect(result.attachments).toBeUndefined()
       expect(result.output).toContain('Cannot read image "image.png" — the current model has no vision support')
-      expect(result.output).toContain(`--model ${visionModel.providerID}/${visionModel.id}`)
+      expect(result.output).toContain("actor models --vision")
+      expect(result.output).not.toContain("--model ")
       expect(items).toEqual([])
     }),
   )

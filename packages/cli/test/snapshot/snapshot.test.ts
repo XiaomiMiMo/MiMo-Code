@@ -1113,6 +1113,71 @@ test("diffFull with new file additions", async () => {
   })
 })
 
+// [TP-R11-06] A large near-total rewrite must not freeze the shared event loop.
+// [TP-R11-06] Real git output for space-containing paths: unquoted headers with
+// a trailing tab, and binary sections whose names contain spaces.
+test("diffFull matches files whose names contain spaces", async () => {
+  await using tmp = await bootstrap()
+  await Instance.provide({
+    directory: tmp.path,
+    fn: async () => {
+      await Filesystem.write(`${tmp.path}/my file.txt`, "before")
+      // A real binary blob (NUL bytes) — plain ASCII would be diffed as text.
+      await Filesystem.write(`${tmp.path}/my img.png`, new Uint8Array([0, 1, 2]))
+      const before = await run(tmp.path, (snapshot) => snapshot.track())
+      expect(before).toBeTruthy()
+
+      await Filesystem.write(`${tmp.path}/my file.txt`, "after")
+      await Filesystem.write(`${tmp.path}/my img.png`, new Uint8Array([0, 3, 4]))
+
+      const after = await run(tmp.path, (snapshot) => snapshot.track())
+      expect(after).toBeTruthy()
+
+      const diffs = await run(tmp.path, (snapshot) => snapshot.diffFull(before!, after!))
+      const text = diffs.find((item) => item.file === "my file.txt")
+      const binary = diffs.find((item) => item.file === "my img.png")
+      expect(text?.patch).toContain("--- my file.txt")
+      expect(text?.patch).toContain("+after")
+      expect(binary).toBeTruthy()
+      expect(binary?.patch).toBe("")
+    },
+  })
+})
+
+test("diffFull does not block on a large line-ending rewrite", async () => {
+  await using tmp = await bootstrap()
+  await Instance.provide({
+    directory: tmp.path,
+    fn: async () => {
+      const lines = Array.from({ length: 20_000 }, (_, i) => `entry-${i}`)
+      await Filesystem.write(`${tmp.path}/lock.txt`, lines.join("\n") + "\n")
+
+      const before = await run(tmp.path, (snapshot) => snapshot.track())
+      expect(before).toBeTruthy()
+
+      // Same lines, CRLF endings: every line "changed" for a line-based diff.
+      await Filesystem.write(`${tmp.path}/lock.txt`, lines.join("\r\n") + "\r\n")
+
+      const after = await run(tmp.path, (snapshot) => snapshot.track())
+      expect(after).toBeTruthy()
+
+      // jsdiff with full context needed minutes for this shape; git's diff is
+      // linear-ish and must stay well under the watchdog's stall window.
+      const started = Date.now()
+      const diffs = await run(tmp.path, (snapshot) => snapshot.diffFull(before!, after!))
+      expect(Date.now() - started).toBeLessThan(15_000)
+
+      const hit = diffs.find((item) => item.file === "lock.txt")
+      expect(hit).toBeTruthy()
+      expect(hit!.patch).toContain("--- lock.txt")
+      expect(hit!.patch).toContain("+++ lock.txt")
+      expect(hit!.patch).toContain("+entry-0\r")
+      expect(hit!.additions).toBe(20_000)
+      expect(hit!.deletions).toBe(20_000)
+    },
+  })
+})
+
 test("diffFull with a large interleaved mixed diff", async () => {
   await using tmp = await bootstrap()
   await Instance.provide({

@@ -78,7 +78,7 @@ function define<ID extends string>(id: ID, kind: MediaKind) {
         )
       })
 
-      const unsupported = Effect.fn(`${label}Read.unsupported`)(function* (filepath: string) {
+      const unsupported = (filepath: string) => {
         const name = path.basename(filepath)
         if (kind !== "image") {
           return [
@@ -86,17 +86,12 @@ function define<ID extends string>(id: ID, kind: MediaKind) {
             `Ask the user to switch to a model with ${kind} input, or use a shell tool (e.g. ffprobe) to inspect its metadata instead.`,
           ].join("\n")
         }
-        const preferred = yield* provider.getVisionModel().pipe(Effect.orElseSucceed(() => undefined))
-        const preferredRef = preferred ? `${preferred.providerID}/${preferred.id}` : undefined
-        const dispatch = preferredRef
-          ? `dispatch a vision-capable subagent: actor run <type> "<desc>" "analyze the image at ${filepath}" --model ${preferredRef} (run \`actor models --vision\` for the full list)`
-          : `no vision-capable model is configured — ask the user to configure one or use an OCR tool`
         return [
-          `Cannot read image "${name}" — the current model has no vision support, so its visual content is unavailable.`,
-          `If you need to understand the image visually, ${dispatch}.`,
-          `If you instead need the file's raw binary structure, use a shell tool such as \`hexdump -C ${filepath}\`.`,
+          `Cannot read image "${name}" — the current model has no vision support.`,
+          `To inspect the image, switch to a model that supports image input or delegate to a vision-capable subagent. Find candidates with \`actor models --vision\`.`,
+          `Use OCR if you only need the text, or \`hexdump -C ${filepath}\` to inspect the raw bytes.`,
         ].join("\n")
-      })
+      }
 
       const run = Effect.fn(`${label}Read.execute`)(function* (params: z.infer<typeof parameters>, ctx: Tool.Context) {
         const filepath = resolveFilePath(params.file_path, ctx)
@@ -106,7 +101,7 @@ function define<ID extends string>(id: ID, kind: MediaKind) {
         // Re-check the gate the registry applied: a stale tool list or a direct
         // caller must not attach bytes the model cannot take. Nothing is read.
         const model = yield* resolveModel(ctx)
-        if (!model || !supportsMedia(model, kind)) return notice(yield* unsupported(filepath))
+        if (!model || !supportsMedia(model, kind)) return notice(unsupported(filepath))
 
         const stat = yield* fs.stat(filepath).pipe(
           Effect.catchIf(

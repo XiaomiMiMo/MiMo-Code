@@ -52,9 +52,9 @@ const visionModel = ProviderTest.model({
   },
 })
 
-const visionRef = `${visionModel.providerID}/${visionModel.id}`
+const nonVisionRef = `${nonVisionModel.providerID}/${nonVisionModel.id}`
 
-// A provider Info holding both models so provider.list() yields a real vision ref.
+// The catalog contains a vision model even if the explicit preference points elsewhere.
 const bothModelsInfo = ProviderTest.info(
   { id: ProviderID.make("acme"), models: { [visionModel.id]: visionModel, [nonVisionModel.id]: nonVisionModel } },
   visionModel,
@@ -148,8 +148,8 @@ const nonVision = testEffect(
     ProviderTest.fake({
       model: nonVisionModel,
       info: bothModelsInfo,
-      list: Effect.fn("NonVisionHarness.list")(() => Effect.succeed({ [bothModelsInfo.id]: bothModelsInfo })),
-      getVisionModel: Effect.fn("NonVisionHarness.getVisionModel")(() => Effect.succeed(visionModel)),
+      // An explicit vision_model can refer to an existing text-only model.
+      getVisionModel: Effect.fn("NonVisionHarness.getVisionModel")(() => Effect.succeed(nonVisionModel)),
     }).layer,
   ),
 )
@@ -175,8 +175,11 @@ describe("tool.read_image vision harness", () => {
       const result = yield* runRead(dir, file, ctxFor(nonVisionModel))
       expect(result.attachments).toBeUndefined()
       expect(result.output).toContain("no vision support")
-      expect(result.output).toContain(visionRef)
+      expect(result.output).not.toContain(nonVisionRef)
       expect(result.output).toContain("actor models --vision")
+      expect(result.output).toContain("switch to a model that supports image input or delegate to a vision-capable subagent")
+      expect(result.output).toContain("Use OCR if you only need the text")
+      expect(result.output).not.toContain("--model ")
     }),
   )
 
