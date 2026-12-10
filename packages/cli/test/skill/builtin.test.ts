@@ -60,4 +60,13 @@ describe("builtin skills", () => {
       expect(await Bun.file(path.join(root, "agents/openai.yaml")).exists()).toBe(false)
     }
   })
+
+  test("modern-python-toolchain skill recommends uv, ruff, and ty without pyright", async () => {
+    const skillPath = path.join(import.meta.dir, "../../src/skill/builtin/.bundle/modern-python-toolchain/SKILL.md")
+    const skill = await Bun.file(skillPath).text()
+    expect(skill).toContain("uv add --dev ruff ty")
+    expect(skill).toContain("uv run ty check")
+    expect(skill).toContain("https://docs.astral.sh/ty/")
+    expect(skill.toLowerCase()).not.toContain("pyright")
+  })
 })
