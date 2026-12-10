@@ -67,6 +67,7 @@ describe("builtin skills", () => {
     expect(skill).toContain("uv add --dev ruff ty")
     expect(skill).toContain("uv run ty check")
     expect(skill).toContain("https://docs.astral.sh/ty/")
+    expect(skill).not.toContain("brew install uv")
     expect(skill.toLowerCase()).not.toContain("pyright")
   })
 })
