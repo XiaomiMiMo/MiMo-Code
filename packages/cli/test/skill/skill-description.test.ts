@@ -5,6 +5,7 @@ import { dict as es } from "../../src/cli/cmd/tui/i18n/es"
 import { dict as fr } from "../../src/cli/cmd/tui/i18n/fr"
 import { dict as ja } from "../../src/cli/cmd/tui/i18n/ja"
 import { dict as ru } from "../../src/cli/cmd/tui/i18n/ru"
+import { dict as tr } from "../../src/cli/cmd/tui/i18n/tr"
 import { dict as zh } from "../../src/cli/cmd/tui/i18n/zh"
 import { dict as zht } from "../../src/cli/cmd/tui/i18n/zht"
 
@@ -72,7 +73,7 @@ describe("skillDescription", () => {
   })
 
   test("agent CLI skills have descriptions in every TUI locale", () => {
-    for (const dict of [en, es, fr, ja, ru, zh, zht]) {
+    for (const dict of [en, es, fr, ja, ru, tr, zh, zht]) {
       expect(dict["tui.skill.playwright.description"]).toBeTruthy()
       expect(dict["tui.skill.codex.description"]).toBeTruthy()
       expect(dict["tui.skill.claude-code.description"]).toBeTruthy()
@@ -81,7 +82,7 @@ describe("skillDescription", () => {
   })
 
   test("data analytics, product design, and sales skills have descriptions in every TUI locale", () => {
-    for (const dict of [en, es, fr, ja, ru, zh, zht]) {
+    for (const dict of [en, es, fr, ja, ru, tr, zh, zht]) {
       expect(dict["tui.skill.data-analytics.description"]).toBeTruthy()
       expect(dict["tui.skill.product-design.description"]).toBeTruthy()
       expect(dict["tui.skill.sales.description"]).toBeTruthy()
