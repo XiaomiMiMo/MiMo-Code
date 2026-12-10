@@ -55,12 +55,15 @@ export const layer: Layer.Layer<Service> = Layer.effect(
         catch: (cause) => new AccountRepoError({ message: "Database operation failed", cause }),
       })
 
+    const activeState = (db: DbClient) =>
+      db.select().from(AccountStateTable).where(eq(AccountStateTable.id, ACCOUNT_STATE_ID)).get()
+
     const current = (db: DbClient) => {
-      const state = db.select().from(AccountStateTable).where(eq(AccountStateTable.id, ACCOUNT_STATE_ID)).get()
-      if (!state?.active_account_id) return
-      const account = db.select().from(AccountTable).where(eq(AccountTable.id, state.active_account_id)).get()
+      const st = activeState(db)
+      if (!st?.active_account_id) return
+      const account = db.select().from(AccountTable).where(eq(AccountTable.id, st.active_account_id)).get()
       if (!account) return
-      return { ...account, active_org_id: state.active_org_id ?? null }
+      return { ...account, active_org_id: st.active_org_id ?? null }
     }
 
     const state = (db: DbClient, accountID: AccountID, orgID: Option.Option<OrgID>) => {
@@ -76,17 +79,26 @@ export const layer: Layer.Layer<Service> = Layer.effect(
     }
 
     const active = Effect.fn("AccountRepo.active")(() =>
-      query((db) => current(db)).pipe(Effect.map((row) => (row ? Option.some(decode(row)) : Option.none()))),
+      query((db) => {
+        const row = current(db)
+        return row ? Option.some(decode(row)) : Option.none<Info>()
+      }),
     )
 
     const list = Effect.fn("AccountRepo.list")(() =>
-      query((db) =>
-        db
+      query((db) => {
+        const st = activeState(db)
+        return db
           .select()
           .from(AccountTable)
           .all()
-          .map((row: AccountRow) => decode({ ...row, active_org_id: null })),
-      ),
+          .map((row: AccountRow) =>
+            decode({
+              ...row,
+              active_org_id: st?.active_account_id === row.id ? (st.active_org_id ?? null) : null,
+            }),
+          )
+      }),
     )
 
     const remove = Effect.fn("AccountRepo.remove")((accountID: AccountID) =>
@@ -100,7 +112,20 @@ export const layer: Layer.Layer<Service> = Layer.effect(
     )
 
     const use = Effect.fn("AccountRepo.use")((accountID: AccountID, orgID: Option.Option<OrgID>) =>
-      query((db) => state(db, accountID, orgID)).pipe(Effect.asVoid),
+      tx((db) => {
+        const existing = db
+          .select({ id: AccountTable.id })
+          .from(AccountTable)
+          .where(eq(AccountTable.id, accountID))
+          .get()
+        if (!existing) return false
+        state(db, accountID, orgID)
+        return true
+      }).pipe(
+        Effect.flatMap((updated) =>
+          updated ? Effect.void : Effect.fail(new AccountRepoError({ message: `Account not found: ${accountID}` })),
+        ),
+      ),
     )
 
     const getRow = Effect.fn("AccountRepo.getRow")((accountID: AccountID) =>
@@ -110,7 +135,7 @@ export const layer: Layer.Layer<Service> = Layer.effect(
     )
 
     const persistToken: Interface["persistToken"] = Effect.fn("AccountRepo.persistToken")((input) =>
-      query((db) =>
+      tx((db) =>
         db
           .update(AccountTable)
           .set({
@@ -119,8 +144,15 @@ export const layer: Layer.Layer<Service> = Layer.effect(
             token_expiry: Option.getOrNull(input.expiry),
           })
           .where(eq(AccountTable.id, input.accountID))
-          .run(),
-      ).pipe(Effect.asVoid),
+          .returning({ id: AccountTable.id })
+          .get(),
+      ).pipe(
+        Effect.flatMap((updated) =>
+          updated
+            ? Effect.void
+            : Effect.fail(new AccountRepoError({ message: `Account not found: ${input.accountID}` })),
+        ),
+      ),
     )
 
     const persistAccount: Interface["persistAccount"] = Effect.fn("AccountRepo.persistAccount")((input) =>

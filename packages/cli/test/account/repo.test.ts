@@ -2,7 +2,8 @@ import { expect } from "bun:test"
 import { Effect, Layer, Option } from "effect"
 
 import { AccountRepo } from "../../src/account/repo"
-import { AccessToken, AccountID, OrgID, RefreshToken } from "../../src/account/schema"
+import { AccountStateTable, AccountTable } from "../../src/account/account.sql"
+import { AccessToken, AccountID, AccountRepoError, OrgID, RefreshToken } from "../../src/account/schema"
 import { Database } from "../../src/storage"
 import { testEffect } from "../lib/effect"
 
@@ -15,6 +16,13 @@ const truncate = Layer.effectDiscard(
 )
 
 const it = testEffect(Layer.merge(AccountRepo.layer, truncate))
+
+function accountSnapshot() {
+  return Database.use((db) => ({
+    accounts: db.select().from(AccountTable).all(),
+    state: db.select().from(AccountStateTable).all(),
+  }))
+}
 
 it.live("list returns empty when no accounts exist", () =>
   Effect.gen(function* () {
@@ -348,5 +356,132 @@ it.live("getRow returns none for nonexistent account", () =>
   Effect.gen(function* () {
     const row = yield* AccountRepo.Service.use((r) => r.getRow(AccountID.make("nope")))
     expect(Option.isNone(row)).toBe(true)
+  }),
+)
+
+it.live("list populates active_org_id only for the active account and tracks use/remove transitions", () =>
+  Effect.gen(function* () {
+    const id1 = AccountID.make("user-1")
+    const id2 = AccountID.make("user-2")
+
+    yield* AccountRepo.Service.use((r) =>
+      r.persistAccount({
+        id: id1,
+        email: "a@example.com",
+        url: "https://control.example.com",
+        accessToken: AccessToken.make("at_1"),
+        refreshToken: RefreshToken.make("rt_1"),
+        expiry: Date.now() + 3600_000,
+        orgID: Option.some(OrgID.make("org-1")),
+      }),
+    )
+    yield* AccountRepo.Service.use((r) =>
+      r.persistAccount({
+        id: id2,
+        email: "b@example.com",
+        url: "https://control.example.com",
+        accessToken: AccessToken.make("at_2"),
+        refreshToken: RefreshToken.make("rt_2"),
+        expiry: Date.now() + 3600_000,
+        orgID: Option.some(OrgID.make("org-2")),
+      }),
+    )
+
+    const initial = yield* AccountRepo.Service.use((r) => r.list())
+    expect(Object.fromEntries(initial.map((a) => [a.id, a.active_org_id]))).toEqual({
+      "user-1": null,
+      "user-2": OrgID.make("org-2"),
+    })
+
+    yield* AccountRepo.Service.use((r) => r.use(id1, Option.some(OrgID.make("org-switched"))))
+    const switched = yield* AccountRepo.Service.use((r) => r.list())
+    expect(Object.fromEntries(switched.map((a) => [a.id, a.active_org_id]))).toEqual({
+      "user-1": OrgID.make("org-switched"),
+      "user-2": null,
+    })
+
+    yield* AccountRepo.Service.use((r) => r.use(id1, Option.none()))
+    const cleared = yield* AccountRepo.Service.use((r) => r.list())
+    expect(cleared.every((a) => a.active_org_id === null)).toBe(true)
+    yield* AccountRepo.Service.use((r) => r.remove(id1))
+    const remaining = yield* AccountRepo.Service.use((r) => r.list())
+    expect(remaining.map((a) => [a.id, a.active_org_id])).toEqual([[id2, null]])
+    expect(Option.isNone(yield* AccountRepo.Service.use((r) => r.active()))).toBe(true)
+  }),
+)
+
+it.live("use fails with AccountRepoError for missing account without modifying active state", () =>
+  Effect.gen(function* () {
+    const id1 = AccountID.make("user-1")
+
+    yield* AccountRepo.Service.use((r) =>
+      r.persistAccount({
+        id: id1,
+        email: "a@example.com",
+        url: "https://control.example.com",
+        accessToken: AccessToken.make("at_1"),
+        refreshToken: RefreshToken.make("rt_1"),
+        expiry: Date.now() + 3600_000,
+        orgID: Option.some(OrgID.make("org-keep")),
+      }),
+    )
+
+    const before = accountSnapshot()
+    const error = yield* Effect.flip(
+      AccountRepo.Service.use((r) => r.use(AccountID.make("ghost"), Option.some(OrgID.make("org-ghost")))),
+    )
+    expect(error).toBeInstanceOf(AccountRepoError)
+    expect(accountSnapshot()).toEqual(before)
+
+    const active = yield* AccountRepo.Service.use((r) => r.active())
+    expect(Option.isSome(active)).toBe(true)
+    expect(Option.getOrThrow(active).id).toBe(id1)
+    expect(Option.getOrThrow(active).active_org_id).toBe(OrgID.make("org-keep"))
+  }),
+)
+
+it.live("persistToken fails with AccountRepoError for missing account without modifying other accounts", () =>
+  Effect.gen(function* () {
+    const id1 = AccountID.make("user-1")
+
+    yield* AccountRepo.Service.use((r) =>
+      r.persistAccount({
+        id: id1,
+        email: "a@example.com",
+        url: "https://control.example.com",
+        accessToken: AccessToken.make("at_1"),
+        refreshToken: RefreshToken.make("rt_1"),
+        expiry: 5000,
+        orgID: Option.none(),
+      }),
+    )
+
+    const before = accountSnapshot()
+    const error = yield* Effect.flip(
+      AccountRepo.Service.use((r) =>
+        r.persistToken({
+          accountID: AccountID.make("ghost"),
+          accessToken: AccessToken.make("at_ghost"),
+          refreshToken: RefreshToken.make("rt_ghost"),
+          expiry: Option.some(9999),
+        }),
+      ),
+    )
+    expect(error).toBeInstanceOf(AccountRepoError)
+
+    expect(accountSnapshot()).toEqual(before)
+  }),
+)
+
+it.live("active surfaces Info schema decode failures in the typed AccountRepoError channel", () =>
+  Effect.gen(function* () {
+    const db = Database.Client()
+    db.run(
+      /*sql*/ `INSERT INTO account (id, email, url, access_token, refresh_token, time_created, time_updated) VALUES ('bad-1', X'deadbeef', 'https://control.example.com', 'at', 'rt', 1, 1)`,
+    )
+    db.run(/*sql*/ `INSERT INTO account_state (id, active_account_id, active_org_id) VALUES (1, 'bad-1', NULL)`)
+
+    const error = yield* Effect.flip(AccountRepo.Service.use((r) => r.active()))
+    expect(error).toBeInstanceOf(AccountRepoError)
   }),
 )
