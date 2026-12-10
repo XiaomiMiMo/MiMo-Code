@@ -11,12 +11,19 @@ on:
 jobs:
   lint:
     runs-on: ubuntu-latest
+    timeout-minutes: 10
     steps:
       - name: Checkout repository
         uses: actions/checkout@v6
+        with:
+          fetch-depth: 0
 
       - name: Setup Bun
         uses: ./.github/actions/setup-bun
 
-      - name: Run oxlint
-        run: bun lint
+      - name: Verify repository contracts and lint
+        env:
+          REPO_RULES_BASE: ${{ github.event.pull_request.base.sha || github.event.before || 'HEAD^' }}
+        run: |
+          bun test script/repository-rules.test.ts
+          bun lint

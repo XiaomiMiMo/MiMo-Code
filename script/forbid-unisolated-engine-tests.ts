@@ -13,9 +13,9 @@
  *   - `cd packages/cli && bun test <file>`
  *   - `bun test script/release.test.ts` (root release scripts only)
  */
-const packagesTest = process.argv.some((a) => {
-  const s = a.replace(/\\/g, "/")
-  return /\/packages\/[^/]+\/.*\.(test|spec)\./.test(s) || /\/packages\/[^/]+\/test\//.test(s)
+const packagesTest = process.argv.slice(1).some((a) => {
+  const s = a.replace(/\\/g, "/").replace(/^(?:\.\/)+/, "")
+  return /(?:^|\/)packages\/[^/]+\/.*\.(test|spec)\./.test(s) || /(?:^|\/)packages\/[^/]+\/test(?:\/|$)/.test(s)
 })
 
 if (packagesTest) {
