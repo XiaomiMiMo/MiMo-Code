@@ -143,10 +143,10 @@ function process<Def extends Definition>(def: Def, event: Event<Def>, options: {
         const result = convertEvent(def.type, event.data)
         if (result instanceof Promise) {
           void result.then((data) => {
-            void ProjectBus.publish({ type: def.type, properties: def.schema }, data)
+            void ProjectBus.publish({ type: def.type, properties: def.properties }, data)
           })
         } else {
-          void ProjectBus.publish({ type: def.type, properties: def.schema }, result)
+          void ProjectBus.publish({ type: def.type, properties: def.properties }, result)
         }
 
         GlobalBus.emit("event", {
@@ -281,6 +281,10 @@ export function payloads() {
         })
     })
     .toArray()
+}
+
+export function unsafeAsBusEvent<Def extends Definition>(def: Def): { type: Def["type"]; properties: Def["properties"] } {
+  return { type: def.type, properties: def.properties }
 }
 
 export * as SyncEvent from "."

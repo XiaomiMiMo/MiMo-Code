@@ -651,7 +651,7 @@ export const layer: Layer.Layer<Service, never, Bus.Service | Storage.Service | 
       if (!Flag.MIMOCODE_EXPERIMENTAL_WORKSPACES) {
         // This only exist for backwards compatibility. We should not be
         // manually publishing this event; it is a sync event now
-        yield* bus.publish(Event.Updated, {
+        yield* bus.publish(SyncEvent.unsafeAsBusEvent(Event.Updated), {
           sessionID: result.id,
           info: result,
         })

@@ -1,12 +1,14 @@
 import { afterEach, describe, expect } from "bun:test"
-import { Effect, Layer } from "effect"
+import { Effect, Layer, Schedule } from "effect"
+import { AppRuntime } from "../../src/effect/app-runtime"
 import { Database, eq } from "../../src/storage"
+import { SyncEvent } from "../../src/sync"
 import { HistoryFtsTable } from "../../src/history/fts.sql"
 import { MessageTable, PartTable, SessionTable } from "../../src/session/session.sql"
 import { ProjectTable } from "../../src/project/project.sql"
 import { Bus } from "../../src/bus"
 import { MessageV2 } from "../../src/session/message-v2"
-import { SessionID } from "../../src/session/schema"
+import { MessageID, PartID, SessionID } from "../../src/session/schema"
 import { History } from "../../src/history"
 import * as Writer from "../../src/history/writer"
 import { Instance } from "../../src/project/instance"
@@ -74,7 +76,7 @@ describe("History.Writer", () => {
         const writer = yield* Writer.Service
         yield* writer.init()
         const bus = yield* Bus.Service
-        yield* bus.publish(MessageV2.Event.PartUpdated, {
+        yield* bus.publish(SyncEvent.unsafeAsBusEvent(MessageV2.Event.PartUpdated), {
           sessionID: sessionID as any,
           part: {
             id: "prt_w1",
@@ -100,37 +102,32 @@ describe("History.Writer", () => {
     ),
   )
 
-  it.live("PartRemoved deletes the row", () =>
+  it.live("syncing a part writes its history row and syncing removal deletes it", () =>
     provideTmpdirInstance(() =>
       Effect.gen(function* () {
         const sessionID = seedSession()
-        const writer = yield* Writer.Service
-        yield* writer.init()
-        const bus = yield* Bus.Service
-        yield* bus.publish(MessageV2.Event.PartUpdated, {
-          sessionID: sessionID as any,
-          part: {
-            id: "prt_w2",
-            sessionID: sessionID,
-            messageID: "msg_t",
-            type: "text",
-            text: "will be removed",
-          } as any,
+        const messageID = MessageID.make("msg_t")
+        const partID = PartID.ascending()
+        yield* Effect.promise(() => AppRuntime.runPromise(Writer.Service.use((writer) => writer.init())))
+        const historyRow = Effect.sync(() =>
+          Database.use((db) => db.select().from(HistoryFtsTable).where(eq(HistoryFtsTable.part_id, partID)).get()),
+        )
+        SyncEvent.run(MessageV2.Event.PartUpdated, {
+          sessionID,
+          part: { id: partID, sessionID, messageID, type: "text", text: "will be removed" },
           time: Date.now(),
         })
-        yield* Effect.sleep("200 millis")
-
-        yield* bus.publish(MessageV2.Event.PartRemoved, {
-          sessionID: sessionID as any,
-          messageID: "msg_t" as any,
-          partID: "prt_w2" as any,
-        })
-        yield* Effect.sleep("200 millis")
-
-        const row = Database.use((db) =>
-          db.select().from(HistoryFtsTable).where(eq(HistoryFtsTable.part_id, "prt_w2")).get(),
+        const written = yield* historyRow.pipe(
+          Effect.repeat({ schedule: Schedule.spaced("10 millis"), until: (row) => row !== undefined }),
+          Effect.timeout("3 seconds"),
         )
-        expect(row).toBeUndefined()
+        expect(written?.body).toBe("will be removed")
+        SyncEvent.run(MessageV2.Event.PartRemoved, { sessionID, messageID, partID })
+        const removed = yield* historyRow.pipe(
+          Effect.repeat({ schedule: Schedule.spaced("10 millis"), until: (row) => row === undefined }),
+          Effect.timeout("3 seconds"),
+        )
+        expect(removed).toBeUndefined()
       }),
     ),
   )
@@ -142,7 +139,7 @@ describe("History.Writer", () => {
         const writer = yield* Writer.Service
         yield* writer.init()
         const bus = yield* Bus.Service
-        yield* bus.publish(MessageV2.Event.PartUpdated, {
+        yield* bus.publish(SyncEvent.unsafeAsBusEvent(MessageV2.Event.PartUpdated), {
           sessionID: sessionID as any,
           part: {
             id: "prt_w3",

@@ -3,6 +3,11 @@ import type { ZodType } from "zod"
 
 export type Definition = ReturnType<typeof define>
 
+export type PublishableDefinition = Definition & {
+  readonly version?: never
+  readonly aggregate?: never
+}
+
 const registry = new Map<string, Definition>()
 
 export function define<Type extends string, Properties extends ZodType>(type: Type, properties: Properties) {

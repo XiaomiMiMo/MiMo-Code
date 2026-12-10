@@ -27,7 +27,7 @@ type State = {
 }
 
 export interface Interface {
-  readonly publish: <D extends BusEvent.Definition>(
+  readonly publish: <D extends BusEvent.PublishableDefinition>(
     def: D,
     properties: z.output<D["properties"]>,
   ) => Effect.Effect<void>
@@ -80,7 +80,7 @@ export const layer = Layer.effect(
       })
     }
 
-    function publish<D extends BusEvent.Definition>(def: D, properties: z.output<D["properties"]>) {
+    function publish<D extends BusEvent.PublishableDefinition>(def: D, properties: z.output<D["properties"]>) {
       return Effect.gen(function* () {
         const s = yield* InstanceState.get(state)
         const payload: Payload = { type: def.type, properties }
@@ -176,7 +176,7 @@ const { runPromise, runSync } = makeRuntime(Service, layer)
 
 // runSync is safe here because the subscribe chain (InstanceState.get, PubSub.subscribe,
 // Scope.make, Effect.forkScoped) is entirely synchronous. If any step becomes async, this will throw.
-export async function publish<D extends BusEvent.Definition>(def: D, properties: z.output<D["properties"]>) {
+export async function publish<D extends BusEvent.PublishableDefinition>(def: D, properties: z.output<D["properties"]>) {
   return runPromise((svc) => svc.publish(def, properties))
 }
 
