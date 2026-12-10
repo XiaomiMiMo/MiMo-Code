@@ -81,6 +81,16 @@ export function formatAssistantHeader(
   return `## Assistant (${Locale.titlecase(msg.agent)} · ${modelName}${duration ? ` · ${duration}` : ""})\n\n`
 }
 
+function fenceToolText(text: string): string {
+  let fenceLength = 3
+  // Only standalone backtick runs can close the surrounding Markdown fence.
+  for (const [, closingFence] of text.matchAll(/^ {0,3}(`{3,})[ \t]*$/gm)) {
+    fenceLength = Math.max(fenceLength, closingFence.length + 1)
+  }
+  const fence = "`".repeat(fenceLength)
+  return [fence, text, fence].join("\n")
+}
+
 export function formatPart(part: Part, options: TranscriptOptions): string {
   if (part.type === "text" && !part.synthetic) {
     return `${part.text}\n\n`
@@ -110,10 +120,10 @@ export function formatPart(part: Part, options: TranscriptOptions): string {
       result += `\n**Input:**\n\`\`\`json\n${JSON.stringify(part.state.input, null, 2)}\n\`\`\`\n`
     }
     if (options.toolDetails && part.state.status === "completed" && part.state.output) {
-      result += `\n**Output:**\n\`\`\`\n${part.state.output}\n\`\`\`\n`
+      result += `\n**Output:**\n${fenceToolText(part.state.output)}\n`
     }
     if (options.toolDetails && part.state.status === "error" && part.state.error) {
-      result += `\n**Error:**\n\`\`\`\n${part.state.error}\n\`\`\`\n`
+      result += `\n**Error:**\n${fenceToolText(part.state.error)}\n`
     }
     result += `\n`
     return result
