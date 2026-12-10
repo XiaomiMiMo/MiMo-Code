@@ -114,7 +114,7 @@ Always use ruff for Python linting and formatting. Add `ruff` as a dev dependenc
 
 ### Configuration
 
-Ruff 0.16+ ships an expanded default rule set (~407 rules in 0.17) that already includes import sorting (`I001`), almost all `pyupgrade` (`UP`), `flake8-bugbear` (`B`), `SIM`, `PL`, `RUF`, and `F`, and automatically infers `target-version` from `project.requires-python`.
+Ruff 0.16+ ships an expanded default rule set (~407 rules in 0.17) that already includes import sorting (`I001`), almost all `pyupgrade` (`UP`) and `F` rules, and curated subsets of `flake8-bugbear` (`B`), `SIM`, `PL`, and `RUF`, while automatically inferring `target-version` from `project.requires-python`.
 
 **No `[tool.ruff.lint]` config is required out of the box** — do not add boilerplate `extend-select = ["UP", "I"]` unless you specifically need extra rules outside the defaults (for example `I002` with `required-imports`, or `UP015`/`UP042`). Only add `[tool.ruff]` sections when overriding defaults:
 
@@ -125,11 +125,11 @@ line-length = 100
 
 [tool.ruff.lint]
 # extend-select = ["ANN"]
-# ignore = ["PLR2004"]
+# ignore = ["B008"]
 ```
 
 - Do not enable the full `E` category or other formatter-conflicting rules (`E1xx`, `E501`, `W191`, `Q`, `COM`); `ruff format` owns layout.
-- Since Ruff 0.16, `ruff format` also formats fenced Python code blocks inside Markdown (`*.md`) files by default. Add `extend-exclude = ["*.md"]` under `[tool.ruff.format]` if you want to skip Markdown files.
+- Since Ruff 0.16, `ruff format` also formats fenced Python code blocks inside Markdown (`*.md`) files by default. Add `exclude = ["*.md"]` under `[tool.ruff.format]` (or `extend-exclude = ["*.md"]` under top-level `[tool.ruff]`) if you want to skip Markdown files.
 
 ### Suppressions
 
@@ -202,7 +202,7 @@ By default, `ty check` exits with status `1` on warnings as well as errors. Pass
 
 ### Suppressions & stubs
 
-- Suppress a specific rule inline with `# ty: ignore[rule-name]` (avoid bare `# ty: ignore`); place `# ty: ignore[rule-name]` on its own line at the top of a file to suppress it file-wide. Standard `# type: ignore` is also supported.
+- Suppress a specific rule inline with `# ty: ignore[rule-name]` (avoid bare `# ty: ignore`); place `# ty: ignore[rule-name]` on its own line at the top of a file (before any Python code or module docstring) to suppress it file-wide. Standard `# type: ignore` is also supported.
 - `ty` bundles stdlib typeshed stubs and infers types from installed package source even without `py.typed`. Third-party stubs are not bundled — if a third-party library lacks annotations, install its stub package as a dev dependency:
 
 ```bash
