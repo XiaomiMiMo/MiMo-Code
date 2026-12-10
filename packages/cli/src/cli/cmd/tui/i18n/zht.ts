@@ -200,7 +200,7 @@ export const dict = {
   "tui.skill.grok-build.description": "透過命令列操作 Grok Build",
   "tui.skill.super-research.description": "自主研究——實驗迴圈、主題調研、量化分析、對比評測、根因排查、消融實驗、複現論文、寫論文",
   "tui.skill.deep-research.description": "深度多源調研，交叉驗證並生成引用報告",
-  "tui.skill.modern-python-toolchain.description": "現代 Python 專案配置：uv、ruff、pyright",
+  "tui.skill.modern-python-toolchain.description": "現代 Python 專案配置：uv、ruff、ty",
   "tui.skill.data-analytics.description": "分析產品與業務資料、設計 KPI，並建立儀表板與報告",
   "tui.skill.product-design.description": "研究、稽核、製作原型並驗證產品與使用者體驗設計",
   "tui.skill.sales.description": "準備客戶會議、研究客戶、規劃交易並使用銷售系統",
