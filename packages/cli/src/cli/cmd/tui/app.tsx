@@ -85,6 +85,7 @@ import { DialogModalities } from "./component/dialog-modalities"
 import { DialogContextLimit } from "./component/dialog-context-limit"
 import { DialogPermissionTimeout } from "./component/dialog-permission-timeout"
 import { DialogAgreement, AGREEMENT_KEY, shouldShowAgreement } from "./component/dialog-agreement"
+import { requestDiagnosticRedraw } from "./diagnostic-redraw"
 
 function rendererConfig(_config: TuiConfig.Info, plainTerminal: boolean): CliRendererConfig {
   const mouseEnabled = !plainTerminal && !Flag.MIMOCODE_DISABLE_MOUSE && (_config.mouse ?? true)
@@ -930,6 +931,16 @@ export function App(props: { onSnapshot?: () => Promise<string[]> }) {
           duration: 5000,
         })
         dialog.clear()
+      },
+    },
+    {
+      title: "Force full terminal redraw (diagnostic)",
+      value: "terminal.diagnostic_redraw",
+      category: "system",
+      enabled: process.env.MIMOCODE_DIAGNOSTIC_REDRAW === "1" && renderer.screenMode === "alternate-screen",
+      onSelect: (dialog) => {
+        dialog.clear()
+        requestDiagnosticRedraw(renderer)
       },
     },
     {
