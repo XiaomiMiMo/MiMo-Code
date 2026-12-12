@@ -43,7 +43,15 @@ const migrations = await Promise.all(
 )
 console.log(`Loaded ${migrations.length} migrations`)
 
-await Bun.build({
+async function buildOrFail(label: string, config: Parameters<typeof Bun.build>[0]) {
+  const result = await Bun.build(config)
+  if (!result.success) {
+    for (const log of result.logs) console.error(log)
+    throw new Error(`Bun.build failed for ${label}`)
+  }
+}
+
+await buildOrFail("node", {
   target: "node",
   entrypoints: ["./src/node.ts"],
   outdir: "./dist/node",
@@ -58,6 +66,16 @@ await Bun.build({
   files: {
     "opencode-web-ui.gen.ts": "",
   },
+})
+
+// Desktop data migration loads this standalone entry in a worker thread: it must stay free of
+// engine globals (paths, logging, the Database singleton) and of any external package.
+await buildOrFail("migration-node", {
+  target: "node",
+  entrypoints: ["./src/migration-node.ts"],
+  outdir: "./dist/node",
+  format: "esm",
+  sourcemap: "linked",
 })
 
 console.log("Build complete")
