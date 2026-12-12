@@ -330,6 +330,23 @@ test("non-conflicting shared projects keep local private fields; workspaces merg
   expect((local.prepare("SELECT directory FROM workspace WHERE id = 'ws_over_inc'").get() as { directory: string }).directory).toBe("/new/ws/over/.wt")
   expect((local.prepare("SELECT directory FROM workspace WHERE id = 'ws_local_only'").get() as { directory: string }).directory).toBe("/old/ws/must-stay")
   local.close()
+
+  // Conflicting shared project is still overwritten when all its sessions are skipped/kept locally.
+  const projOnly = setup()
+  project(projOnly.local, "p_meta", "/new/ws/meta", "Old Local Name")
+  project(projOnly.incoming, "p_meta", "/old/ws/meta", "New Incoming Name")
+  session(projOnly.local, "ses_same", { project: "p_meta", messages: 1, title: "same" })
+  session(projOnly.incoming, "ses_same", { project: "p_meta", messages: 1, title: "same" })
+  projOnly.incoming.close()
+  projOnly.local.exec(`ATTACH DATABASE '${projOnly.incomingPath}' AS incoming`)
+  expect(Migration.projectConflicts(projOnly.local, "incoming", rewrite).map((c) => c.id)).toEqual(["p_meta"])
+  const poRes = Migration.merge(projOnly.local, { overwrite: [], keepProjects: [], rewrite })
+  expect(poRes).toEqual({ imported: 0, overwritten: 0, skipped: 1 })
+  expect((projOnly.local.prepare("SELECT name, worktree FROM project WHERE id = 'p_meta'").get() as { name: string; worktree: string })).toEqual({
+    name: "New Incoming Name",
+    worktree: "/new/ws/meta",
+  })
+  projOnly.local.close()
 })
 
 test("sessionInfos fingerprint detects descendant session changes", () => {

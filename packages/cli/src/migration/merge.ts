@@ -668,9 +668,12 @@ export function merge(db: SqlHandle, plan: MergePlan, incoming = "incoming"): Me
               .all() as { id: string }[]
           ).map((r) => r.id)
         : []
-    const writtenProjectIds = referencedProjects.filter(
-      (id) => !localProjectIds.has(id) || (conflictingProjects.has(id) && !keep.has(id)),
-    )
+    const writtenProjectIds = [
+      ...new Set([
+        ...referencedProjects.filter((id) => !localProjectIds.has(id)),
+        ...[...conflictingProjects].filter((id) => !keep.has(id)),
+      ]),
+    ]
     const writtenProjectSet = new Set(writtenProjectIds)
     tempIds(db, "mig_projects", writtenProjectIds)
 
@@ -711,7 +714,11 @@ export function merge(db: SqlHandle, plan: MergePlan, incoming = "incoming"): Me
               .all() as Array<{ id: string; project_id: string }>)
           : []
       writtenWorkspaceIds = candidateWorkspaces
-        .filter((w) => !localWorkspaceIds.has(w.id) || writtenProjectSet.has(w.project_id))
+        .filter(
+          (w) =>
+            (localProjectIds.has(w.project_id) || writtenProjectSet.has(w.project_id)) &&
+            (!localWorkspaceIds.has(w.id) || writtenProjectSet.has(w.project_id)),
+        )
         .map((w) => w.id)
       tempIds(db, "mig_workspaces", writtenWorkspaceIds)
 
