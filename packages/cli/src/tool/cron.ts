@@ -102,7 +102,7 @@ export const CronTool = Tool.define<typeof parameters, Metadata, Scheduler>(
         // Sanity-check the cron: warn on two shapes the user is unlikely to
         // want, both of which the parser/scheduler will otherwise accept
         // silently.
-        //   (a) The expression never matches within a year (e.g. `0 0 30 2 *`
+        //   (a) The expression never matches a calendar date (e.g. `0 0 30 2 *`
         //       — Feb 30). computeNextCronRun returns null; the task will sit
         //       on disk forever, never firing. Always worth surfacing.
         //   (b) A ONE-SHOT expression whose next fire is > 30 days away. This
@@ -116,7 +116,7 @@ export const CronTool = Tool.define<typeof parameters, Metadata, Scheduler>(
         let warning = ""
         if (nextRun === null) {
           warning =
-            `\n⚠ this cron expression never matches within a year — the task is scheduled but will never fire. Double-check the fields (e.g. \`0 0 30 2 *\` = Feb 30, which doesn't exist).`
+            `\n⚠ this cron expression never matches a calendar date — the task is scheduled but will never fire. Double-check the fields (e.g. \`0 0 30 2 *\` = Feb 30, which doesn't exist).`
         } else if (op.one_shot && nextRun.getTime() - Date.now() > monthMs) {
           warning =
             `\n⚠ next fire is ${nextRun.toISOString()} — cron's forward-only semantics rolled this one-shot to the next matching window. If you meant sooner, cancel and re-schedule with a date in the future.`

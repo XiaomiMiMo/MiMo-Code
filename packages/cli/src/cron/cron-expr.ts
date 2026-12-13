@@ -57,7 +57,9 @@ export function parseCronExpression(expr: string): CronFields | null {
 export function computeNextCronRun(expr: string, from: Date): Date | null {
   const f = parseCronExpression(expr)
   if (!f) return null
-  const limit = new Date(from.getTime() + 365 * 24 * 60 * 60 * 1000)
+  const limit = new Date(from.getTime())
+  // Leap days can be eight years apart across a non-leap century.
+  limit.setUTCFullYear(limit.getUTCFullYear() + 8)
   const d = new Date(from.getTime())
   d.setUTCSeconds(0, 0)
   d.setUTCMinutes(d.getUTCMinutes() + 1)
@@ -66,13 +68,12 @@ export function computeNextCronRun(expr: string, from: Date): Date | null {
       f.domStar || f.dowStar
         ? f.dom.includes(d.getUTCDate()) && f.dow.includes(d.getUTCDay())
         : f.dom.includes(d.getUTCDate()) || f.dow.includes(d.getUTCDay())
-    if (
-      f.month.includes(d.getUTCMonth() + 1) &&
-      dayMatches &&
-      f.hour.includes(d.getUTCHours()) &&
-      f.minute.includes(d.getUTCMinutes())
-    )
-      return d
+    if (!f.month.includes(d.getUTCMonth() + 1) || !dayMatches) {
+      d.setUTCDate(d.getUTCDate() + 1)
+      d.setUTCHours(0, 0, 0, 0)
+      continue
+    }
+    if (f.hour.includes(d.getUTCHours()) && f.minute.includes(d.getUTCMinutes())) return d
     d.setUTCMinutes(d.getUTCMinutes() + 1)
   }
   return null

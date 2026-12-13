@@ -23,6 +23,23 @@ test("nextRun for pinned '30 14 27 2 *' from June returns next Feb 27", () => {
   expect(next?.toISOString()).toBe("2027-02-27T14:30:00.000Z")
 })
 
+test.each([
+  ["2024-03-01T00:00:00Z", "2028-02-29T00:00:00.000Z"],
+  ["2096-02-29T00:00:00Z", "2104-02-29T00:00:00.000Z"],
+])("nextRun for leap day after %s is %s", (from, expected) => {
+  expect(computeNextCronRun("0 0 29 2 *", new Date(from))?.toISOString()).toBe(expected)
+})
+
+test("yearly cron crosses a 366-day gap", () => {
+  expect(computeNextCronRun("0 0 1 1 *", new Date("2024-01-01T00:00:00Z"))?.toISOString()).toBe(
+    "2025-01-01T00:00:00.000Z",
+  )
+})
+
+test("an impossible calendar date has no next run", () => {
+  expect(computeNextCronRun("0 0 30 2 *", new Date("2024-03-01T00:00:00Z"))).toBeNull()
+})
+
 test("cronToHuman labels common patterns", () => {
   expect(cronToHuman("*/5 * * * *")).toBe("every 5 minutes")
   expect(cronToHuman("0 9 * * 1-5")).toBe("weekdays at 9:00")

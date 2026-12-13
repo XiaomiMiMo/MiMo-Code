@@ -45,7 +45,7 @@ describe("cron.execute: schedule sanity warnings", () => {
 
   test("Feb 30 (never matches) emits a warning even for recurring", async () => {
     const out = await runSchedule({ cron: "0 0 30 2 *", prompt: "impossible" })
-    expect(out.output).toMatch(/never matches within a year/)
+    expect(out.output).toMatch(/never matches a calendar date/)
     expect(out.output).toContain("Feb 30")
   })
 
