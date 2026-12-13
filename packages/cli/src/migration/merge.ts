@@ -19,8 +19,9 @@
 //   history_fts has no foreign key, so rows of overwritten sessions are deleted explicitly, paths
 //   in body/body_idx are synced, and unfinished external-content FTS5 migrations drop triggers
 //   before deleting/updating history_fts to avoid FTS5 index corruption.
-// - session_prefix_snapshot (a cache), external_import (machine paths), and permission (device-local
-//   project permission grants) are deliberately not migrated.
+// - session_prefix_snapshot (a cache), external_import / claude_import (machine paths),
+//   session_share (legacy share records), permission_grant (legacy session permission grants), and
+//   permission (device-local project permission grants) are deliberately not migrated.
 
 import { createHash } from "node:crypto"
 
@@ -36,7 +37,7 @@ export interface SqlHandle {
 }
 
 /** Tables keyed by a session column, copied for imported sessions, in insertion order. */
-const SESSION_TABLES: ReadonlyArray<{
+export const SESSION_TABLES: ReadonlyArray<{
   table: string
   column: string
   skip?: readonly string[]
@@ -57,7 +58,13 @@ const SESSION_TABLES: ReadonlyArray<{
 ]
 
 /** Local-only session-keyed tables cleaned explicitly when an overwritten session is removed. */
-const LOCAL_ONLY_SESSION_TABLES = ["session_prefix_snapshot", "external_import"] as const
+export const LOCAL_ONLY_SESSION_TABLES: ReadonlyArray<{ table: string; column: string }> = [
+  { table: "session_prefix_snapshot", column: "session_id" },
+  { table: "external_import", column: "session_id" },
+  { table: "claude_import", column: "session_id" },
+  { table: "session_share", column: "session_id" },
+  { table: "permission_grant", column: "parent_session_id" },
+]
 
 const TEMP_TABLES = ["mig_roots", "mig_doomed", "mig_ids", "mig_projects", "mig_workspaces"] as const
 
@@ -626,9 +633,9 @@ export function merge(db: SqlHandle, plan: MergePlan, incoming = "incoming"): Me
     const doomed = withDescendants(db, "main", [...overwrite])
     if (doomed.length > 0) {
       tempIds(db, "mig_doomed", doomed)
-      for (const table of LOCAL_ONLY_SESSION_TABLES) {
+      for (const { table, column } of LOCAL_ONLY_SESSION_TABLES) {
         if (!hasTable(db, "main", table)) continue
-        db.exec(`DELETE FROM main.${quote(table)} WHERE session_id IN (SELECT id FROM mig_doomed)`)
+        db.exec(`DELETE FROM main.${quote(table)} WHERE ${quote(column)} IN (SELECT id FROM mig_doomed)`)
       }
       for (const { table, column } of [...SESSION_TABLES].reverse()) {
         if (!hasTable(db, "main", table)) continue

@@ -1,8 +1,9 @@
 import { afterEach, expect, test } from "bun:test"
 import { Database as Sqlite } from "bun:sqlite"
-import { mkdtempSync, rmSync } from "node:fs"
+import { mkdtempSync, readdirSync, readFileSync, rmSync } from "node:fs"
 import os from "node:os"
 import path from "node:path"
+import { buildSearchIndexText } from "../../src/history/extract"
 import { Database } from "../../src/storage"
 import { Migration } from "../../src/migration-node"
 
@@ -468,4 +469,85 @@ test("schema drift (older incoming missing nullable column) and folderPaths", ()
   expect(() => Migration.merge(strict.local, { overwrite: [] })).toThrow("NOT NULL")
   expect(count(strict.local, "SELECT count(*) AS n FROM session WHERE id = 'ses_strict'")).toBe(0)
   strict.local.close()
+})
+
+test("guard: every session-keyed table in the migrated schema is explicitly classified", () => {
+  const client = Database.Client().$client
+  const tables = client
+    .prepare("SELECT name, sql FROM sqlite_master WHERE type = 'table' AND name NOT LIKE 'sqlite_%'")
+    .all() as Array<{ name: string; sql: string | null }>
+  const virtuals = new Set(
+    tables.filter((t) => typeof t.sql === "string" && /^CREATE\s+VIRTUAL\s+TABLE\b/i.test(t.sql)).map((t) => t.name),
+  )
+  const isShadow = (name: string) => [...virtuals].some((v) => name !== v && name.startsWith(`${v}_`))
+  const classified = new Set([
+    ...Migration.SESSION_TABLES.map((t) => t.table),
+    ...Migration.LOCAL_ONLY_SESSION_TABLES.map((t) => t.table),
+  ])
+  const sessionKeyCols = new Set(["session_id", "receiver_session_id", "parent_session_id"])
+  const unclassified: string[] = []
+  for (const { name } of tables) {
+    if (virtuals.has(name) || isShadow(name)) continue
+    const cols = (
+      client.prepare(`PRAGMA table_info("${name.replaceAll('"', '""')}")`).all() as Array<{ name: string }>
+    ).map((c) => c.name)
+    if (cols.some((c) => sessionKeyCols.has(c)) && !classified.has(name)) {
+      unclassified.push(`${name} (${cols.filter((c) => sessionKeyCols.has(c)).join(", ")})`)
+    }
+  }
+  expect(unclassified).toEqual([])
+})
+
+test("guard: history_fts.body_idx written by merge matches extract.buildSearchIndexText", () => {
+  const samples = [
+    "open /old/ws/app/迁移说明.md and run npm打包脚本2",
+    "排查Windows路径 C:\\Users\\dev\\项目A\\README.md 中的UTF8编码问题",
+    "pure ascii path /old/ws/src/index.ts:42",
+    "连续汉字测试123ABC混合   多空格\t换行\n结尾",
+  ]
+  const { local, incoming, incomingPath } = setup()
+  const rewrite = (s: string) => s.replaceAll("/old/ws", "/new/ws")
+  for (const db of [local, incoming]) project(db, "p1", "/new/ws/app", "App")
+  session(incoming, "ses_idx", { messages: samples.length })
+  for (let i = 0; i < samples.length; i++) {
+    incoming
+      .prepare(
+        "INSERT INTO history_fts (part_id, session_id, message_id, project_id, kind, body, body_idx, time_created) VALUES (?, 'ses_idx', ?, 'p1', 'user_text', ?, '', ?)",
+      )
+      .run(`prt_msg_ses_idx_${i}`, `msg_ses_idx_${i}`, samples[i]!, T + i)
+  }
+  incoming.close()
+  local.exec(`ATTACH DATABASE '${incomingPath}' AS incoming`)
+  Migration.merge(local, { overwrite: [], rewrite })
+  for (let i = 0; i < samples.length; i++) {
+    const row = local
+      .prepare("SELECT body, body_idx FROM history_fts WHERE part_id = ?")
+      .get(`prt_msg_ses_idx_${i}`) as { body: string; body_idx: string }
+    const expectedBody = rewrite(samples[i]!)
+    expect(row.body).toBe(expectedBody)
+    expect(row.body_idx).toBe(buildSearchIndexText(expectedBody))
+  }
+  local.close()
+})
+
+test("guard: standalone migration entry imports only node:* builtins or relative migration modules", () => {
+  const cliSrc = path.resolve(import.meta.dir, "../../src")
+  const files = [
+    path.join(cliSrc, "migration-node.ts"),
+    ...readdirSync(path.join(cliSrc, "migration"))
+      .filter((f) => f.endsWith(".ts"))
+      .map((f) => path.join(cliSrc, "migration", f)),
+  ]
+  const importSpecRe = /^\s*(?:import|export)\s+(?:type\s+)?(?:[\s\S]*?\s+from\s+)?["']([^"']+)["']/gm
+  const offenders: string[] = []
+  for (const file of files) {
+    const src = readFileSync(file, "utf8")
+    for (const match of src.matchAll(importSpecRe)) {
+      const spec = match[1]!
+      if (spec.startsWith("node:")) continue
+      if (spec.startsWith("./")) continue
+      offenders.push(`${path.relative(cliSrc, file)}: ${spec}`)
+    }
+  }
+  expect(offenders).toEqual([])
 })
