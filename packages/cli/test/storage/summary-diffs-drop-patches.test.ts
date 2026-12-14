@@ -38,8 +38,14 @@ test("migration clears summary.diffs patch text and keeps the stats", async () =
     const read = (id: string) =>
       JSON.parse((db.prepare("SELECT data FROM message WHERE id = ?").get(id) as { data: string }).data)
     expect(read("msg_user")).toEqual({ role: "user", summary: { title: "kept", diffs: [diff("a.ts", ""), diff("b.ts", "")] } })
+    expect(
+      (db.prepare("SELECT json_type(data, '$.summary.diffs') AS t FROM message WHERE id = 'msg_user'").get() as { t: string }).t,
+    ).toBe("array")
     expect(read("msg_assistant")).toEqual(assistant)
     expect(read("msg_mixed")).toEqual({ role: "user", summary: { diffs: expectedMixed } })
+    expect(
+      (db.prepare("SELECT json_type(data, '$.summary.diffs') AS t FROM message WHERE id = 'msg_mixed'").get() as { t: string }).t,
+    ).toBe("array")
     expect(read("msg_strings")).toEqual(stringsOnly)
     const session = (id: string) =>
       (db.prepare("SELECT summary_diffs FROM session WHERE id = ?").get(id) as { summary_diffs: string | null }).summary_diffs

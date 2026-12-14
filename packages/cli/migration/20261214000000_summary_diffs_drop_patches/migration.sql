@@ -3,8 +3,10 @@
 -- which every message read still parses and re-serializes. Keep file / additions / deletions /
 -- status and clear the patch text. Malformed JSON rows and non-object array entries are left as
 -- they are: the CASE and j.type guards keep every json_* call away from non-JSON values, since
--- one parse error would abort the migration and startup.
-UPDATE `message` SET `data` = json_set(`data`, '$.summary.diffs', (
+-- one parse error would abort the migration and startup. Wrap the scalar subquery in json(...)
+-- because SQLite does not guarantee JSON subtypes survive a subquery boundary (stripped in e.g.
+-- node:sqlite 3.54.1, which would otherwise double-encode summary.diffs as a JSON string).
+UPDATE `message` SET `data` = json_set(`data`, '$.summary.diffs', json((
   SELECT json_group_array(
     CASE j.type
       WHEN 'object' THEN json_replace(j.value, '$.patch', '')
@@ -14,7 +16,7 @@ UPDATE `message` SET `data` = json_set(`data`, '$.summary.diffs', (
       ELSE j.value
     END
   ) FROM json_each(`message`.`data`, '$.summary.diffs') AS j
-))
+)))
 WHERE CASE
   WHEN instr(`data`, '"diffs"') = 0 OR NOT json_valid(`data`) THEN 0
   WHEN json_type(`data`, '$.summary.diffs') IS NOT 'array' THEN 0
