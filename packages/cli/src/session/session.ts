@@ -274,9 +274,12 @@ export const TitleSnapshot = z.object({
 export type TitleSnapshot = z.infer<typeof TitleSnapshot>
 
 /**
- * The `session_diff` storage record: session-level stats and the snapshot pair they were taken
- * from, written in one record so a reader never pairs stats with another write's range. Older
- * engines stored a bare `FileDiff[]` with patches and no range.
+ * Session-level diff stats and the snapshot pair they were taken from, kept in one record
+ * (`session_diff_record`) so a reader never pairs stats with another write's range.
+ *
+ * The storage directory is shared with older engines (standalone CLI, embedded desktop engine,
+ * rollbacks), which read `session_diff` as a bare `FileDiff[]`. That key keeps its shape: every
+ * write mirrors the stats there, and a session without a record falls back to it.
  */
 export interface DiffRecord {
   readonly diffs: Snapshot.FileDiff[]
@@ -292,6 +295,23 @@ export function decodeDiffRecord(value: unknown): DiffRecord {
   const to = record.range?.to
   return typeof from === "string" && typeof to === "string" ? { diffs, range: { from, to } } : { diffs }
 }
+
+export const readDiffRecord = Effect.fnUntraced(function* (storage: Storage.Interface, sessionID: SessionID) {
+  const record = yield* storage.read<unknown>(["session_diff_record", sessionID]).pipe(Effect.option)
+  if (Option.isSome(record)) return decodeDiffRecord(record.value)
+  return decodeDiffRecord(
+    yield* storage.read<unknown>(["session_diff", sessionID]).pipe(Effect.orElseSucceed(() => [])),
+  )
+})
+
+export const writeDiffRecord = Effect.fnUntraced(function* (
+  storage: Storage.Interface,
+  sessionID: SessionID,
+  record: DiffRecord,
+) {
+  yield* storage.write(["session_diff_record", sessionID], record).pipe(Effect.ignore)
+  yield* storage.write(["session_diff", sessionID], record.diffs).pipe(Effect.ignore)
+})
 
 export const TitleConflict = z.object({ name: z.literal("TitleConflictError"), data: z.object({ current: TitleSnapshot }) })
 export class TitleRevisionError extends Error { override readonly name = "TitleRevisionError" }
@@ -1037,10 +1057,7 @@ export const layer: Layer.Layer<Service, never, Bus.Service | Storage.Service | 
     })
 
     const diff = Effect.fn("Session.diff")(function* (sessionID: SessionID) {
-      return yield* storage.read<unknown>(["session_diff", sessionID]).pipe(
-        Effect.map((value) => decodeDiffRecord(value).diffs),
-        Effect.orElseSucceed((): Snapshot.FileDiff[] => []),
-      )
+      return (yield* readDiffRecord(storage, sessionID)).diffs
     })
 
     const messages = Effect.fn("Session.messages")(function* (input: {

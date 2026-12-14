@@ -61,7 +61,7 @@ export const layer = Layer.effect(
       const range = snapshotRange(input.messages)
       const diffs = range ? yield* snapshot.diffFull(range.from, range.to, { patches: false }) : []
       const record: Session.DiffRecord = range ? { diffs, range } : { diffs }
-      yield* storage.write(["session_diff", input.sessionID], record).pipe(Effect.ignore)
+      yield* Session.writeDiffRecord(storage, input.sessionID, record)
       yield* bus.publish(Session.Event.Diff, { sessionID: input.sessionID, diff: diffs })
       return diffs
     })
@@ -139,9 +139,7 @@ export const layer = Layer.effect(
         return finish(stored && !lacksPatches(stored) ? stored : yield* withPatches(stored, snapshotRange(turn)))
       }
       // One read: the stats and the range they were taken from come from the same write.
-      const record = Session.decodeDiffRecord(
-        yield* storage.read<unknown>(["session_diff", input.sessionID]).pipe(Effect.catch(() => Effect.succeed([]))),
-      )
+      const record = yield* Session.readDiffRecord(storage, input.sessionID)
       const stored = record.diffs
       if (input.patches && lacksPatches(stored)) return finish(yield* withPatches(stored, record.range))
       const unquoted = stored.map((item) => {
@@ -152,7 +150,7 @@ export const layer = Layer.effect(
         const rewritten: Session.DiffRecord = record.range
           ? { diffs: unquoted, range: record.range }
           : { diffs: unquoted }
-        yield* storage.write(["session_diff", input.sessionID], rewritten).pipe(Effect.ignore)
+        yield* Session.writeDiffRecord(storage, input.sessionID, rewritten)
       }
       return finish(unquoted)
     })

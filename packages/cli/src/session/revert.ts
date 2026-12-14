@@ -1,8 +1,6 @@
 import z from "zod"
 import { Effect, Layer, Context } from "effect"
-import { Bus } from "../bus"
 import { Snapshot } from "../snapshot"
-import { Storage } from "@/storage"
 import { SyncEvent } from "../sync"
 import { Log } from "../util"
 import * as Session from "./session"
@@ -148,8 +146,6 @@ export const defaultLayer = Layer.suspend(() =>
     Layer.provide(SessionRunState.defaultLayer),
     Layer.provide(Session.defaultLayer),
     Layer.provide(Snapshot.defaultLayer),
-    Layer.provide(Storage.defaultLayer),
-    Layer.provide(Bus.layer),
     Layer.provide(SessionSummary.defaultLayer),
   ),
 )

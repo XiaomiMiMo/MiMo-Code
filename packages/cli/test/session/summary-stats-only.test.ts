@@ -136,9 +136,13 @@ describe("SessionSummary stats-only summaries", () => {
         const diffs = user?.info.role === "user" ? user.info.summary?.diffs : undefined
         expect(diffs).toEqual([{ file: "src/example.ts", patch: "", additions: 1, deletions: 1, status: "modified" }])
         // Stats and the snapshot pair they came from live in one record.
-        const stored = yield* (yield* Storage.Service).read<SessionNs.DiffRecord>(["session_diff", info.id])
+        const storage = yield* Storage.Service
+        const stored = yield* storage.read<SessionNs.DiffRecord>(["session_diff_record", info.id])
         expect(stored.diffs.map((d) => d.patch)).toEqual([""])
         expect(stored.range).toEqual({ from: "snap-from", to: "snap-to" })
+        // Older engines sharing the storage directory still read a bare FileDiff[] here.
+        const legacy = yield* storage.read<unknown>(["session_diff", info.id])
+        expect(legacy).toEqual(stored.diffs)
         const session = yield* ssn.get(info.id)
         expect(session.summary).toMatchObject({ additions: 1, deletions: 1, files: 1 })
       }),
