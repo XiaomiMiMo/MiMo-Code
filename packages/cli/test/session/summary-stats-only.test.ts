@@ -49,6 +49,7 @@ const snapshotStub = Layer.succeed(
   }),
 )
 
+// One bus instance shared by the test and SessionSummary, so published events are observable.
 const env = Layer.mergeAll(
   SessionNs.defaultLayer,
   Storage.defaultLayer,
@@ -57,9 +58,8 @@ const env = Layer.mergeAll(
     Layer.provide(SessionNs.defaultLayer),
     Layer.provide(snapshotStub),
     Layer.provide(Storage.defaultLayer),
-    Layer.provide(Bus.layer),
   ),
-)
+).pipe(Layer.provideMerge(Bus.layer))
 
 const it = testEffect(env)
 
@@ -117,10 +117,21 @@ describe("SessionSummary stats-only summaries", () => {
         const info = yield* ssn.create({})
         const userID = yield* seedTurn(info.id)
 
+        const events: Snapshot.FileDiff[][] = []
+        const { promise: delivered, resolve } = Promise.withResolvers<void>()
+        const off = yield* (yield* Bus.Service).subscribeCallback(SessionNs.Event.Diff, (event) => {
+          if (event.properties.sessionID !== info.id) return
+          events.push(event.properties.diff)
+          resolve()
+        })
         yield* (yield* SessionSummary.Service).summarize({ sessionID: info.id, messageID: userID })
+        // Bus callbacks run asynchronously after publish.
+        yield* Effect.promise(() => delivered).pipe(Effect.timeout("2 seconds"), Effect.ignore)
+        off()
 
-        expect(calls.length).toBeGreaterThan(0)
-        expect(calls.every((patches) => patches === false)).toBe(true)
+        // A single turn spans the same snapshot pair as the session: one stats-only diff, reused.
+        expect(calls).toEqual([false])
+        expect(events).toEqual([[{ file: "src/example.ts", patch: "", additions: 1, deletions: 1, status: "modified" }]])
         const user = (yield* ssn.messages({ sessionID: info.id, agentID: "main" })).find((m) => m.info.id === userID)
         const diffs = user?.info.role === "user" ? user.info.summary?.diffs : undefined
         expect(diffs).toEqual([{ file: "src/example.ts", patch: "", additions: 1, deletions: 1, status: "modified" }])
@@ -147,8 +158,14 @@ describe("SessionSummary stats-only summaries", () => {
         yield* summary.summarize({ sessionID: info.id, messageID: userID })
         calls.length = 0
 
-        const byMessage = yield* summary.diff({ sessionID: info.id, messageID: userID })
-        const bySession = yield* summary.diff({ sessionID: info.id })
+        // Default: the stored stats, without touching snapshots.
+        const stats = { file: "src/example.ts", patch: "", additions: 1, deletions: 1, status: "modified" as const }
+        expect(yield* summary.diff({ sessionID: info.id, messageID: userID })).toEqual([stats])
+        expect(yield* summary.diff({ sessionID: info.id })).toEqual([stats])
+        expect(calls).toEqual([])
+
+        const byMessage = yield* summary.diff({ sessionID: info.id, messageID: userID, patches: true })
+        const bySession = yield* summary.diff({ sessionID: info.id, patches: true })
 
         expect(calls).toEqual([undefined, undefined])
         expect(byMessage[0]?.patch).toContain("+b")
@@ -170,8 +187,8 @@ describe("SessionSummary stats-only summaries", () => {
         yield* summary.summarize({ sessionID: info.id, messageID: userID })
         pruned = true
 
-        const byMessage = yield* summary.diff({ sessionID: info.id, messageID: userID })
-        const bySession = yield* summary.diff({ sessionID: info.id })
+        const byMessage = yield* summary.diff({ sessionID: info.id, messageID: userID, patches: true })
+        const bySession = yield* summary.diff({ sessionID: info.id, patches: true })
 
         expect(byMessage).toEqual([{ file: "src/example.ts", patch: "", additions: 1, deletions: 1, status: "modified" }])
         expect(bySession).toEqual([{ file: "src/example.ts", patch: "", additions: 1, deletions: 1, status: "modified" }])
@@ -193,14 +210,37 @@ describe("SessionSummary stats-only summaries", () => {
         const patched = { file: "src/legacy.ts", patch: "--- a\n+++ b\n", additions: 1, deletions: 0 }
         const statsOnly = { file: "src/legacy.ts", patch: "", additions: 1, deletions: 0 }
 
-        // Legacy record with patches: returned as stored.
+        // Legacy record with patches: stats by default, the stored patch on request, no recompute.
         yield* storage.write(["session_diff", info.id], [patched])
-        expect(yield* summary.diff({ sessionID: info.id })).toEqual([patched])
+        expect(yield* summary.diff({ sessionID: info.id })).toEqual([statsOnly])
+        expect(yield* summary.diff({ sessionID: info.id, patches: true })).toEqual([patched])
         // Legacy stats without a recorded range: no recompute over the whole session.
         yield* storage.write(["session_diff", info.id], [statsOnly])
-        expect(yield* summary.diff({ sessionID: info.id })).toEqual([statsOnly])
+        expect(yield* summary.diff({ sessionID: info.id, patches: true })).toEqual([statsOnly])
         expect(calls).toEqual([])
         expect(yield* ssn.diff(info.id)).toEqual([statsOnly])
+      }),
+    ),
+  )
+
+  it.live(
+    "binary-only changes do not trigger a patch recompute",
+    provideTmpdirInstance(() =>
+      Effect.gen(function* () {
+        calls.length = 0
+        pruned = false
+        const ssn = yield* SessionNs.Service
+        const info = yield* ssn.create({})
+        const userID = yield* seedTurn(info.id)
+        const binary = { file: "assets/logo.png", patch: "", additions: 0, deletions: 0, status: "modified" as const }
+        const user = (yield* ssn.messages({ sessionID: info.id, agentID: "main" })).find((m) => m.info.id === userID)
+        if (user?.info.role !== "user") throw new Error("expected user message")
+        yield* ssn.updateMessage({ ...user.info, summary: { diffs: [binary] } })
+
+        expect(yield* (yield* SessionSummary.Service).diff({ sessionID: info.id, messageID: userID, patches: true })).toEqual([
+          binary,
+        ])
+        expect(calls).toEqual([])
       }),
     ),
   )

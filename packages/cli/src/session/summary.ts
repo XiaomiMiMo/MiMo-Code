@@ -10,7 +10,12 @@ import { unquoteGitPath } from "../util/git-path"
 
 export interface Interface {
   readonly summarize: (input: { sessionID: SessionID; messageID: MessageID }) => Effect.Effect<void>
-  readonly diff: (input: { sessionID: SessionID; messageID?: MessageID }) => Effect.Effect<Snapshot.FileDiff[]>
+  /** Stats by default (every `patch` is ""); `patches: true` fills in patch text. */
+  readonly diff: (input: {
+    sessionID: SessionID
+    messageID?: MessageID
+    patches?: boolean
+  }) => Effect.Effect<Snapshot.FileDiff[]>
   readonly computeDiff: (input: {
     messages: MessageV2.WithParts[]
     patches?: boolean
@@ -83,7 +88,13 @@ export const layer = Layer.effect(
       )
       const target = messages.find((m) => m.info.id === input.messageID)
       if (!target || target.info.role !== "user") return
-      const msgDiffs = yield* computeDiff({ messages, patches: false })
+      // A session's first turn spans the same snapshot pair as the whole session: reuse its stats.
+      const whole = snapshotRange(all)
+      const own = snapshotRange(messages)
+      const msgDiffs =
+        whole && own && whole.from === own.from && whole.to === own.to
+          ? diffs
+          : yield* computeDiff({ messages, patches: false })
       target.info.summary = { ...target.info.summary, diffs: msgDiffs }
       yield* sessions.updateMessage(target.info)
     })
@@ -100,46 +111,50 @@ export const layer = Layer.effect(
       return computed.length > 0 || !stored ? computed : stored
     })
 
-    const diff = Effect.fn("SessionSummary.diff")(function* (input: { sessionID: SessionID; messageID?: MessageID }) {
+    const diff = Effect.fn("SessionSummary.diff")(function* (input: {
+      sessionID: SessionID
+      messageID?: MessageID
+      patches?: boolean
+    }) {
+      // Most callers (TUI sidebar, change lists) only show file / additions / deletions: answer
+      // them from the stored stats, without loading messages, taking the snapshot lock or
+      // running git. Only an explicit `patches: true` computes patch text.
+      const finish = (diffs: Snapshot.FileDiff[]) =>
+        diffs.map((item) => {
+          const file = unquoteGitPath(item.file)
+          const patch = input.patches ? item.patch : ""
+          return file === item.file && patch === item.patch ? item : { ...item, file, patch }
+        })
       if (input.messageID) {
         const all = yield* sessions.messages({ sessionID: input.sessionID, agentID: "*" })
         const target = all.find((item) => item.info.id === input.messageID)
         if (!target || target.info.role !== "user") return []
+        const turn = all.filter(
+          (item) =>
+            item.info.id === input.messageID ||
+            (item.info.role === "assistant" && item.info.parentID === input.messageID),
+        )
         const stored = target.info.summary?.diffs
-        const diffs =
-          stored && !lacksPatches(stored)
-            ? stored
-            : yield* withPatches(
-                stored,
-                snapshotRange(
-                  all.filter(
-                    (item) =>
-                      item.info.id === input.messageID ||
-                      (item.info.role === "assistant" && item.info.parentID === input.messageID),
-                  ),
-                ),
-              )
-        return diffs.map((item) => ({ ...item, file: unquoteGitPath(item.file) }))
+        if (!input.patches) return finish(stored ?? (yield* computeDiff({ messages: turn, patches: false })))
+        return finish(stored && !lacksPatches(stored) ? stored : yield* withPatches(stored, snapshotRange(turn)))
       }
       // One read: the stats and the range they were taken from come from the same write.
       const record = Session.decodeDiffRecord(
         yield* storage.read<unknown>(["session_diff", input.sessionID]).pipe(Effect.catch(() => Effect.succeed([]))),
       )
       const stored = record.diffs
-      if (lacksPatches(stored)) {
-        return (yield* withPatches(stored, record.range)).map((item) => ({ ...item, file: unquoteGitPath(item.file) }))
-      }
-      const next = stored.map((item) => {
+      if (input.patches && lacksPatches(stored)) return finish(yield* withPatches(stored, record.range))
+      const unquoted = stored.map((item) => {
         const file = unquoteGitPath(item.file)
-        if (file === item.file) return item
-        return { ...item, file }
+        return file === item.file ? item : { ...item, file }
       })
-      const changed = next.some((item, i) => item.file !== stored[i]?.file)
-      if (changed) {
-        const rewritten: Session.DiffRecord = record.range ? { diffs: next, range: record.range } : { diffs: next }
+      if (unquoted.some((item, i) => item !== stored[i])) {
+        const rewritten: Session.DiffRecord = record.range
+          ? { diffs: unquoted, range: record.range }
+          : { diffs: unquoted }
         yield* storage.write(["session_diff", input.sessionID], rewritten).pipe(Effect.ignore)
       }
-      return next
+      return finish(unquoted)
     })
 
     return Service.of({ summarize, diff, computeDiff, recordSessionDiff })
@@ -182,6 +197,7 @@ export const defaultLayer = Layer.suspend(() =>
 export const DiffInput = z.object({
   sessionID: SessionID.zod,
   messageID: MessageID.zod.optional(),
+  patches: z.boolean().optional(),
 })
 
 export * as SessionSummary from "./summary"

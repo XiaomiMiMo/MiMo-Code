@@ -1128,6 +1128,23 @@ test("diffFull with patches: false returns stats only", async () => {
   })
 })
 
+test("diffFull skips patches past MAX_PATCH_CHANGED_LINES", async () => {
+  await using tmp = await bootstrap()
+  await Instance.provide({
+    directory: tmp.path,
+    fn: async () => {
+      const before = await run(tmp.path, (snapshot) => snapshot.track())
+      await Filesystem.write(`${tmp.path}/lines.txt`, "a\n".repeat(Snapshot.MAX_PATCH_CHANGED_LINES + 1))
+      const after = await run(tmp.path, (snapshot) => snapshot.track())
+
+      const diffs = await run(tmp.path, (snapshot) => snapshot.diffFull(before!, after!))
+      expect(diffs).toEqual([
+        { file: "lines.txt", patch: "", additions: Snapshot.MAX_PATCH_CHANGED_LINES + 1, deletions: 0, status: "added" },
+      ])
+    },
+  })
+})
+
 // A few large files each changed by one line pass the file and line bounds, but full context
 // still carries them whole: past the byte bound the patch text is dropped mid-stream.
 test("diffFull skips patches past the byte bound", async () => {

@@ -697,7 +697,7 @@ describe("revert + compact workflow", () => {
           // What revert stored (and broadcast as session.diff): b.txt only, stats without patch.
           const stored = yield* storage.read<Session.DiffRecord>(["session_diff", sid])
           expect(stored.diffs.map((d) => [d.file, d.patch])).toEqual([["b.txt", ""]])
-          const diffs = yield* summary.diff({ sessionID: sid })
+          const diffs = yield* summary.diff({ sessionID: sid, patches: true })
           expect(diffs.map((d) => d.file)).toEqual(["b.txt"])
           expect(diffs[0]?.patch).toContain("+b1")
         }),
