@@ -54,8 +54,18 @@ export interface Interface {
   readonly restore: (snapshot: string) => Effect.Effect<void>
   readonly revert: (patches: Patch[]) => Effect.Effect<void>
   readonly diff: (hash: string) => Effect.Effect<string>
-  readonly diffFull: (from: string, to: string) => Effect.Effect<FileDiff[]>
+  readonly diffFull: (from: string, to: string, options?: DiffFullOptions) => Effect.Effect<FileDiff[]>
 }
+
+export interface DiffFullOptions {
+  /** false = per-file stats only, every `patch` is "". Default true. */
+  readonly patches?: boolean
+}
+
+// Full-context patches carry whole files, so a branch switch or reset in the work tree
+// turns one range into hundreds of MB. Past either bound only the stats are returned.
+export const MAX_PATCH_FILES = 500
+export const MAX_PATCH_CHANGED_LINES = 200_000
 
 export class Service extends Context.Service<Service, Interface>()("@opencode/Snapshot") {}
 
@@ -511,7 +521,7 @@ export const layer: Layer.Layer<
           )
         })
 
-        const diffFull = Effect.fnUntraced(function* (from: string, to: string) {
+        const diffFull = Effect.fnUntraced(function* (from: string, to: string, options?: DiffFullOptions) {
           return yield* locked(
             Effect.gen(function* () {
               type Row = {
@@ -583,8 +593,18 @@ export const layer: Layer.Layer<
                 rows.push(...filtered)
               }
 
+              const changed = rows.reduce((sum, r) => sum + r.additions + r.deletions, 0)
+              const oversized = rows.length > MAX_PATCH_FILES || changed > MAX_PATCH_CHANGED_LINES
+              if (oversized && options?.patches !== false) {
+                log.info("snapshot diff too large for patches, returning stats only", {
+                  from,
+                  to,
+                  files: rows.length,
+                  changed,
+                })
+              }
               const patchDiff =
-                rows.length === 0
+                rows.length === 0 || options?.patches === false || oversized
                   ? undefined
                   : yield* git([...quote, ...args(["diff", ...PATCH_DIFF_FLAGS, from, to, "--", "."])], {
                       cwd: state.directory,
@@ -650,8 +670,8 @@ export const layer: Layer.Layer<
       diff: Effect.fn("Snapshot.diff")(function* (hash: string) {
         return yield* InstanceState.useEffect(state, (s) => s.diff(hash))
       }),
-      diffFull: Effect.fn("Snapshot.diffFull")(function* (from: string, to: string) {
-        return yield* InstanceState.useEffect(state, (s) => s.diffFull(from, to))
+      diffFull: Effect.fn("Snapshot.diffFull")(function* (from: string, to: string, options?: DiffFullOptions) {
+        return yield* InstanceState.useEffect(state, (s) => s.diffFull(from, to, options))
       }),
     })
   }),

@@ -1113,6 +1113,41 @@ test("diffFull with new file additions", async () => {
   })
 })
 
+test("diffFull with patches: false returns stats only", async () => {
+  await using tmp = await bootstrap()
+  await Instance.provide({
+    directory: tmp.path,
+    fn: async () => {
+      const before = await run(tmp.path, (snapshot) => snapshot.track())
+      await Filesystem.write(`${tmp.path}/new.txt`, "one\ntwo\n")
+      const after = await run(tmp.path, (snapshot) => snapshot.track())
+
+      const diffs = await run(tmp.path, (snapshot) => snapshot.diffFull(before!, after!, { patches: false }))
+      expect(diffs).toEqual([{ file: "new.txt", patch: "", additions: 2, deletions: 0, status: "added" }])
+    },
+  })
+})
+
+// A branch switch or reset rewrites thousands of files at once; full-context patches for
+// all of them would be hundreds of MB, so past the file bound only stats come back.
+test("diffFull skips patches past MAX_PATCH_FILES", async () => {
+  await using tmp = await bootstrap()
+  await Instance.provide({
+    directory: tmp.path,
+    fn: async () => {
+      const before = await run(tmp.path, (snapshot) => snapshot.track())
+      const count = Snapshot.MAX_PATCH_FILES + 1
+      await fs.mkdir(`${tmp.path}/many`, { recursive: true })
+      await Promise.all(Array.from({ length: count }, (_, i) => fs.writeFile(`${tmp.path}/many/f${i}.txt`, `line ${i}\n`)))
+      const after = await run(tmp.path, (snapshot) => snapshot.track())
+
+      const diffs = await run(tmp.path, (snapshot) => snapshot.diffFull(before!, after!))
+      expect(diffs.length).toBe(count)
+      expect(diffs.every((d) => d.patch === "" && d.additions === 1 && d.status === "added")).toBe(true)
+    },
+  })
+})
+
 // [TP-R11-06] A large near-total rewrite must not freeze the shared event loop.
 // [TP-R11-06] Real git output for space-containing paths: unquoted headers with
 // a trailing tab, and binary sections whose names contain spaces.

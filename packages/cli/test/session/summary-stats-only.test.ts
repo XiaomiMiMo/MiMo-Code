@@ -1,0 +1,179 @@
+import { describe, expect } from "bun:test"
+import { Effect, Layer } from "effect"
+import { Bus } from "../../src/bus"
+import { Storage } from "../../src/storage"
+import { Snapshot } from "../../src/snapshot"
+import { Session as SessionNs } from "../../src/session"
+import { SessionSummary } from "../../src/session/summary"
+import { MessageID, PartID, type SessionID } from "../../src/session/schema"
+import { ProviderID, ModelID } from "../../src/provider/schema"
+import { Log } from "../../src/util"
+import { provideTmpdirInstance } from "../fixture/fixture"
+import { testEffect } from "../lib/effect"
+import * as CrossSpawnSpawner from "../../src/effect/cross-spawn-spawner"
+
+void Log.init({ print: false })
+
+const ref = { providerID: ProviderID.make("test"), modelID: ModelID.make("test-model") }
+
+// Every diffFull call is recorded with its `patches` option. Stats-only calls get an
+// empty patch; patch calls get the patch text, or nothing once `pruned` is set
+// (the snapshot objects are gone).
+const calls: Array<boolean | undefined> = []
+let pruned = false
+
+const snapshotStub = Layer.succeed(
+  Snapshot.Service,
+  Snapshot.Service.of({
+    init: () => Effect.void,
+    cleanup: () => Effect.void,
+    track: () => Effect.succeed(undefined),
+    patch: () => Effect.succeed({ hash: "", files: [] }),
+    restore: () => Effect.void,
+    revert: () => Effect.void,
+    diff: () => Effect.succeed(""),
+    diffFull: (_from, _to, options) =>
+      Effect.sync(() => {
+        calls.push(options?.patches)
+        if (options?.patches !== false && pruned) return []
+        return [
+          {
+            file: "src/example.ts",
+            patch: options?.patches === false ? "" : "--- src/example.ts\n+++ src/example.ts\n@@ -1 +1 @@\n-a\n+b\n",
+            additions: 1,
+            deletions: 1,
+            status: "modified" as const,
+          },
+        ]
+      }),
+  }),
+)
+
+const env = Layer.mergeAll(
+  SessionNs.defaultLayer,
+  Storage.defaultLayer,
+  CrossSpawnSpawner.defaultLayer,
+  SessionSummary.layer.pipe(
+    Layer.provide(SessionNs.defaultLayer),
+    Layer.provide(snapshotStub),
+    Layer.provide(Storage.defaultLayer),
+    Layer.provide(Bus.layer),
+  ),
+)
+
+const it = testEffect(env)
+
+/** One main-agent turn with a step-start / step-finish snapshot pair. */
+const seedTurn = Effect.fn("seedTurn")(function* (sessionID: SessionID) {
+  const ssn = yield* SessionNs.Service
+  const userID = MessageID.ascending()
+  yield* ssn.updateMessage({
+    id: userID,
+    role: "user" as const,
+    sessionID,
+    agent: "build",
+    model: ref,
+    time: { created: Date.now() },
+  })
+  const asstID = MessageID.ascending()
+  yield* ssn.updateMessage({
+    id: asstID,
+    role: "assistant" as const,
+    sessionID,
+    agentID: "main",
+    agent: "build",
+    mode: "primary",
+    modelID: ref.modelID,
+    providerID: ref.providerID,
+    parentID: userID,
+    time: { created: Date.now() + 1, completed: Date.now() + 2 },
+    finish: "end_turn",
+    tokens: { input: 0, output: 0, reasoning: 0, cache: { read: 0, write: 0 } },
+    path: { cwd: "/", root: "/" },
+    cost: 0,
+  })
+  yield* ssn.updatePart({ id: PartID.ascending(), messageID: asstID, sessionID, type: "step-start", snapshot: "snap-from" })
+  yield* ssn.updatePart({
+    id: PartID.ascending(),
+    messageID: asstID,
+    sessionID,
+    type: "step-finish",
+    reason: "stop",
+    cost: 0,
+    tokens: { input: 0, output: 0, reasoning: 0, cache: { read: 0, write: 0 } },
+    snapshot: "snap-to",
+  })
+  return userID
+})
+
+describe("SessionSummary stats-only summaries", () => {
+  it.live(
+    "summarize stores stats without patches",
+    provideTmpdirInstance(() =>
+      Effect.gen(function* () {
+        calls.length = 0
+        pruned = false
+        const ssn = yield* SessionNs.Service
+        const info = yield* ssn.create({})
+        const userID = yield* seedTurn(info.id)
+
+        yield* (yield* SessionSummary.Service).summarize({ sessionID: info.id, messageID: userID })
+
+        expect(calls.length).toBeGreaterThan(0)
+        expect(calls.every((patches) => patches === false)).toBe(true)
+        const user = (yield* ssn.messages({ sessionID: info.id, agentID: "main" })).find((m) => m.info.id === userID)
+        const diffs = user?.info.role === "user" ? user.info.summary?.diffs : undefined
+        expect(diffs).toEqual([{ file: "src/example.ts", patch: "", additions: 1, deletions: 1, status: "modified" }])
+        const stored = yield* (yield* Storage.Service).read<Snapshot.FileDiff[]>(["session_diff", info.id])
+        expect(stored.map((d) => d.patch)).toEqual([""])
+        const session = yield* ssn.get(info.id)
+        expect(session.summary).toMatchObject({ additions: 1, deletions: 1, files: 1 })
+      }),
+    ),
+  )
+
+  it.live(
+    "diff computes patches on request for messages and the session",
+    provideTmpdirInstance(() =>
+      Effect.gen(function* () {
+        calls.length = 0
+        pruned = false
+        const ssn = yield* SessionNs.Service
+        const info = yield* ssn.create({})
+        const userID = yield* seedTurn(info.id)
+        const summary = yield* SessionSummary.Service
+        yield* summary.summarize({ sessionID: info.id, messageID: userID })
+        calls.length = 0
+
+        const byMessage = yield* summary.diff({ sessionID: info.id, messageID: userID })
+        const bySession = yield* summary.diff({ sessionID: info.id })
+
+        expect(calls).toEqual([undefined, undefined])
+        expect(byMessage[0]?.patch).toContain("+b")
+        expect(bySession[0]?.patch).toContain("+b")
+      }),
+    ),
+  )
+
+  it.live(
+    "diff falls back to stored stats when snapshots are pruned",
+    provideTmpdirInstance(() =>
+      Effect.gen(function* () {
+        calls.length = 0
+        pruned = false
+        const ssn = yield* SessionNs.Service
+        const info = yield* ssn.create({})
+        const userID = yield* seedTurn(info.id)
+        const summary = yield* SessionSummary.Service
+        yield* summary.summarize({ sessionID: info.id, messageID: userID })
+        pruned = true
+
+        const byMessage = yield* summary.diff({ sessionID: info.id, messageID: userID })
+        const bySession = yield* summary.diff({ sessionID: info.id })
+
+        expect(byMessage).toEqual([{ file: "src/example.ts", patch: "", additions: 1, deletions: 1, status: "modified" }])
+        expect(bySession).toEqual([{ file: "src/example.ts", patch: "", additions: 1, deletions: 1, status: "modified" }])
+      }),
+    ),
+  )
+})
