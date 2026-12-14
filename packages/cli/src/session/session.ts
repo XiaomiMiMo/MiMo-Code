@@ -272,6 +272,27 @@ export const TitleSnapshot = z.object({
   titleRevision: Info.shape.titleRevision,
 }).meta({ ref: "TitleSnapshot" })
 export type TitleSnapshot = z.infer<typeof TitleSnapshot>
+
+/**
+ * The `session_diff` storage record: session-level stats and the snapshot pair they were taken
+ * from, written in one record so a reader never pairs stats with another write's range. Older
+ * engines stored a bare `FileDiff[]` with patches and no range.
+ */
+export interface DiffRecord {
+  readonly diffs: Snapshot.FileDiff[]
+  readonly range?: { readonly from: string; readonly to: string }
+}
+
+export function decodeDiffRecord(value: unknown): DiffRecord {
+  if (Array.isArray(value)) return { diffs: value as Snapshot.FileDiff[] }
+  if (!value || typeof value !== "object") return { diffs: [] }
+  const record = value as { diffs?: unknown; range?: { from?: unknown; to?: unknown } }
+  const diffs = Array.isArray(record.diffs) ? (record.diffs as Snapshot.FileDiff[]) : []
+  const from = record.range?.from
+  const to = record.range?.to
+  return typeof from === "string" && typeof to === "string" ? { diffs, range: { from, to } } : { diffs }
+}
+
 export const TitleConflict = z.object({ name: z.literal("TitleConflictError"), data: z.object({ current: TitleSnapshot }) })
 export class TitleRevisionError extends Error { override readonly name = "TitleRevisionError" }
 export class TitleConflictError extends Error {
@@ -1016,9 +1037,10 @@ export const layer: Layer.Layer<Service, never, Bus.Service | Storage.Service | 
     })
 
     const diff = Effect.fn("Session.diff")(function* (sessionID: SessionID) {
-      return yield* storage
-        .read<Snapshot.FileDiff[]>(["session_diff", sessionID])
-        .pipe(Effect.orElseSucceed((): Snapshot.FileDiff[] => []))
+      return yield* storage.read<unknown>(["session_diff", sessionID]).pipe(
+        Effect.map((value) => decodeDiffRecord(value).diffs),
+        Effect.orElseSucceed((): Snapshot.FileDiff[] => []),
+      )
     })
 
     const messages = Effect.fn("Session.messages")(function* (input: {

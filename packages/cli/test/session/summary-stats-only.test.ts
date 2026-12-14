@@ -124,8 +124,10 @@ describe("SessionSummary stats-only summaries", () => {
         const user = (yield* ssn.messages({ sessionID: info.id, agentID: "main" })).find((m) => m.info.id === userID)
         const diffs = user?.info.role === "user" ? user.info.summary?.diffs : undefined
         expect(diffs).toEqual([{ file: "src/example.ts", patch: "", additions: 1, deletions: 1, status: "modified" }])
-        const stored = yield* (yield* Storage.Service).read<Snapshot.FileDiff[]>(["session_diff", info.id])
-        expect(stored.map((d) => d.patch)).toEqual([""])
+        // Stats and the snapshot pair they came from live in one record.
+        const stored = yield* (yield* Storage.Service).read<SessionNs.DiffRecord>(["session_diff", info.id])
+        expect(stored.diffs.map((d) => d.patch)).toEqual([""])
+        expect(stored.range).toEqual({ from: "snap-from", to: "snap-to" })
         const session = yield* ssn.get(info.id)
         expect(session.summary).toMatchObject({ additions: 1, deletions: 1, files: 1 })
       }),
@@ -173,6 +175,32 @@ describe("SessionSummary stats-only summaries", () => {
 
         expect(byMessage).toEqual([{ file: "src/example.ts", patch: "", additions: 1, deletions: 1, status: "modified" }])
         expect(bySession).toEqual([{ file: "src/example.ts", patch: "", additions: 1, deletions: 1, status: "modified" }])
+      }),
+    ),
+  )
+
+  it.live(
+    "diff reads the legacy bare-array session_diff",
+    provideTmpdirInstance(() =>
+      Effect.gen(function* () {
+        calls.length = 0
+        pruned = false
+        const ssn = yield* SessionNs.Service
+        const storage = yield* Storage.Service
+        const summary = yield* SessionSummary.Service
+        const info = yield* ssn.create({})
+        yield* seedTurn(info.id)
+        const patched = { file: "src/legacy.ts", patch: "--- a\n+++ b\n", additions: 1, deletions: 0 }
+        const statsOnly = { file: "src/legacy.ts", patch: "", additions: 1, deletions: 0 }
+
+        // Legacy record with patches: returned as stored.
+        yield* storage.write(["session_diff", info.id], [patched])
+        expect(yield* summary.diff({ sessionID: info.id })).toEqual([patched])
+        // Legacy stats without a recorded range: no recompute over the whole session.
+        yield* storage.write(["session_diff", info.id], [statsOnly])
+        expect(yield* summary.diff({ sessionID: info.id })).toEqual([statsOnly])
+        expect(calls).toEqual([])
+        expect(yield* ssn.diff(info.id)).toEqual([statsOnly])
       }),
     ),
   )

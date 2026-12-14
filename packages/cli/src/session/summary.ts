@@ -55,8 +55,8 @@ export const layer = Layer.effect(
       // recorded pair when asked (revert records a narrower range than the whole session).
       const range = snapshotRange(input.messages)
       const diffs = range ? yield* snapshot.diffFull(range.from, range.to, { patches: false }) : []
-      yield* storage.write(["session_diff", input.sessionID], diffs).pipe(Effect.ignore)
-      yield* storage.write(["session_diff_range", input.sessionID], range ?? {}).pipe(Effect.ignore)
+      const record: Session.DiffRecord = range ? { diffs, range } : { diffs }
+      yield* storage.write(["session_diff", input.sessionID], record).pipe(Effect.ignore)
       yield* bus.publish(Session.Event.Diff, { sessionID: input.sessionID, diff: diffs })
       return diffs
     })
@@ -121,18 +121,13 @@ export const layer = Layer.effect(
               )
         return diffs.map((item) => ({ ...item, file: unquoteGitPath(item.file) }))
       }
-      const stored = yield* storage
-        .read<Snapshot.FileDiff[]>(["session_diff", input.sessionID])
-        .pipe(Effect.catch(() => Effect.succeed([] as Snapshot.FileDiff[])))
+      // One read: the stats and the range they were taken from come from the same write.
+      const record = Session.decodeDiffRecord(
+        yield* storage.read<unknown>(["session_diff", input.sessionID]).pipe(Effect.catch(() => Effect.succeed([]))),
+      )
+      const stored = record.diffs
       if (lacksPatches(stored)) {
-        const recorded = yield* storage
-          .read<Partial<SnapshotRange>>(["session_diff_range", input.sessionID])
-          .pipe(Effect.catch(() => Effect.succeed({} as Partial<SnapshotRange>)))
-        const range =
-          typeof recorded.from === "string" && typeof recorded.to === "string"
-            ? { from: recorded.from, to: recorded.to }
-            : undefined
-        return (yield* withPatches(stored, range)).map((item) => ({ ...item, file: unquoteGitPath(item.file) }))
+        return (yield* withPatches(stored, record.range)).map((item) => ({ ...item, file: unquoteGitPath(item.file) }))
       }
       const next = stored.map((item) => {
         const file = unquoteGitPath(item.file)
@@ -140,7 +135,10 @@ export const layer = Layer.effect(
         return { ...item, file }
       })
       const changed = next.some((item, i) => item.file !== stored[i]?.file)
-      if (changed) yield* storage.write(["session_diff", input.sessionID], next).pipe(Effect.ignore)
+      if (changed) {
+        const rewritten: Session.DiffRecord = record.range ? { diffs: next, range: record.range } : { diffs: next }
+        yield* storage.write(["session_diff", input.sessionID], rewritten).pipe(Effect.ignore)
+      }
       return next
     })
 

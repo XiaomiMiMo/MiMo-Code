@@ -1,4 +1,4 @@
-import { Cause, Duration, Effect, Layer, Schedule, Semaphore, Context, Stream } from "effect"
+import { Cause, Duration, Effect, Fiber, Layer, Schedule, Semaphore, Context, Stream } from "effect"
 import { ChildProcess, ChildProcessSpawner } from "effect/unstable/process"
 import path from "path"
 import z from "zod"
@@ -60,12 +60,17 @@ export interface Interface {
 export interface DiffFullOptions {
   /** false = per-file stats only, every `patch` is "". Default true. */
   readonly patches?: boolean
+  /** Byte bound on the patch text read from git. Default MAX_PATCH_BYTES. */
+  readonly maxPatchBytes?: number
 }
 
 // Full-context patches carry whole files, so a branch switch or reset in the work tree
 // turns one range into hundreds of MB. Past either bound only the stats are returned.
 export const MAX_PATCH_FILES = 500
 export const MAX_PATCH_CHANGED_LINES = 200_000
+// A few large files each changed by one line pass both bounds above, yet full context still
+// carries every one of them whole; the output is streamed and dropped past this many bytes.
+export const MAX_PATCH_BYTES = 16 * 1024 * 1024
 
 export class Service extends Context.Service<Service, Interface>()("@opencode/Snapshot") {}
 
@@ -129,6 +134,40 @@ export const layer: Layer.Layer<
               code: ChildProcessSpawner.ExitCode(1),
               text: "",
               stderr: err instanceof Error ? err.message : String(err),
+            }),
+          ),
+        )
+
+        // Like `git`, but stops reading stdout past `maxBytes`: the child is killed when the scope
+        // closes and `truncated` is set, so an oversized diff never lands in memory whole.
+        const gitCapped = Effect.fnUntraced(
+          function* (cmd: string[], maxBytes: number, opts?: { cwd?: string }) {
+            const handle = yield* spawner.spawn(ChildProcess.make("git", cmd, { cwd: opts?.cwd, extendEnv: true }))
+            const stderr = yield* Effect.forkScoped(Stream.mkString(Stream.decodeText(handle.stderr)))
+            let size = 0
+            let truncated = false
+            const text = yield* Stream.mkString(
+              Stream.decodeText(
+                handle.stdout.pipe(
+                  Stream.takeWhile((chunk) => {
+                    size += chunk.byteLength
+                    if (size > maxBytes) truncated = true
+                    return !truncated
+                  }),
+                ),
+              ),
+            )
+            if (truncated) return { code: ChildProcessSpawner.ExitCode(0), text: "", stderr: "", truncated }
+            const code = yield* handle.exitCode
+            return { code, text, stderr: yield* Fiber.join(stderr), truncated }
+          },
+          Effect.scoped,
+          Effect.catch((err) =>
+            Effect.succeed({
+              code: ChildProcessSpawner.ExitCode(1),
+              text: "",
+              stderr: err instanceof Error ? err.message : String(err),
+              truncated: false,
             }),
           ),
         )
@@ -603,13 +642,17 @@ export const layer: Layer.Layer<
                   changed,
                 })
               }
+              const maxBytes = options?.maxPatchBytes ?? MAX_PATCH_BYTES
               const patchDiff =
                 rows.length === 0 || options?.patches === false || oversized
                   ? undefined
-                  : yield* git([...quote, ...args(["diff", ...PATCH_DIFF_FLAGS, from, to, "--", "."])], {
+                  : yield* gitCapped([...quote, ...args(["diff", ...PATCH_DIFF_FLAGS, from, to, "--", "."])], maxBytes, {
                       cwd: state.directory,
                     })
-              if (patchDiff && patchDiff.code !== 0) {
+              if (patchDiff?.truncated) {
+                log.info("snapshot patch text exceeds byte bound, returning stats only", { from, to, maxBytes })
+              }
+              if (patchDiff && !patchDiff.truncated && patchDiff.code !== 0) {
                 log.warn("failed to generate snapshot patches", {
                   from,
                   to,
