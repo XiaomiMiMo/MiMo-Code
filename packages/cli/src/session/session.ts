@@ -283,9 +283,14 @@ export type TitleSnapshot = z.infer<typeof TitleSnapshot>
  * the two still agree. Once an older engine has written `session_diff` since, or there is no
  * record, `session_diff` is the answer (stats only, no range).
  */
+export interface SnapshotRange {
+  readonly from: string
+  readonly to: string
+}
+
 export interface DiffRecord {
   readonly diffs: Snapshot.FileDiff[]
-  readonly range?: { readonly from: string; readonly to: string }
+  readonly range?: SnapshotRange
 }
 
 export function decodeDiffRecord(value: unknown): DiffRecord {
@@ -302,13 +307,13 @@ const statsKey = (diffs: readonly Snapshot.FileDiff[]) =>
   JSON.stringify(diffs.map((d) => [d.file, d.additions, d.deletions, d.status ?? null]))
 
 export const readDiffRecord = Effect.fnUntraced(function* (storage: Storage.Interface, sessionID: SessionID) {
-  const legacy = decodeDiffRecord(
-    yield* storage.read<unknown>(["session_diff", sessionID]).pipe(Effect.orElseSucceed(() => [])),
-  )
+  const legacy = yield* storage.read<unknown>(["session_diff", sessionID]).pipe(Effect.option)
   const record = yield* storage.read<unknown>(["session_diff_record", sessionID]).pipe(Effect.option)
-  if (Option.isNone(record)) return legacy
+  if (Option.isNone(record)) return Option.isSome(legacy) ? decodeDiffRecord(legacy.value) : { diffs: [] }
   const current = decodeDiffRecord(record.value)
-  return statsKey(current.diffs) === statsKey(legacy.diffs) ? current : legacy
+  if (Option.isNone(legacy)) return current
+  const mirror = decodeDiffRecord(legacy.value)
+  return statsKey(current.diffs) === statsKey(mirror.diffs) ? current : mirror
 })
 
 export const writeDiffRecord = Effect.fnUntraced(function* (
@@ -317,9 +322,11 @@ export const writeDiffRecord = Effect.fnUntraced(function* (
   record: DiffRecord,
 ) {
   // Mirror first: a reader between the two writes sees the stats disagree and answers from the
-  // mirror (current stats, no range) rather than pairing a stale record with them.
-  yield* storage.write(["session_diff", sessionID], record.diffs).pipe(Effect.ignore)
-  yield* storage.write(["session_diff_record", sessionID], record).pipe(Effect.ignore)
+  // mirror (current stats, no range) rather than pairing a stale record with them. Skip writing
+  // the record if the mirror write fails so the two keys do not diverge on error.
+  yield* storage
+    .write(["session_diff", sessionID], record.diffs)
+    .pipe(Effect.andThen(storage.write(["session_diff_record", sessionID], record)), Effect.ignore)
 })
 
 export const TitleConflict = z.object({ name: z.literal("TitleConflictError"), data: z.object({ current: TitleSnapshot }) })

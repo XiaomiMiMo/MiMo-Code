@@ -1,4 +1,4 @@
-import { describe, expect } from "bun:test"
+import { beforeEach, describe, expect } from "bun:test"
 import { Effect, Layer } from "effect"
 import { Bus } from "../../src/bus"
 import { Storage } from "../../src/storage"
@@ -107,12 +107,15 @@ const seedTurn = Effect.fn("seedTurn")(function* (sessionID: SessionID) {
 })
 
 describe("SessionSummary stats-only summaries", () => {
+  beforeEach(() => {
+    calls.length = 0
+    pruned = false
+  })
+
   it.live(
     "summarize stores stats without patches",
     provideTmpdirInstance(() =>
       Effect.gen(function* () {
-        calls.length = 0
-        pruned = false
         const ssn = yield* SessionNs.Service
         const info = yield* ssn.create({})
         const userID = yield* seedTurn(info.id)
@@ -153,8 +156,6 @@ describe("SessionSummary stats-only summaries", () => {
     "diff computes patches on request for messages and the session",
     provideTmpdirInstance(() =>
       Effect.gen(function* () {
-        calls.length = 0
-        pruned = false
         const ssn = yield* SessionNs.Service
         const info = yield* ssn.create({})
         const userID = yield* seedTurn(info.id)
@@ -182,8 +183,6 @@ describe("SessionSummary stats-only summaries", () => {
     "diff falls back to stored stats when snapshots are pruned",
     provideTmpdirInstance(() =>
       Effect.gen(function* () {
-        calls.length = 0
-        pruned = false
         const ssn = yield* SessionNs.Service
         const info = yield* ssn.create({})
         const userID = yield* seedTurn(info.id)
@@ -204,8 +203,6 @@ describe("SessionSummary stats-only summaries", () => {
     "diff reads the legacy bare-array session_diff",
     provideTmpdirInstance(() =>
       Effect.gen(function* () {
-        calls.length = 0
-        pruned = false
         const ssn = yield* SessionNs.Service
         const storage = yield* Storage.Service
         const summary = yield* SessionSummary.Service
@@ -231,8 +228,6 @@ describe("SessionSummary stats-only summaries", () => {
     "binary-only changes do not trigger a patch recompute",
     provideTmpdirInstance(() =>
       Effect.gen(function* () {
-        calls.length = 0
-        pruned = false
         const ssn = yield* SessionNs.Service
         const info = yield* ssn.create({})
         const userID = yield* seedTurn(info.id)
@@ -253,8 +248,6 @@ describe("SessionSummary stats-only summaries", () => {
     "an older engine writing session_diff after the record wins over the stale record",
     provideTmpdirInstance(() =>
       Effect.gen(function* () {
-        calls.length = 0
-        pruned = false
         const ssn = yield* SessionNs.Service
         const storage = yield* Storage.Service
         const summary = yield* SessionSummary.Service
@@ -279,8 +272,6 @@ describe("SessionSummary stats-only summaries", () => {
     "removing a session deletes its diff files",
     provideTmpdirInstance(() =>
       Effect.gen(function* () {
-        calls.length = 0
-        pruned = false
         const ssn = yield* SessionNs.Service
         const storage = yield* Storage.Service
         const info = yield* ssn.create({})
@@ -293,6 +284,51 @@ describe("SessionSummary stats-only summaries", () => {
           const left = yield* storage.read<unknown>([key, info.id]).pipe(Effect.option)
           expect(left._tag).toBe("None")
         }
+      }),
+    ),
+  )
+
+  it.live(
+    "legacy patched session_diff with quoted path is not copied into session_diff_record",
+    provideTmpdirInstance(() =>
+      Effect.gen(function* () {
+        const ssn = yield* SessionNs.Service
+        const storage = yield* Storage.Service
+        const summary = yield* SessionSummary.Service
+        const info = yield* ssn.create({})
+        const legacy = [{ file: '"src/a\\303\\251.ts"', patch: "--- a\n+++ b\n", additions: 1, deletions: 0 }]
+        yield* storage.write(["session_diff", info.id], legacy)
+
+        expect(yield* summary.diff({ sessionID: info.id })).toEqual([
+          { file: "src/aé.ts", patch: "", additions: 1, deletions: 0 },
+        ])
+        expect(yield* summary.diff({ sessionID: info.id, patches: true })).toEqual([
+          { file: "src/aé.ts", patch: "--- a\n+++ b\n", additions: 1, deletions: 0 },
+        ])
+        const rec = yield* storage.read<unknown>(["session_diff_record", info.id]).pipe(Effect.option)
+        expect(rec._tag).toBe("None")
+        expect(yield* storage.read<unknown>(["session_diff", info.id])).toEqual(legacy)
+      }),
+    ),
+  )
+
+  it.live(
+    "readDiffRecord keeps the record when the session_diff mirror is absent",
+    provideTmpdirInstance(() =>
+      Effect.gen(function* () {
+        const ssn = yield* SessionNs.Service
+        const storage = yield* Storage.Service
+        const summary = yield* SessionSummary.Service
+        const info = yield* ssn.create({})
+        const userID = yield* seedTurn(info.id)
+        yield* summary.summarize({ sessionID: info.id, messageID: userID })
+        calls.length = 0
+
+        yield* storage.remove(["session_diff", info.id])
+
+        const bySession = yield* summary.diff({ sessionID: info.id, patches: true })
+        expect(calls).toEqual([undefined])
+        expect(bySession[0]?.patch).toContain("+b")
       }),
     ),
   )

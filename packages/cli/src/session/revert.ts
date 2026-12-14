@@ -75,11 +75,7 @@ export const layer = Layer.effect(
       yield* sessions.setRevert({
         sessionID: input.sessionID,
         revert: rev,
-        summary: {
-          additions: diffs.reduce((sum, x) => sum + x.additions, 0),
-          deletions: diffs.reduce((sum, x) => sum + x.deletions, 0),
-          files: diffs.length,
-        },
+        summary: SessionSummary.diffTotals(diffs),
       })
       return yield* sessions.get(input.sessionID)
     })
@@ -96,11 +92,7 @@ export const layer = Layer.effect(
       const diffs = yield* summary.recordSessionDiff({ sessionID: input.sessionID, messages: main })
       yield* sessions.setSummary({
         sessionID: input.sessionID,
-        summary: {
-          additions: diffs.reduce((sum, x) => sum + x.additions, 0),
-          deletions: diffs.reduce((sum, x) => sum + x.deletions, 0),
-          files: diffs.length,
-        },
+        summary: SessionSummary.diffTotals(diffs),
       })
       return yield* sessions.get(input.sessionID)
     })

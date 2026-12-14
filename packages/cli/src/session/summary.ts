@@ -28,9 +28,14 @@ export interface Interface {
 }
 
 /** The snapshot pair a diff over `messages` spans: first step-start to last step-finish. */
-export interface SnapshotRange {
-  readonly from: string
-  readonly to: string
+export type SnapshotRange = Session.SnapshotRange
+
+export function diffTotals(diffs: readonly Snapshot.FileDiff[]) {
+  return {
+    additions: diffs.reduce((sum, x) => sum + x.additions, 0),
+    deletions: diffs.reduce((sum, x) => sum + x.deletions, 0),
+    files: diffs.length,
+  }
 }
 
 export class Service extends Context.Service<Service, Interface>()("@opencode/SessionSummary") {}
@@ -76,11 +81,7 @@ export const layer = Layer.effect(
       const diffs = yield* recordSessionDiff({ sessionID: input.sessionID, messages: all })
       yield* sessions.setSummary({
         sessionID: input.sessionID,
-        summary: {
-          additions: diffs.reduce((sum, x) => sum + x.additions, 0),
-          deletions: diffs.reduce((sum, x) => sum + x.deletions, 0),
-          files: diffs.length,
-        },
+        summary: diffTotals(diffs),
       })
 
       const messages = all.filter(
@@ -138,7 +139,6 @@ export const layer = Layer.effect(
         if (!input.patches) return finish(stored ?? (yield* computeDiff({ messages: turn, patches: false })))
         return finish(stored && !lacksPatches(stored) ? stored : yield* withPatches(stored, snapshotRange(turn)))
       }
-      // One read: the stats and the range they were taken from come from the same write.
       const record = yield* Session.readDiffRecord(storage, input.sessionID)
       const stored = record.diffs
       if (input.patches && lacksPatches(stored)) return finish(yield* withPatches(stored, record.range))
@@ -146,13 +146,15 @@ export const layer = Layer.effect(
         const file = unquoteGitPath(item.file)
         return file === item.file ? item : { ...item, file }
       })
-      if (unquoted.some((item, i) => item !== stored[i])) {
+      // Never persist patch text when normalizing legacy quoted paths: rewriting a large
+      // legacy `session_diff` here would copy its full patches into both storage keys.
+      if (unquoted.some((item, i) => item !== stored[i]) && !unquoted.some((item) => item.patch)) {
         const rewritten: Session.DiffRecord = record.range
           ? { diffs: unquoted, range: record.range }
           : { diffs: unquoted }
         yield* Session.writeDiffRecord(storage, input.sessionID, rewritten)
       }
-      return finish(unquoted)
+      return input.patches ? unquoted : unquoted.map((item) => (item.patch ? { ...item, patch: "" } : item))
     })
 
     return Service.of({ summarize, diff, computeDiff, recordSessionDiff })
@@ -195,7 +197,6 @@ export const defaultLayer = Layer.suspend(() =>
 export const DiffInput = z.object({
   sessionID: SessionID.zod,
   messageID: MessageID.zod.optional(),
-  patches: z.boolean().optional(),
 })
 
 export * as SessionSummary from "./summary"

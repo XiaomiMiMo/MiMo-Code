@@ -20,22 +20,31 @@ test("migration clears summary.diffs patch text and keeps the stats", async () =
     db.prepare("INSERT INTO message VALUES (?, ?)").run("msg_assistant", JSON.stringify(assistant))
     db.prepare("INSERT INTO session VALUES (?, ?)").run("ses_patched", JSON.stringify([diff("a.ts", "--- a.ts\n")]))
     db.prepare("INSERT INTO session VALUES (?, ?)").run("ses_empty", null)
-    // Malformed rows must not abort the migration (and with it engine startup).
+    // Malformed rows and non-object array entries must not abort the migration (and with it engine startup).
     const broken = '{"summary":{"diffs":[{"patch":"x"'
+    const mixedDiffs = ["note", 42, true, false, null, [1, "x"], { file: "no-patch.ts" }, diff("c.ts", "--- c\n")]
+    const stringsOnly = { role: "user", summary: { diffs: ["not-an-object"] } }
     db.prepare("INSERT INTO message VALUES (?, ?)").run("msg_broken", broken)
+    db.prepare("INSERT INTO message VALUES (?, ?)").run("msg_mixed", JSON.stringify({ role: "user", summary: { diffs: mixedDiffs } }))
+    db.prepare("INSERT INTO message VALUES (?, ?)").run("msg_strings", JSON.stringify(stringsOnly))
     db.prepare("INSERT INTO session VALUES (?, ?)").run("ses_broken", "[{")
+    db.prepare("INSERT INTO session VALUES (?, ?)").run("ses_mixed", JSON.stringify(mixedDiffs))
 
     db.transaction(() => {
       for (const statement of sql.split("--> statement-breakpoint")) db.exec(statement)
     })()
 
+    const expectedMixed = ["note", 42, true, false, null, [1, "x"], { file: "no-patch.ts" }, diff("c.ts", "")]
     const read = (id: string) =>
       JSON.parse((db.prepare("SELECT data FROM message WHERE id = ?").get(id) as { data: string }).data)
     expect(read("msg_user")).toEqual({ role: "user", summary: { title: "kept", diffs: [diff("a.ts", ""), diff("b.ts", "")] } })
     expect(read("msg_assistant")).toEqual(assistant)
+    expect(read("msg_mixed")).toEqual({ role: "user", summary: { diffs: expectedMixed } })
+    expect(read("msg_strings")).toEqual(stringsOnly)
     const session = (id: string) =>
       (db.prepare("SELECT summary_diffs FROM session WHERE id = ?").get(id) as { summary_diffs: string | null }).summary_diffs
     expect(JSON.parse(session("ses_patched")!)).toEqual([diff("a.ts", "")])
+    expect(JSON.parse(session("ses_mixed")!)).toEqual(expectedMixed)
     expect(session("ses_empty")).toBeNull()
     expect((db.prepare("SELECT data FROM message WHERE id = 'msg_broken'").get() as { data: string }).data).toBe(broken)
     expect(session("ses_broken")).toBe("[{")
