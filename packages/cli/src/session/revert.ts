@@ -91,6 +91,17 @@ export const layer = Layer.effect(
       if (!session.revert) return session
       if (session.revert.snapshot) yield* snap.restore(session.revert!.snapshot!)
       yield* sessions.clearRevert(input.sessionID)
+      // The recorded diff covered only the reverted turns; back to the whole session.
+      const main = yield* sessions.messages({ sessionID: input.sessionID, agentID: "main" })
+      const diffs = yield* summary.recordSessionDiff({ sessionID: input.sessionID, messages: main })
+      yield* sessions.setSummary({
+        sessionID: input.sessionID,
+        summary: {
+          additions: diffs.reduce((sum, x) => sum + x.additions, 0),
+          deletions: diffs.reduce((sum, x) => sum + x.deletions, 0),
+          files: diffs.length,
+        },
+      })
       return yield* sessions.get(input.sessionID)
     })
 

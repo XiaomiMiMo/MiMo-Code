@@ -248,4 +248,52 @@ describe("SessionSummary stats-only summaries", () => {
       }),
     ),
   )
+
+  it.live(
+    "an older engine writing session_diff after the record wins over the stale record",
+    provideTmpdirInstance(() =>
+      Effect.gen(function* () {
+        calls.length = 0
+        pruned = false
+        const ssn = yield* SessionNs.Service
+        const storage = yield* Storage.Service
+        const summary = yield* SessionSummary.Service
+        const info = yield* ssn.create({})
+        const userID = yield* seedTurn(info.id)
+        yield* summary.summarize({ sessionID: info.id, messageID: userID })
+        calls.length = 0
+
+        // An older engine later writes only the bare array, patches included.
+        const older = { file: "src/later.ts", patch: "--- a\n+++ b\n", additions: 2, deletions: 0 }
+        yield* storage.write(["session_diff", info.id], [older])
+
+        expect(yield* summary.diff({ sessionID: info.id })).toEqual([{ ...older, patch: "" }])
+        expect(yield* summary.diff({ sessionID: info.id, patches: true })).toEqual([older])
+        expect(calls).toEqual([])
+        expect(yield* ssn.diff(info.id)).toEqual([{ ...older, patch: "" }])
+      }),
+    ),
+  )
+
+  it.live(
+    "removing a session deletes its diff files",
+    provideTmpdirInstance(() =>
+      Effect.gen(function* () {
+        calls.length = 0
+        pruned = false
+        const ssn = yield* SessionNs.Service
+        const storage = yield* Storage.Service
+        const info = yield* ssn.create({})
+        const userID = yield* seedTurn(info.id)
+        yield* (yield* SessionSummary.Service).summarize({ sessionID: info.id, messageID: userID })
+
+        yield* ssn.remove(info.id)
+
+        for (const key of ["session_diff", "session_diff_record"]) {
+          const left = yield* storage.read<unknown>([key, info.id]).pipe(Effect.option)
+          expect(left._tag).toBe("None")
+        }
+      }),
+    ),
+  )
 })

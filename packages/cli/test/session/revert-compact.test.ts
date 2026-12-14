@@ -701,6 +701,13 @@ describe("revert + compact workflow", () => {
           const diffs = yield* summary.diff({ sessionID: sid, patches: true })
           expect(diffs.map((d) => d.file)).toEqual(["b.txt"])
           expect(diffs[0]?.patch).toContain("+b1")
+
+          // Unrevert: the recorded range is the whole session again.
+          yield* revert.unrevert({ sessionID: sid })
+          const restored = yield* summary.diff({ sessionID: sid, patches: true })
+          expect(restored.map((d) => d.file).sort()).toEqual(["a.txt", "b.txt"])
+          expect(restored.find((d) => d.file === "a.txt")?.patch).toContain("+a1")
+          expect((yield* session.get(sid)).summary).toMatchObject({ files: 2 })
         }),
       { git: true },
     ),

@@ -278,8 +278,10 @@ export type TitleSnapshot = z.infer<typeof TitleSnapshot>
  * (`session_diff_record`) so a reader never pairs stats with another write's range.
  *
  * The storage directory is shared with older engines (standalone CLI, embedded desktop engine,
- * rollbacks), which read `session_diff` as a bare `FileDiff[]`. That key keeps its shape: every
- * write mirrors the stats there, and a session without a record falls back to it.
+ * rollbacks), which read and write `session_diff` as a bare `FileDiff[]` with patches. That key
+ * keeps its shape: every write mirrors the stats there first, and the record is used only while
+ * the two still agree. Once an older engine has written `session_diff` since, or there is no
+ * record, `session_diff` is the answer (stats only, no range).
  */
 export interface DiffRecord {
   readonly diffs: Snapshot.FileDiff[]
@@ -296,12 +298,17 @@ export function decodeDiffRecord(value: unknown): DiffRecord {
   return typeof from === "string" && typeof to === "string" ? { diffs, range: { from, to } } : { diffs }
 }
 
+const statsKey = (diffs: readonly Snapshot.FileDiff[]) =>
+  JSON.stringify(diffs.map((d) => [d.file, d.additions, d.deletions, d.status ?? null]))
+
 export const readDiffRecord = Effect.fnUntraced(function* (storage: Storage.Interface, sessionID: SessionID) {
-  const record = yield* storage.read<unknown>(["session_diff_record", sessionID]).pipe(Effect.option)
-  if (Option.isSome(record)) return decodeDiffRecord(record.value)
-  return decodeDiffRecord(
+  const legacy = decodeDiffRecord(
     yield* storage.read<unknown>(["session_diff", sessionID]).pipe(Effect.orElseSucceed(() => [])),
   )
+  const record = yield* storage.read<unknown>(["session_diff_record", sessionID]).pipe(Effect.option)
+  if (Option.isNone(record)) return legacy
+  const current = decodeDiffRecord(record.value)
+  return statsKey(current.diffs) === statsKey(legacy.diffs) ? current : legacy
 })
 
 export const writeDiffRecord = Effect.fnUntraced(function* (
@@ -309,8 +316,10 @@ export const writeDiffRecord = Effect.fnUntraced(function* (
   sessionID: SessionID,
   record: DiffRecord,
 ) {
-  yield* storage.write(["session_diff_record", sessionID], record).pipe(Effect.ignore)
+  // Mirror first: a reader between the two writes sees the stats disagree and answers from the
+  // mirror (current stats, no range) rather than pairing a stale record with them.
   yield* storage.write(["session_diff", sessionID], record.diffs).pipe(Effect.ignore)
+  yield* storage.write(["session_diff_record", sessionID], record).pipe(Effect.ignore)
 })
 
 export const TitleConflict = z.object({ name: z.literal("TitleConflictError"), data: z.object({ current: TitleSnapshot }) })
@@ -765,6 +774,8 @@ export const layer: Layer.Layer<Service, never, Bus.Service | Storage.Service | 
           forwardRef.clearParentGrants(sessionID)
           promptLocks.delete(sessionID)
         })
+        yield* storage.remove(["session_diff", sessionID]).pipe(Effect.ignore)
+        yield* storage.remove(["session_diff_record", sessionID]).pipe(Effect.ignore)
         // uncommitted-hint episode state is process-local; drop it when the session dies.
         yield* Effect.promise(async () => {
           try {
@@ -1057,7 +1068,7 @@ export const layer: Layer.Layer<Service, never, Bus.Service | Storage.Service | 
     })
 
     const diff = Effect.fn("Session.diff")(function* (sessionID: SessionID) {
-      return (yield* readDiffRecord(storage, sessionID)).diffs
+      return (yield* readDiffRecord(storage, sessionID)).diffs.map((d) => (d.patch ? { ...d, patch: "" } : d))
     })
 
     const messages = Effect.fn("Session.messages")(function* (input: {

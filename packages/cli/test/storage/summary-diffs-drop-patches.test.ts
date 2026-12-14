@@ -20,6 +20,10 @@ test("migration clears summary.diffs patch text and keeps the stats", async () =
     db.prepare("INSERT INTO message VALUES (?, ?)").run("msg_assistant", JSON.stringify(assistant))
     db.prepare("INSERT INTO session VALUES (?, ?)").run("ses_patched", JSON.stringify([diff("a.ts", "--- a.ts\n")]))
     db.prepare("INSERT INTO session VALUES (?, ?)").run("ses_empty", null)
+    // Malformed rows must not abort the migration (and with it engine startup).
+    const broken = '{"summary":{"diffs":[{"patch":"x"'
+    db.prepare("INSERT INTO message VALUES (?, ?)").run("msg_broken", broken)
+    db.prepare("INSERT INTO session VALUES (?, ?)").run("ses_broken", "[{")
 
     db.transaction(() => {
       for (const statement of sql.split("--> statement-breakpoint")) db.exec(statement)
@@ -33,6 +37,8 @@ test("migration clears summary.diffs patch text and keeps the stats", async () =
       (db.prepare("SELECT summary_diffs FROM session WHERE id = ?").get(id) as { summary_diffs: string | null }).summary_diffs
     expect(JSON.parse(session("ses_patched")!)).toEqual([diff("a.ts", "")])
     expect(session("ses_empty")).toBeNull()
+    expect((db.prepare("SELECT data FROM message WHERE id = 'msg_broken'").get() as { data: string }).data).toBe(broken)
+    expect(session("ses_broken")).toBe("[{")
   } finally {
     db.close()
   }
