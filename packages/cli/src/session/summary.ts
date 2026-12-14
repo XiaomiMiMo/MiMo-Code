@@ -15,6 +15,17 @@ export interface Interface {
     messages: MessageV2.WithParts[]
     patches?: boolean
   }) => Effect.Effect<Snapshot.FileDiff[]>
+  /** Stores and broadcasts the session-level stats for `messages`, with the snapshot pair they came from. */
+  readonly recordSessionDiff: (input: {
+    sessionID: SessionID
+    messages: MessageV2.WithParts[]
+  }) => Effect.Effect<Snapshot.FileDiff[]>
+}
+
+/** The snapshot pair a diff over `messages` spans: first step-start to last step-finish. */
+export interface SnapshotRange {
+  readonly from: string
+  readonly to: string
 }
 
 export class Service extends Context.Service<Service, Interface>()("@opencode/SessionSummary") {}
@@ -31,23 +42,23 @@ export const layer = Layer.effect(
       messages: MessageV2.WithParts[]
       patches?: boolean
     }) {
-      let from: string | undefined
-      let to: string | undefined
-      for (const item of input.messages) {
-        if (!from) {
-          for (const part of item.parts) {
-            if (part.type === "step-start" && part.snapshot) {
-              from = part.snapshot
-              break
-            }
-          }
-        }
-        for (const part of item.parts) {
-          if (part.type === "step-finish" && part.snapshot) to = part.snapshot
-        }
-      }
-      if (from && to) return yield* snapshot.diffFull(from, to, { patches: input.patches })
+      const range = snapshotRange(input.messages)
+      if (range) return yield* snapshot.diffFull(range.from, range.to, { patches: input.patches })
       return []
+    })
+
+    const recordSessionDiff = Effect.fn("SessionSummary.recordSessionDiff")(function* (input: {
+      sessionID: SessionID
+      messages: MessageV2.WithParts[]
+    }) {
+      // Stored and broadcast after every step, so stats only: `diff` computes patches for the
+      // recorded pair when asked (revert records a narrower range than the whole session).
+      const range = snapshotRange(input.messages)
+      const diffs = range ? yield* snapshot.diffFull(range.from, range.to, { patches: false }) : []
+      yield* storage.write(["session_diff", input.sessionID], diffs).pipe(Effect.ignore)
+      yield* storage.write(["session_diff_range", input.sessionID], range ?? {}).pipe(Effect.ignore)
+      yield* bus.publish(Session.Event.Diff, { sessionID: input.sessionID, diff: diffs })
+      return diffs
     })
 
     const summarize = Effect.fn("SessionSummary.summarize")(function* (input: {
@@ -57,8 +68,7 @@ export const layer = Layer.effect(
       const all = yield* sessions.messages({ sessionID: input.sessionID, agentID: "main" })
       if (!all.length) return
 
-      // Stored and broadcast after every step, so stats only: patches are produced when `diff` asks for them.
-      const diffs = yield* computeDiff({ messages: all, patches: false })
+      const diffs = yield* recordSessionDiff({ sessionID: input.sessionID, messages: all })
       yield* sessions.setSummary({
         sessionID: input.sessionID,
         summary: {
@@ -67,8 +77,6 @@ export const layer = Layer.effect(
           files: diffs.length,
         },
       })
-      yield* storage.write(["session_diff", input.sessionID], diffs).pipe(Effect.ignore)
-      yield* bus.publish(Session.Event.Diff, { sessionID: input.sessionID, diff: diffs })
 
       const messages = all.filter(
         (m) => m.info.id === input.messageID || (m.info.role === "assistant" && m.info.parentID === input.messageID),
@@ -80,13 +88,15 @@ export const layer = Layer.effect(
       yield* sessions.updateMessage(target.info)
     })
 
-    // Summaries hold stats only; patches are computed on request (bounded by Snapshot.MAX_PATCH_*).
-    // Pruned snapshots compute to nothing, so the stored stats are kept as the answer.
+    // Summaries hold stats only; patches are computed on request for the same snapshot pair the
+    // stats were taken from (bounded by Snapshot.MAX_PATCH_*). Pruned snapshots compute to nothing,
+    // so the stored stats are kept as the answer.
     const withPatches = Effect.fnUntraced(function* (
       stored: Snapshot.FileDiff[] | undefined,
-      messages: MessageV2.WithParts[],
+      range: SnapshotRange | undefined,
     ) {
-      const computed = yield* computeDiff({ messages })
+      if (!range) return stored ?? []
+      const computed = yield* snapshot.diffFull(range.from, range.to)
       return computed.length > 0 || !stored ? computed : stored
     })
 
@@ -101,10 +111,12 @@ export const layer = Layer.effect(
             ? stored
             : yield* withPatches(
                 stored,
-                all.filter(
-                  (item) =>
-                    item.info.id === input.messageID ||
-                    (item.info.role === "assistant" && item.info.parentID === input.messageID),
+                snapshotRange(
+                  all.filter(
+                    (item) =>
+                      item.info.id === input.messageID ||
+                      (item.info.role === "assistant" && item.info.parentID === input.messageID),
+                  ),
                 ),
               )
         return diffs.map((item) => ({ ...item, file: unquoteGitPath(item.file) }))
@@ -113,8 +125,14 @@ export const layer = Layer.effect(
         .read<Snapshot.FileDiff[]>(["session_diff", input.sessionID])
         .pipe(Effect.catch(() => Effect.succeed([] as Snapshot.FileDiff[])))
       if (lacksPatches(stored)) {
-        const main = yield* sessions.messages({ sessionID: input.sessionID, agentID: "main" })
-        return (yield* withPatches(stored, main)).map((item) => ({ ...item, file: unquoteGitPath(item.file) }))
+        const recorded = yield* storage
+          .read<Partial<SnapshotRange>>(["session_diff_range", input.sessionID])
+          .pipe(Effect.catch(() => Effect.succeed({} as Partial<SnapshotRange>)))
+        const range =
+          typeof recorded.from === "string" && typeof recorded.to === "string"
+            ? { from: recorded.from, to: recorded.to }
+            : undefined
+        return (yield* withPatches(stored, range)).map((item) => ({ ...item, file: unquoteGitPath(item.file) }))
       }
       const next = stored.map((item) => {
         const file = unquoteGitPath(item.file)
@@ -126,9 +144,28 @@ export const layer = Layer.effect(
       return next
     })
 
-    return Service.of({ summarize, diff, computeDiff })
+    return Service.of({ summarize, diff, computeDiff, recordSessionDiff })
   }),
 )
+
+export function snapshotRange(messages: readonly MessageV2.WithParts[]): SnapshotRange | undefined {
+  let from: string | undefined
+  let to: string | undefined
+  for (const item of messages) {
+    if (!from) {
+      for (const part of item.parts) {
+        if (part.type === "step-start" && part.snapshot) {
+          from = part.snapshot
+          break
+        }
+      }
+    }
+    for (const part of item.parts) {
+      if (part.type === "step-finish" && part.snapshot) to = part.snapshot
+    }
+  }
+  return from && to ? { from, to } : undefined
+}
 
 /** Stats-only entries: a text change recorded without its patch. */
 function lacksPatches(diffs: readonly Snapshot.FileDiff[]): boolean {
