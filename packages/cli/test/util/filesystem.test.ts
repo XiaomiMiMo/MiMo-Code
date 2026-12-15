@@ -474,6 +474,70 @@ describe("filesystem", () => {
       expect(await fs.readFile(filepath, "utf-8")).toBe(chunks.join(""))
     })
 
+    test.each(["new", "existing"])("cleans up an interrupted write to a %s file", async (state) => {
+      await using tmp = await tmpdir()
+      const filepath = path.join(tmp.path, "streamed.txt")
+      if (state === "existing") await fs.writeFile(filepath, "original content")
+      const { Readable } = await import("stream")
+      const stream = Readable.from(
+        (async function* () {
+          const chunk = Buffer.alloc(128 * 1024)
+          yield chunk
+          yield chunk
+          yield chunk
+          throw new Error("test stream interrupted")
+        })(),
+        { objectMode: false },
+      )
+
+      const result = await Filesystem.writeStream(filepath, stream).catch((error: unknown) => error)
+      expect(result).toEqual(new Error("test stream interrupted"))
+      expect(await fs.readdir(tmp.path)).toEqual(state === "existing" ? ["streamed.txt"] : [])
+      if (state === "existing") expect(await fs.readFile(filepath, "utf-8")).toBe("original content")
+    })
+
+    test("replaces an existing file on a complete write and keeps its permissions", async () => {
+      await using tmp = await tmpdir()
+      const filepath = path.join(tmp.path, "streamed.txt")
+      await fs.writeFile(filepath, "original content", { mode: 0o600 })
+      const { Readable } = await import("stream")
+
+      await Filesystem.writeStream(filepath, Readable.from(["new content"]))
+
+      expect(await fs.readFile(filepath, "utf-8")).toBe("new content")
+      expect(await fs.readdir(tmp.path)).toEqual(["streamed.txt"])
+      if (process.platform !== "win32") expect((await fs.stat(filepath)).mode & 0o777).toBe(0o600)
+    })
+
+    test("releases the input stream when the destination is a directory", async () => {
+      await using tmp = await tmpdir()
+      const destination = path.join(tmp.path, "archive")
+      await fs.mkdir(destination)
+      const { Readable } = await import("stream")
+      const stream = Readable.from(["new content"])
+
+      const result = await Filesystem.writeStream(destination, stream).catch((error: unknown) => error)
+
+      expect(result).toBeInstanceOf(Error)
+      expect(stream.destroyed).toBe(true)
+      expect(await fs.readdir(tmp.path)).toEqual(["archive"])
+    })
+
+    test.skipIf(process.platform === "win32")("writes through an existing symlink", async () => {
+      await using tmp = await tmpdir()
+      const target = path.join(tmp.path, "target.txt")
+      const link = path.join(tmp.path, "link.txt")
+      await fs.writeFile(target, "original content")
+      await fs.symlink(target, link, "file")
+      const { Readable } = await import("stream")
+
+      await Filesystem.writeStream(link, Readable.from(["new content"]))
+
+      expect((await fs.lstat(link)).isSymbolicLink()).toBe(true)
+      expect(await fs.readFile(target, "utf-8")).toBe("new content")
+      expect((await fs.readdir(tmp.path)).sort()).toEqual(["link.txt", "target.txt"])
+    })
+
     test("creates parent directories", async () => {
       await using tmp = await tmpdir()
       const filepath = path.join(tmp.path, "nested", "deep", "streamed.txt")
