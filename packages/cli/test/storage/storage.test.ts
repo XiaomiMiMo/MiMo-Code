@@ -273,6 +273,50 @@ describe("Storage", () => {
     }),
   )
 
+  it.live("migration 3 skips replacing a session_diff file updated mid-migration", () =>
+    Effect.gen(function* () {
+      const fs = yield* AppFileSystem.Service
+      const tmp = yield* tmpdirScoped()
+      const storage = path.join(tmp, "storage")
+      const target = path.join(storage, "session_diff", "ses_concurrent.json")
+      const older = [{ file: "old.ts", patch: "--- old.ts\n+++ old.ts\n", additions: 1, deletions: 0 }]
+      const newer = [{ file: "new.ts", patch: "--- new.ts\n+++ new.ts\n+updated\n", additions: 2, deletions: 1 }]
+
+      yield* fs.writeWithDirs(path.join(storage, "migration"), "2")
+      yield* fs.writeWithDirs(target, JSON.stringify(older))
+
+      // Simulate a concurrent older engine updating ses_concurrent.json right after migration 3
+      // reads it, before the temp file is renamed over it.
+      let injected = false
+      const concurrentFs = Layer.effect(
+        AppFileSystem.Service,
+        Effect.gen(function* () {
+          const base = yield* AppFileSystem.Service
+          return AppFileSystem.Service.of({
+            ...base,
+            readFileString: (file) =>
+              Effect.gen(function* () {
+                const text = yield* base.readFileString(file)
+                if (!injected && file === target) {
+                  injected = true
+                  yield* base.writeFileString(target, JSON.stringify(newer))
+                }
+                return text
+              }),
+          })
+        }),
+      ).pipe(Layer.provide(remappedFs(tmp)))
+
+      yield* Effect.gen(function* () {
+        const svc = yield* Storage.Service
+        expect(yield* svc.read<unknown>(["session_diff", "ses_concurrent"])).toEqual(newer)
+      }).pipe(Effect.provide(Layer.fresh(Storage.layer.pipe(Layer.provide(concurrentFs), Layer.provide(Git.defaultLayer)))))
+
+      expect(yield* fs.glob("*.tmp", { cwd: path.join(storage, "session_diff") })).toEqual([])
+      expect(yield* fs.readFileString(path.join(storage, "migration"))).toBe("3")
+    }),
+  )
+
   it.live("migration 1 tolerates malformed legacy records", () =>
     Effect.gen(function* () {
       const fs = yield* AppFileSystem.Service

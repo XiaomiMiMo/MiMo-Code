@@ -101,6 +101,10 @@ function toStat(info: FileSystem.File.Info): Stat | undefined {
   }
 }
 
+function sameStat(a: Stat | undefined, b: Stat | undefined) {
+  return Boolean(a && b && a.mtimeMs === b.mtimeMs && a.size === b.size && a.ino === b.ino)
+}
+
 // Write to a sibling temp file, stat it before rename so the returned stat is bound strictly to
 // this write (never another concurrent writer), then atomically replace `target`.
 const writeAtomic = Effect.fnUntraced(function* (fs: AppFileSystem.Interface, target: string, content: string) {
@@ -251,6 +255,11 @@ const MIGRATIONS: Migration[] = [
     if (!(yield* fs.isDir(root))) return
     const files = yield* fs.glob("*.json", { cwd: root, absolute: true })
     for (const item of files) {
+      const before = yield* fs.stat(item).pipe(
+        Effect.map(toStat),
+        Effect.catch(() => Effect.succeed(undefined)),
+      )
+      if (!before) continue
       const text = yield* fs.readFileString(item).pipe(Effect.catch(() => Effect.succeed(undefined)))
       if (!text || !/"patch"\s*:\s*"[^"]/.test(text)) continue
       const parsed = yield* Effect.try({
@@ -267,8 +276,19 @@ const MIGRATIONS: Migration[] = [
         return { ...row, patch: "" }
       })
       if (!changed) continue
-      yield* writeAtomic(fs, item, JSON.stringify(next, null, 2)).pipe(
-        Effect.asVoid,
+      const tmp = `${item}.${crypto.randomUUID()}.tmp`
+      yield* Effect.gen(function* () {
+        yield* fs.writeWithDirs(tmp, JSON.stringify(next, null, 2))
+        // Recheck stat right before replacing: if another writer updated the file while we were
+        // parsing/stripping it, drop our temp file instead of clobbering the newer write.
+        const after = yield* fs.stat(item).pipe(Effect.map(toStat))
+        if (!sameStat(before, after)) {
+          yield* fs.remove(tmp).pipe(Effect.ignore)
+          return
+        }
+        yield* fs.rename(tmp, item)
+      }).pipe(
+        Effect.tapError(() => fs.remove(tmp).pipe(Effect.ignore)),
         Effect.catch((err) => {
           log.warn("failed to strip patches from legacy session_diff", { file: item, error: String(err) })
           return Effect.void
