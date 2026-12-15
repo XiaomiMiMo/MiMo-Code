@@ -301,6 +301,8 @@ describe("transcript", () => {
 
   describe("formatTranscript", () => {
     test("formats complete transcript", () => {
+      const output = "```ts\nconst value = 1\n```"
+      const error = "Command failed\r\n  `````  \r\nSee the tool log."
       const session = {
         id: "ses_abc123",
         title: "Test Session",
@@ -333,12 +335,44 @@ describe("transcript", () => {
             tokens: { input: 100, output: 50, reasoning: 0, cache: { read: 0, write: 0 } },
             time: { created: 1000000000100, completed: 1000000000600 },
           },
-          parts: [{ id: "p2", sessionID: "ses_abc123", messageID: "msg_2", type: "text" as const, text: "Hi!" }],
+          parts: [
+            {
+              id: "p2",
+              sessionID: "ses_abc123",
+              messageID: "msg_2",
+              type: "tool" as const,
+              callID: "call_1",
+              tool: "read",
+              state: {
+                status: "completed" as const,
+                input: { filePath: "/tmp/example.md" },
+                output,
+                title: "Read example",
+                metadata: {},
+                time: { start: 1000000000200, end: 1000000000300 },
+              },
+            },
+            {
+              id: "p3",
+              sessionID: "ses_abc123",
+              messageID: "msg_2",
+              type: "tool" as const,
+              callID: "call_2",
+              tool: "read",
+              state: {
+                status: "error" as const,
+                input: { filePath: "/tmp/missing.md" },
+                error,
+                time: { start: 1000000000400, end: 1000000000500 },
+              },
+            },
+            { id: "p4", sessionID: "ses_abc123", messageID: "msg_2", type: "text" as const, text: "Hi!" },
+          ],
         },
       ]
       const options = {
         thinking: false,
-        toolDetails: false,
+        toolDetails: true,
         assistantMetadata: true,
         providers,
       }
@@ -350,7 +384,8 @@ describe("transcript", () => {
       expect(result).toContain("## User")
       expect(result).toContain("Hello")
       expect(result).toContain("## Assistant (Build · Claude Sonnet 4 · 0.5s)")
-      expect(result).toContain("Hi!")
+      expect(result).toContain(["**Output:**", "````", output, "````", "", "**Tool: read**"].join("\n"))
+      expect(result).toContain(["**Error:**", "``````", error, "``````", "", "Hi!", "", "---"].join("\n"))
       expect(result).toContain("---")
     })
 
