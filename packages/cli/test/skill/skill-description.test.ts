@@ -87,4 +87,15 @@ describe("skillDescription", () => {
       expect(dict["tui.skill.sales.description"]).toBeTruthy()
     }
   })
+
+  test("modern-python-toolchain description references uv, ruff, and ty in every TUI locale", () => {
+    for (const dict of [en, es, fr, ja, ru, zh, zht]) {
+      const desc = dict["tui.skill.modern-python-toolchain.description"]
+      expect(desc).toBeTruthy()
+      expect(desc).toContain("uv")
+      expect(desc).toContain("ruff")
+      expect(desc).toMatch(/\bty\b/)
+      expect(desc.toLowerCase()).not.toContain("pyright")
+    }
+  })
 })

@@ -261,7 +261,7 @@ MiMoCode bundles the following builtin skills, enabled by default (set `MIMOCODE
 | Skill | Description |
 |-------|-------------|
 | `compose-next` | Spec→ship feature delivery orchestration — clarify, spec, implement, verify, review, finish |
-| `modern-python-toolchain` | Set up modern Python projects with uv, Ruff, and Pyright |
+| `modern-python-toolchain` | Set up modern Python projects with uv, Ruff, and ty |
 | `playwright` | Automate a real browser from the terminal — navigation, form filling, snapshots, screenshots, data extraction, and UI-flow debugging |
 
 **Research & learning**

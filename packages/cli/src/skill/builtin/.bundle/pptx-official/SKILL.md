@@ -56,7 +56,7 @@ Python dependencies are managed by `uv`. Do not use `pip` directly.
 
 ```bash
 # Initialize project (if no pyproject.toml exists)
-uv init -p 3.12
+uv init --bare -p 3.12
 
 # Add dependencies
 uv add python-pptx lxml Pillow

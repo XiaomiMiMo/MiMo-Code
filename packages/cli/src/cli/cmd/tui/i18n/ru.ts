@@ -288,7 +288,7 @@ export const dict = {
   "tui.skill.deep-research.description":
     "Глубокое многоисточниковое исследование с перекрёстной проверкой и цитированием",
   "tui.skill.modern-python-toolchain.description":
-    "Настройка Python-проекта с uv, ruff и pyright",
+    "Настройка Python-проекта с uv, ruff и ty",
   "tui.skill.data-analytics.description":
     "Анализ данных о продукте и бизнесе, проектирование KPI, создание дашбордов и отчётов",
   "tui.skill.product-design.description":

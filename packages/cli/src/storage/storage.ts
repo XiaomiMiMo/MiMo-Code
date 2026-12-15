@@ -4,7 +4,7 @@ import { Global } from "../global"
 import { NamedError } from "@mimo-ai/shared/util/error"
 import z from "zod"
 import { AppFileSystem } from "@mimo-ai/shared/filesystem"
-import { Effect, Exit, Layer, Option, RcMap, Schema, Context, TxReentrantLock } from "effect"
+import { Effect, Exit, FileSystem, Layer, Option, RcMap, Schema, Context, TxReentrantLock } from "effect"
 import { Git } from "@/git"
 
 const log = Log.create({ service: "storage" })
@@ -56,11 +56,19 @@ const decodeSession = Schema.decodeUnknownOption(SessionFile)
 const decodeMessage = Schema.decodeUnknownOption(MessageFile)
 const decodeSummary = Schema.decodeUnknownOption(SummaryFile)
 
+export interface Stat {
+  readonly mtimeMs: number
+  readonly size: number
+  readonly ino: number
+}
+
 export interface Interface {
   readonly remove: (key: string[]) => Effect.Effect<void, AppFileSystem.Error>
   readonly read: <T>(key: string[]) => Effect.Effect<T, Error>
+  readonly stat: (key: string[]) => Effect.Effect<Stat | undefined, Error>
   readonly update: <T>(key: string[], fn: (draft: T) => void) => Effect.Effect<T, Error>
   readonly write: <T>(key: string[], content: T) => Effect.Effect<void, AppFileSystem.Error>
+  readonly writeWithStat: <T>(key: string[], content: T) => Effect.Effect<Stat | undefined, AppFileSystem.Error>
   readonly list: (prefix: string[]) => Effect.Effect<string[][], AppFileSystem.Error>
 }
 
@@ -83,6 +91,27 @@ function parseMigration(text: string) {
   const value = Number.parseInt(text, 10)
   return Number.isNaN(value) ? 0 : value
 }
+
+function toStat(info: FileSystem.File.Info): Stat | undefined {
+  if (Option.isNone(info.mtime) || Option.isNone(info.ino)) return undefined
+  return {
+    mtimeMs: info.mtime.value.getTime(),
+    size: Number(info.size),
+    ino: info.ino.value,
+  }
+}
+
+// Write to a sibling temp file, stat it before rename so the returned stat is bound strictly to
+// this write (never another concurrent writer), then atomically replace `target`.
+const writeAtomic = Effect.fnUntraced(function* (fs: AppFileSystem.Interface, target: string, content: string) {
+  const tmp = `${target}.${crypto.randomUUID()}.tmp`
+  return yield* Effect.gen(function* () {
+    yield* fs.writeWithDirs(tmp, content)
+    const info = yield* fs.stat(tmp)
+    yield* fs.rename(tmp, target)
+    return toStat(info)
+  }).pipe(Effect.onExit((exit) => (Exit.isSuccess(exit) ? Effect.void : fs.remove(tmp).pipe(Effect.ignore))))
+})
 
 const MIGRATIONS: Migration[] = [
   Effect.fn("Storage.migration.1")(function* (dir: string, fs: AppFileSystem.Interface, git: Git.Interface) {
@@ -255,7 +284,7 @@ export const layer = Layer.effect(
       body.pipe(Effect.catchIf(missing, () => fail(target)))
 
     const writeJson = Effect.fnUntraced(function* (target: string, content: unknown) {
-      yield* fs.writeWithDirs(target, JSON.stringify(content, null, 2))
+      return yield* writeAtomic(fs, target, JSON.stringify(content, null, 2))
     })
 
     const withResolved = <A, E>(
@@ -283,6 +312,12 @@ export const layer = Layer.effect(
         return value as T
       })
 
+    const stat: Interface["stat"] = Effect.fn("Storage.stat")(function* (key: string[]) {
+      return yield* withResolved(key, (target, rw) =>
+        TxReentrantLock.withReadLock(rw, wrap(target, fs.stat(target)).pipe(Effect.map(toStat))),
+      )
+    })
+
     const update: Interface["update"] = <T>(key: string[], fn: (draft: T) => void) =>
       Effect.gen(function* () {
         const value = yield* withResolved(key, (target, rw) =>
@@ -304,11 +339,16 @@ export const layer = Layer.effect(
         yield* withResolved(key, (target, rw) => TxReentrantLock.withWriteLock(rw, writeJson(target, content)))
       })
 
+    const writeWithStat: Interface["writeWithStat"] = (key: string[], content: unknown) =>
+      Effect.gen(function* () {
+        return yield* withResolved(key, (target, rw) => TxReentrantLock.withWriteLock(rw, writeJson(target, content)))
+      })
+
     const list: Interface["list"] = Effect.fn("Storage.list")(function* (prefix: string[]) {
       const dir = (yield* state).dir
       const cwd = path.join(dir, ...prefix)
       const result = yield* fs
-        .glob("**/*", {
+        .glob("**/*.json", {
           cwd,
           include: "file",
         })
@@ -321,8 +361,10 @@ export const layer = Layer.effect(
     return Service.of({
       remove,
       read,
+      stat,
       update,
       write,
+      writeWithStat,
       list,
     })
   }),

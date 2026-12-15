@@ -214,7 +214,7 @@ export const dict: Record<string, string> = {
   "tui.skill.deep-research.description":
     "Deep multi-source investigation with cross-checked, cited reports",
   "tui.skill.modern-python-toolchain.description":
-    "Modern Python project setup with uv, ruff, and pyright",
+    "Modern Python project setup with uv, ruff, and ty",
   "tui.skill.data-analytics.description":
     "Analyze product and business data, design KPIs, and build dashboards and reports",
   "tui.skill.product-design.description": "Research, audit, prototype, and validate product and UX designs",

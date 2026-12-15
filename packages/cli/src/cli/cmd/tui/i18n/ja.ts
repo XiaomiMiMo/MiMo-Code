@@ -223,7 +223,7 @@ export const dict = {
   "tui.skill.grok-build.description": "コマンドラインから Grok Build を操作",
   "tui.skill.super-research.description": "自律型研究——実験ループ、調査、量的分析、ベンチマーク、根本原因調査、アブレーション、論文再現、論文執筆",
   "tui.skill.deep-research.description": "深層マルチソース調査、クロスチェック付き引用レポート",
-  "tui.skill.modern-python-toolchain.description": "モダン Python プロジェクト構成：uv, ruff, pyright",
+  "tui.skill.modern-python-toolchain.description": "モダン Python プロジェクト構成：uv, ruff, ty",
   "tui.skill.data-analytics.description": "製品・事業データの分析、KPI 設計、ダッシュボードとレポートの作成",
   "tui.skill.product-design.description": "製品・UX デザインの調査、監査、プロトタイプ作成、検証",
   "tui.skill.sales.description": "商談準備、アカウント調査、案件計画、営業システムの活用",

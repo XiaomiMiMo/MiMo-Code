@@ -1,8 +1,6 @@
 import z from "zod"
 import { Effect, Layer, Context } from "effect"
-import { Bus } from "../bus"
 import { Snapshot } from "../snapshot"
-import { Storage } from "@/storage"
 import { SyncEvent } from "../sync"
 import { Log } from "../util"
 import * as Session from "./session"
@@ -33,8 +31,6 @@ export const layer = Layer.effect(
   Effect.gen(function* () {
     const sessions = yield* Session.Service
     const snap = yield* Snapshot.Service
-    const storage = yield* Storage.Service
-    const bus = yield* Bus.Service
     const summary = yield* SessionSummary.Service
     const state = yield* SessionRunState.Service
 
@@ -75,17 +71,11 @@ export const layer = Layer.effect(
       yield* snap.revert(patches)
       if (rev.snapshot) rev.diff = yield* snap.diff(rev.snapshot as string)
       const range = all.filter((msg) => msg.info.id >= rev!.messageID)
-      const diffs = yield* summary.computeDiff({ messages: range })
-      yield* storage.write(["session_diff", input.sessionID], diffs).pipe(Effect.ignore)
-      yield* bus.publish(Session.Event.Diff, { sessionID: input.sessionID, diff: diffs })
+      const diffs = yield* summary.recordSessionDiff({ sessionID: input.sessionID, messages: range })
       yield* sessions.setRevert({
         sessionID: input.sessionID,
         revert: rev,
-        summary: {
-          additions: diffs.reduce((sum, x) => sum + x.additions, 0),
-          deletions: diffs.reduce((sum, x) => sum + x.deletions, 0),
-          files: diffs.length,
-        },
+        summary: SessionSummary.diffTotals(diffs),
       })
       return yield* sessions.get(input.sessionID)
     })
@@ -97,6 +87,13 @@ export const layer = Layer.effect(
       if (!session.revert) return session
       if (session.revert.snapshot) yield* snap.restore(session.revert!.snapshot!)
       yield* sessions.clearRevert(input.sessionID)
+      // The recorded diff covered only the reverted turns; back to the whole session.
+      const main = yield* sessions.messages({ sessionID: input.sessionID, agentID: "main" })
+      const diffs = yield* summary.recordSessionDiff({ sessionID: input.sessionID, messages: main })
+      yield* sessions.setSummary({
+        sessionID: input.sessionID,
+        summary: SessionSummary.diffTotals(diffs),
+      })
       return yield* sessions.get(input.sessionID)
     })
 
@@ -152,8 +149,6 @@ export const defaultLayer = Layer.suspend(() =>
     Layer.provide(SessionRunState.defaultLayer),
     Layer.provide(Session.defaultLayer),
     Layer.provide(Snapshot.defaultLayer),
-    Layer.provide(Storage.defaultLayer),
-    Layer.provide(Bus.layer),
     Layer.provide(SessionSummary.defaultLayer),
   ),
 )

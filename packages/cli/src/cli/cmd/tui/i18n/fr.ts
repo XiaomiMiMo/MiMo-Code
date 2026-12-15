@@ -274,7 +274,7 @@ export const dict = {
   "tui.skill.deep-research.description":
     "Investigation multi-sources approfondie avec rapport cité et vérifié",
   "tui.skill.modern-python-toolchain.description":
-    "Configuration de projet Python moderne avec uv, ruff et pyright",
+    "Configuration de projet Python moderne avec uv, ruff et ty",
   "tui.skill.data-analytics.description":
     "Analyser les données produit et métier, définir des KPI et créer des tableaux de bord et rapports",
   "tui.skill.product-design.description": "Rechercher, auditer, prototyper et valider des designs produit et UX",

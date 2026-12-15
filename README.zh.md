@@ -250,7 +250,7 @@ MiMoCode 打包了以下内置技能，默认开启（设置 `MIMOCODE_DISABLE_B
 | 技能 | 说明 |
 |------|------|
 | `compose-next` | spec→ship 功能交付编排——澄清需求、规格、实现、验证、评审、收尾 |
-| `modern-python-toolchain` | 使用 uv、Ruff 和 Pyright 配置现代 Python 项目 |
+| `modern-python-toolchain` | 使用 uv、Ruff 和 ty 配置现代 Python 项目 |
 | `playwright` | 从终端驱动真实浏览器：页面导航、填表、快照、截图、数据提取和 UI 流程调试 |
 
 **研究与学习**
