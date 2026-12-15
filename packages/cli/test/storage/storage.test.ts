@@ -188,6 +188,27 @@ describe("Storage", () => {
     }),
   )
 
+  it.live("writeWithStat returns the written file stat and list ignores .tmp files", () =>
+    Effect.gen(function* () {
+      const { root, svc } = yield* scope()
+      const fs = yield* AppFileSystem.Service
+      const key = [...root, "atomic", "entry"]
+
+      const first = yield* svc.writeWithStat(key, { value: 1 })
+      expect(first).toBeDefined()
+      expect(yield* svc.stat(key)).toEqual(first)
+
+      const second = yield* svc.writeWithStat(key, { value: 1 })
+      expect(second).toBeDefined()
+      expect(second?.ino).not.toBe(first?.ino)
+      expect(yield* svc.stat(key)).toEqual(second)
+
+      // A leftover sibling .tmp file must not leak into Storage.list.
+      yield* fs.writeWithDirs(path.join(dir, ...root, "atomic", "entry.json.leftover.tmp"), "{}")
+      expect(yield* svc.list([...root, "atomic"])).toEqual([key])
+    }),
+  )
+
   it.live("migration 2 runs when marker contents are invalid", () =>
     Effect.gen(function* () {
       const fs = yield* AppFileSystem.Service

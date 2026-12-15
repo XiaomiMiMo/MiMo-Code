@@ -110,7 +110,7 @@ const writeAtomic = Effect.fnUntraced(function* (fs: AppFileSystem.Interface, ta
     const info = yield* fs.stat(tmp)
     yield* fs.rename(tmp, target)
     return toStat(info)
-  }).pipe(Effect.tapError(() => fs.remove(tmp).pipe(Effect.ignore)))
+  }).pipe(Effect.onExit((exit) => (Exit.isSuccess(exit) ? Effect.void : fs.remove(tmp).pipe(Effect.ignore))))
 })
 
 const MIGRATIONS: Migration[] = [

@@ -277,14 +277,13 @@ export type TitleSnapshot = z.infer<typeof TitleSnapshot>
  * Session-level diff stats and the snapshot pair they were taken from, kept in one record
  * (`session_diff_record`) so a reader never pairs stats with another write's range.
  *
- * The storage directory is shared with older engines (standalone CLI, embedded desktop engine,
- * rollbacks), which read and write `session_diff` as a bare `FileDiff[]` with patches. That key
- * keeps its shape: every write mirrors the stats there first and records the mirror file's stat
- * (`mtimeMs`, `size`, `ino`) alongside the diffs and range. On read, `readDiffRecord` checks the
- * mirror's stat first and answers directly from `session_diff_record` when it matches — avoiding
- * re-reading `session_diff` on the hot path and never mutating `session_diff` during reads. When
- * a legacy patched `session_diff` has no matching record, its stats are cached into
- * `session_diff_record` once so subsequent switches never re-parse hundred-MB legacy files.
+ * Ownership is split across three keys so readers never race with writers:
+ * - `session_diff`: legacy bare `FileDiff[]` mirror for older engines (standalone CLI, embedded
+ *   desktop engine, rollbacks), written only by `writeDiffRecord` and older engines.
+ * - `session_diff_record`: authoritative `{ diffs, range, mirror }`, written exclusively by
+ *   `writeDiffRecord` so a concurrent read can never clobber a newer `range`.
+ * - `session_diff_cache`: read-side stats-only cache for legacy patched `session_diff` files,
+ *   keyed by `stat(session_diff)` so subsequent switches never re-parse hundred-MB legacy files.
  */
 export interface SnapshotRange {
   readonly from: string
@@ -344,40 +343,41 @@ export const readDiffRecord = Effect.fnUntraced(function* (
     // Without a matching mirror we cannot confirm both files came from the same write, so drop
     // `range` rather than recomputing patches from a potentially stale snapshot pair.
     if (Option.isNone(legacyStat)) return { diffs: current.diffs }
-    if (sameStat(current.mirror, legacyStat.value)) {
-      if (
-        opts?.patches &&
-        !current.range &&
-        current.legacyPatched &&
-        legacyStat.value &&
-        legacyStat.value.size <= maxLegacyBytes
-      ) {
-        const legacy = yield* storage.read<unknown>(["session_diff", sessionID]).pipe(Effect.option)
-        if (Option.isSome(legacy)) return { ...decodeDiffRecord(legacy.value), legacyPatched: true }
-      }
-      return current
-    }
+    if (sameStat(current.mirror, legacyStat.value)) return current
   }
 
   if (Option.isNone(legacyStat)) return { diffs: [] }
   const before = legacyStat.value
+
+  const cache = yield* storage.read<unknown>(["session_diff_cache", sessionID]).pipe(Effect.option)
+  if (Option.isSome(cache)) {
+    const cached = decodeDiffRecord(cache.value)
+    if (sameStat(cached.mirror, before)) {
+      if (opts?.patches && cached.legacyPatched && before && before.size <= maxLegacyBytes) {
+        const legacy = yield* storage.read<unknown>(["session_diff", sessionID]).pipe(Effect.option)
+        if (Option.isSome(legacy)) return { ...decodeDiffRecord(legacy.value), legacyPatched: true }
+      }
+      return cached
+    }
+  }
+
   const legacy = yield* storage.read<unknown>(["session_diff", sessionID]).pipe(Effect.option)
   if (Option.isNone(legacy)) return { diffs: [] }
   const mirror = decodeDiffRecord(legacy.value)
-  const hadPatches = mirror.diffs.some((d) => d.patch !== "")
+  const hadPatches = mirror.diffs.some((d) => typeof d.patch === "string" && d.patch.length > 0)
   const stats = hadPatches ? mirror.diffs.map((d) => (d.patch ? { ...d, patch: "" } : d)) : mirror.diffs
 
-  // Cache stats-only into session_diff_record (without touching session_diff) if the file did
-  // not change while we read it, so subsequent reads skip parsing large legacy files.
-  if (before) {
+  // Cache stats-only into session_diff_cache (never touching session_diff or session_diff_record)
+  // only for legacy patched files whose stat stayed stable across the read.
+  if (hadPatches && before) {
     const after = yield* storage.stat(["session_diff", sessionID]).pipe(Effect.option)
     if (Option.isSome(after) && sameStat(before, after.value)) {
       const cached: DiffRecord = {
         diffs: stats,
         mirror: before,
-        ...(hadPatches ? { legacyPatched: true } : {}),
+        legacyPatched: true,
       }
-      yield* storage.write(["session_diff_record", sessionID], cached).pipe(Effect.ignore)
+      yield* storage.write(["session_diff_cache", sessionID], cached).pipe(Effect.ignore)
     }
   }
 
@@ -855,6 +855,7 @@ export const layer: Layer.Layer<Service, never, Bus.Service | Storage.Service | 
         })
         yield* storage.remove(["session_diff", sessionID]).pipe(Effect.ignore)
         yield* storage.remove(["session_diff_record", sessionID]).pipe(Effect.ignore)
+        yield* storage.remove(["session_diff_cache", sessionID]).pipe(Effect.ignore)
         // uncommitted-hint episode state is process-local; drop it when the session dies.
         yield* Effect.promise(async () => {
           try {

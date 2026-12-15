@@ -278,9 +278,10 @@ describe("SessionSummary stats-only summaries", () => {
         const userID = yield* seedTurn(info.id)
         yield* (yield* SessionSummary.Service).summarize({ sessionID: info.id, messageID: userID })
 
+        yield* storage.write(["session_diff_cache", info.id], { diffs: [] })
         yield* ssn.remove(info.id)
 
-        for (const key of ["session_diff", "session_diff_record"]) {
+        for (const key of ["session_diff", "session_diff_record", "session_diff_cache"]) {
           const left = yield* storage.read<unknown>([key, info.id]).pipe(Effect.option)
           expect(left._tag).toBe("None")
         }
@@ -305,11 +306,76 @@ describe("SessionSummary stats-only summaries", () => {
         expect(yield* summary.diff({ sessionID: info.id, patches: true })).toEqual([
           { file: "src/aé.ts", patch: "--- a\n+++ b\n", additions: 1, deletions: 0 },
         ])
-        const rec = yield* storage.read<SessionNs.DiffRecord>(["session_diff_record", info.id])
-        expect(rec.diffs.map((d) => d.patch)).toEqual([""])
-        expect(rec.legacyPatched).toBe(true)
-        expect(rec.range).toBeUndefined()
+        const rec = yield* storage.read<unknown>(["session_diff_record", info.id]).pipe(Effect.option)
+        expect(rec._tag).toBe("None")
+        const cache = yield* storage.read<SessionNs.DiffRecord>(["session_diff_cache", info.id])
+        expect(cache.diffs.map((d) => d.patch)).toEqual([""])
+        expect(cache.legacyPatched).toBe(true)
+        expect(cache.range).toBeUndefined()
         expect(yield* storage.read<unknown>(["session_diff", info.id])).toEqual(legacy)
+      }),
+    ),
+  )
+
+  it.live(
+    "concurrent readDiffRecord never clobbers a newer writeDiffRecord range",
+    provideTmpdirInstance(() =>
+      Effect.gen(function* () {
+        const ssn = yield* SessionNs.Service
+        const storage = yield* Storage.Service
+        const summary = yield* SessionSummary.Service
+        const info = yield* ssn.create({})
+        const stats = [{ file: "src/example.ts", patch: "", additions: 1, deletions: 1, status: "modified" as const }]
+
+        // Path A: writeDiffRecord completes after readDiffRecord sees no session_diff_record
+        // and before it stats session_diff.
+        let pathAInjected = false
+        const racingPathA: Storage.Interface = {
+          ...storage,
+          read: <T>(key: string[]) =>
+            Effect.gen(function* () {
+              const exit = yield* Effect.exit(storage.read<T>(key))
+              if (!pathAInjected && key[0] === "session_diff_record") {
+                pathAInjected = true
+                yield* SessionNs.writeDiffRecord(storage, info.id, {
+                  diffs: stats,
+                  range: { from: "snap-a1", to: "snap-a2" },
+                })
+              }
+              return yield* exit
+            }),
+        }
+        yield* SessionNs.readDiffRecord(racingPathA, info.id)
+        const afterA = yield* summary.diff({ sessionID: info.id, patches: true })
+        expect(calls).toEqual([undefined])
+        expect(afterA[0]?.patch).toContain("+b")
+
+        // Path B: legacy patched file is being cached when a concurrent writeDiffRecord finishes
+        // right before session_diff_cache is written.
+        calls.length = 0
+        const info2 = yield* ssn.create({})
+        yield* storage.write(["session_diff", info2.id], [
+          { file: "src/old.ts", patch: "--- old\n+++ old\n", additions: 1, deletions: 0 },
+        ])
+        let pathBInjected = false
+        const racingPathB: Storage.Interface = {
+          ...storage,
+          write: (key, content) =>
+            Effect.gen(function* () {
+              if (!pathBInjected && key[0] === "session_diff_cache") {
+                pathBInjected = true
+                yield* SessionNs.writeDiffRecord(storage, info2.id, {
+                  diffs: stats,
+                  range: { from: "snap-b1", to: "snap-b2" },
+                })
+              }
+              yield* storage.write(key, content)
+            }),
+        }
+        yield* SessionNs.readDiffRecord(racingPathB, info2.id)
+        const afterB = yield* summary.diff({ sessionID: info2.id, patches: true })
+        expect(calls).toEqual([undefined])
+        expect(afterB[0]?.patch).toContain("+b")
       }),
     ),
   )
