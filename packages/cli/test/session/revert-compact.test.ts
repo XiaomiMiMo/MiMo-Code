@@ -5,6 +5,8 @@ import { Effect, Layer } from "effect"
 import { Session } from "../../src/session"
 import { ModelID, ProviderID } from "../../src/provider/schema"
 import { SessionRevert } from "../../src/session/revert"
+import { SessionSummary } from "../../src/session/summary"
+import { Storage } from "../../src/storage"
 import { MessageV2 } from "../../src/session/message-v2"
 import { Snapshot } from "../../src/snapshot"
 import { Log } from "../../src/util"
@@ -18,7 +20,9 @@ void Log.init({ print: false })
 const env = Layer.mergeAll(
   Session.defaultLayer,
   SessionRevert.defaultLayer,
+  SessionSummary.defaultLayer,
   Snapshot.defaultLayer,
+  Storage.defaultLayer,
   CrossSpawnSpawner.defaultLayer,
 )
 
@@ -632,6 +636,78 @@ describe("revert + compact workflow", () => {
           })
           expect((yield* session.get(sid)).revert).toBeUndefined()
           expect(yield* read(path.join(dir, "a.txt"))).toBe("a3")
+        }),
+      { git: true },
+    ),
+  )
+
+  // The stats revert records cover only the reverted turns; patches filled in on request
+  // must come from that same snapshot pair, not from the whole session.
+  it.live(
+    "session diff after revert stays within the reverted range",
+    provideTmpdirInstance(
+      (dir) =>
+        Effect.gen(function* () {
+          const session = yield* Session.Service
+          const revert = yield* SessionRevert.Service
+          const summary = yield* SessionSummary.Service
+          const snapshot = yield* Snapshot.Service
+          const storage = yield* Storage.Service
+
+          const info = yield* session.create({})
+          const sid = info.id
+
+          const turn = Effect.fn("test.turnAdd")(function* (file: string, content: string) {
+            const u = yield* user(sid)
+            yield* text(sid, u.id, `${file}:${content}`)
+            const a = yield* assistant(sid, u.id, dir)
+            const before = yield* snapshot.track()
+            if (!before) throw new Error("expected snapshot")
+            yield* write(path.join(dir, file), content)
+            const after = yield* snapshot.track()
+            if (!after) throw new Error("expected snapshot")
+            const patch = yield* snapshot.patch(before)
+            yield* session.updatePart({ id: PartID.ascending(), messageID: a.id, sessionID: sid, type: "step-start", snapshot: before })
+            yield* session.updatePart({
+              id: PartID.ascending(),
+              messageID: a.id,
+              sessionID: sid,
+              type: "step-finish",
+              reason: "stop",
+              snapshot: after,
+              cost: 0,
+              tokens,
+            })
+            yield* session.updatePart({
+              id: PartID.ascending(),
+              messageID: a.id,
+              sessionID: sid,
+              type: "patch",
+              hash: patch.hash,
+              files: patch.files,
+            })
+            return u.id
+          })
+
+          yield* turn("a.txt", "a1")
+          const second = yield* turn("b.txt", "b1")
+
+          yield* revert.revert({ sessionID: sid, messageID: second })
+
+          // What revert stored (and broadcast as session.diff): b.txt only, stats without patch.
+          const stored = yield* storage.read<Session.DiffRecord>(["session_diff_record", sid])
+          expect(stored.diffs.map((d) => [d.file, d.patch])).toEqual([["b.txt", ""]])
+          expect(yield* storage.read<unknown>(["session_diff", sid])).toEqual(stored.diffs)
+          const diffs = yield* summary.diff({ sessionID: sid, patches: true })
+          expect(diffs.map((d) => d.file)).toEqual(["b.txt"])
+          expect(diffs[0]?.patch).toContain("+b1")
+
+          // Unrevert: the recorded range is the whole session again.
+          yield* revert.unrevert({ sessionID: sid })
+          const restored = yield* summary.diff({ sessionID: sid, patches: true })
+          expect(restored.map((d) => d.file).sort()).toEqual(["a.txt", "b.txt"])
+          expect(restored.find((d) => d.file === "a.txt")?.patch).toContain("+a1")
+          expect((yield* session.get(sid)).summary).toMatchObject({ files: 2 })
         }),
       { git: true },
     ),

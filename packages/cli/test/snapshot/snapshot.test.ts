@@ -1113,6 +1113,84 @@ test("diffFull with new file additions", async () => {
   })
 })
 
+test("diffFull with patches: false returns stats only", async () => {
+  await using tmp = await bootstrap()
+  await Instance.provide({
+    directory: tmp.path,
+    fn: async () => {
+      const before = await run(tmp.path, (snapshot) => snapshot.track())
+      await Filesystem.write(`${tmp.path}/new.txt`, "one\ntwo\n")
+      const after = await run(tmp.path, (snapshot) => snapshot.track())
+
+      const diffs = await run(tmp.path, (snapshot) => snapshot.diffFull(before!, after!, { patches: false }))
+      expect(diffs).toEqual([{ file: "new.txt", patch: "", additions: 2, deletions: 0, status: "added" }])
+    },
+  })
+})
+
+test("diffFull skips patches past MAX_PATCH_CHANGED_LINES", async () => {
+  await using tmp = await bootstrap()
+  await Instance.provide({
+    directory: tmp.path,
+    fn: async () => {
+      const before = await run(tmp.path, (snapshot) => snapshot.track())
+      await Filesystem.write(`${tmp.path}/lines.txt`, "a\n".repeat(Snapshot.MAX_PATCH_CHANGED_LINES + 1))
+      const after = await run(tmp.path, (snapshot) => snapshot.track())
+
+      const diffs = await run(tmp.path, (snapshot) => snapshot.diffFull(before!, after!))
+      expect(diffs).toEqual([
+        { file: "lines.txt", patch: "", additions: Snapshot.MAX_PATCH_CHANGED_LINES + 1, deletions: 0, status: "added" },
+      ])
+    },
+  })
+})
+
+// A few large files each changed by one line pass the file and line bounds, but full context
+// still carries them whole: past the byte bound the patch text is dropped mid-stream.
+test("diffFull skips patches past the byte bound", async () => {
+  await using tmp = await bootstrap()
+  await Instance.provide({
+    directory: tmp.path,
+    fn: async () => {
+      const body = Array.from({ length: 2000 }, (_, i) => `line ${i}`).join("\n") + "\n"
+      await Filesystem.write(`${tmp.path}/big1.txt`, body)
+      await Filesystem.write(`${tmp.path}/big2.txt`, body)
+      const before = await run(tmp.path, (snapshot) => snapshot.track())
+      await Filesystem.write(`${tmp.path}/big1.txt`, body.replace("line 7\n", "changed\n"))
+      await Filesystem.write(`${tmp.path}/big2.txt`, body.replace("line 7\n", "changed\n"))
+      const after = await run(tmp.path, (snapshot) => snapshot.track())
+
+      const capped = await run(tmp.path, (snapshot) => snapshot.diffFull(before!, after!, { maxPatchBytes: 4096 }))
+      expect(capped.map((d) => [d.file, d.patch, d.additions, d.deletions])).toEqual([
+        ["big1.txt", "", 1, 1],
+        ["big2.txt", "", 1, 1],
+      ])
+      const full = await run(tmp.path, (snapshot) => snapshot.diffFull(before!, after!))
+      expect(full.every((d) => d.patch.includes("+changed") && d.patch.includes(" line 1999"))).toBe(true)
+    },
+  })
+})
+
+// A branch switch or reset rewrites thousands of files at once; full-context patches for
+// all of them would be hundreds of MB, so past the file bound only stats come back.
+test("diffFull skips patches past MAX_PATCH_FILES", async () => {
+  await using tmp = await bootstrap()
+  await Instance.provide({
+    directory: tmp.path,
+    fn: async () => {
+      const before = await run(tmp.path, (snapshot) => snapshot.track())
+      const count = Snapshot.MAX_PATCH_FILES + 1
+      await fs.mkdir(`${tmp.path}/many`, { recursive: true })
+      await Promise.all(Array.from({ length: count }, (_, i) => fs.writeFile(`${tmp.path}/many/f${i}.txt`, `line ${i}\n`)))
+      const after = await run(tmp.path, (snapshot) => snapshot.track())
+
+      const diffs = await run(tmp.path, (snapshot) => snapshot.diffFull(before!, after!))
+      expect(diffs.length).toBe(count)
+      expect(diffs.every((d) => d.patch === "" && d.additions === 1 && d.status === "added")).toBe(true)
+    },
+  })
+})
+
 // [TP-R11-06] A large near-total rewrite must not freeze the shared event loop.
 // [TP-R11-06] Real git output for space-containing paths: unquoted headers with
 // a trailing tab, and binary sections whose names contain spaces.

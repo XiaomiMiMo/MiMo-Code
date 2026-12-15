@@ -536,7 +536,8 @@ export const SessionRoutes = lazy(() =>
       "/:sessionID/diff",
       describeRoute({
         summary: "Get message diff",
-        description: "Get the file changes (diff) that resulted from a specific user message in the session.",
+        description:
+          "Get the file changes (diff) that resulted from a specific user message in the session. Per-file stats by default; pass patches=true for patch text.",
         operationId: "session.diff",
         responses: {
           200: {
@@ -559,6 +560,10 @@ export const SessionRoutes = lazy(() =>
         "query",
         z.object({
           messageID: SessionSummary.DiffInput.shape.messageID,
+          patches: z
+            .enum(["true", "false"])
+            .optional()
+            .meta({ description: "Include patch text (default false: per-file stats with empty patch)" }),
         }),
       ),
       async (c) =>
@@ -569,6 +574,7 @@ export const SessionRoutes = lazy(() =>
           return yield* summary.diff({
             sessionID: params.sessionID,
             messageID: query.messageID,
+            patches: query.patches === "true",
           })
         }),
     )

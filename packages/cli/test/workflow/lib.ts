@@ -57,6 +57,7 @@ const summary = Layer.succeed(
     summarize: () => Effect.void,
     diff: () => Effect.succeed([]),
     computeDiff: () => Effect.succeed([]),
+    recordSessionDiff: () => Effect.succeed([]),
   }),
 )
 

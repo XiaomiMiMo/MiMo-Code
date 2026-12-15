@@ -26,7 +26,7 @@ const scope = Effect.fnUntraced(function* () {
 // remap(root) rewrites any path under Global.Path.data to live under `root` instead.
 // Used by remappedFs to build an AppFileSystem that Storage thinks is the real global
 // data dir but actually targets a tmp dir — letting migration tests stage legacy layouts.
-// NOTE: only the 6 methods below are intercepted. If Storage starts using a different
+// NOTE: only the 8 methods below are intercepted. If Storage starts using a different
 // AppFileSystem method that touches Global.Path.data, add it here.
 function remap(root: string, file: string) {
   if (file === Global.Path.data) return root
@@ -46,6 +46,8 @@ function remappedFs(root: string) {
         writeWithDirs: (file, content, mode) => fs.writeWithDirs(remap(root, file), content, mode),
         readFileString: (file) => fs.readFileString(remap(root, file)),
         remove: (file) => fs.remove(remap(root, file)),
+        rename: (oldPath, newPath) => fs.rename(remap(root, oldPath), remap(root, newPath)),
+        stat: (file) => fs.stat(remap(root, file)),
         glob: (pattern, options) =>
           fs.glob(pattern, options?.cwd ? { ...options, cwd: remap(root, options.cwd) } : options),
       })
@@ -183,6 +185,27 @@ describe("Storage", () => {
       expect(yield* svc.list(prefix)).toEqual([b])
       const exit = yield* svc.read(a).pipe(Effect.exit)
       expect(Exit.isFailure(exit)).toBe(true)
+    }),
+  )
+
+  it.live("writeWithStat returns the written file stat and list ignores .tmp files", () =>
+    Effect.gen(function* () {
+      const { root, svc } = yield* scope()
+      const fs = yield* AppFileSystem.Service
+      const key = [...root, "atomic", "entry"]
+
+      const first = yield* svc.writeWithStat(key, { value: 1 })
+      expect(first).toBeDefined()
+      expect(yield* svc.stat(key)).toEqual(first)
+
+      const second = yield* svc.writeWithStat(key, { value: 1 })
+      expect(second).toBeDefined()
+      expect(second?.ino).not.toBe(first?.ino)
+      expect(yield* svc.stat(key)).toEqual(second)
+
+      // A leftover sibling .tmp file must not leak into Storage.list.
+      yield* fs.writeWithDirs(path.join(dir, ...root, "atomic", "entry.json.leftover.tmp"), "{}")
+      expect(yield* svc.list([...root, "atomic"])).toEqual([key])
     }),
   )
 

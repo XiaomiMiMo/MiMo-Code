@@ -272,6 +272,135 @@ export const TitleSnapshot = z.object({
   titleRevision: Info.shape.titleRevision,
 }).meta({ ref: "TitleSnapshot" })
 export type TitleSnapshot = z.infer<typeof TitleSnapshot>
+
+/**
+ * Session-level diff stats and the snapshot pair they were taken from, kept in one record
+ * (`session_diff_record`) so a reader never pairs stats with another write's range.
+ *
+ * Ownership is split across three keys so readers never race with writers:
+ * - `session_diff`: legacy bare `FileDiff[]` mirror for older engines (standalone CLI, embedded
+ *   desktop engine, rollbacks), written only by `writeDiffRecord` and older engines.
+ * - `session_diff_record`: authoritative `{ diffs, range, mirror }`, written exclusively by
+ *   `writeDiffRecord` so a concurrent read can never clobber a newer `range`.
+ * - `session_diff_cache`: read-side stats-only cache for legacy patched `session_diff` files,
+ *   keyed by `stat(session_diff)` so subsequent switches never re-parse hundred-MB legacy files.
+ */
+export interface SnapshotRange {
+  readonly from: string
+  readonly to: string
+}
+
+export interface DiffRecord {
+  readonly diffs: Snapshot.FileDiff[]
+  readonly range?: SnapshotRange
+  readonly mirror?: Storage.Stat
+  readonly legacyPatched?: boolean
+}
+
+export function decodeDiffRecord(value: unknown): DiffRecord {
+  if (Array.isArray(value)) return { diffs: value as Snapshot.FileDiff[] }
+  if (!value || typeof value !== "object") return { diffs: [] }
+  const record = value as {
+    diffs?: unknown
+    range?: { from?: unknown; to?: unknown }
+    mirror?: { mtimeMs?: unknown; size?: unknown; ino?: unknown }
+    legacyPatched?: unknown
+  }
+  const diffs = Array.isArray(record.diffs) ? (record.diffs as Snapshot.FileDiff[]) : []
+  const from = record.range?.from
+  const to = record.range?.to
+  const range = typeof from === "string" && typeof to === "string" ? { from, to } : undefined
+  const mtimeMs = record.mirror?.mtimeMs
+  const size = record.mirror?.size
+  const ino = record.mirror?.ino
+  const mirror =
+    typeof mtimeMs === "number" && typeof size === "number" && typeof ino === "number"
+      ? { mtimeMs, size, ino }
+      : undefined
+  const legacyPatched = record.legacyPatched === true ? true : undefined
+  return {
+    diffs,
+    ...(range ? { range } : {}),
+    ...(mirror ? { mirror } : {}),
+    ...(legacyPatched ? { legacyPatched } : {}),
+  }
+}
+
+const sameStat = (a: Storage.Stat | undefined, b: Storage.Stat | undefined) =>
+  Boolean(a && b && a.mtimeMs === b.mtimeMs && a.size === b.size && a.ino === b.ino)
+
+export const readDiffRecord = Effect.fnUntraced(function* (
+  storage: Storage.Interface,
+  sessionID: SessionID,
+  opts?: { patches?: boolean; maxLegacyPatchBytes?: number },
+) {
+  const maxLegacyBytes = opts?.maxLegacyPatchBytes ?? Snapshot.MAX_PATCH_BYTES
+  const record = yield* storage.read<unknown>(["session_diff_record", sessionID]).pipe(Effect.option)
+  const legacyStat = yield* storage.stat(["session_diff", sessionID]).pipe(Effect.option)
+
+  if (Option.isSome(record)) {
+    const current = decodeDiffRecord(record.value)
+    // Without a matching mirror we cannot confirm both files came from the same write, so drop
+    // `range` rather than recomputing patches from a potentially stale snapshot pair.
+    if (Option.isNone(legacyStat)) return { diffs: current.diffs }
+    if (sameStat(current.mirror, legacyStat.value)) return current
+  }
+
+  if (Option.isNone(legacyStat)) return { diffs: [] }
+  const before = legacyStat.value
+
+  const cache = yield* storage.read<unknown>(["session_diff_cache", sessionID]).pipe(Effect.option)
+  if (Option.isSome(cache)) {
+    const cached = decodeDiffRecord(cache.value)
+    if (sameStat(cached.mirror, before)) {
+      if (opts?.patches && cached.legacyPatched && before && before.size <= maxLegacyBytes) {
+        const legacy = yield* storage.read<unknown>(["session_diff", sessionID]).pipe(Effect.option)
+        if (Option.isSome(legacy)) return { ...decodeDiffRecord(legacy.value), legacyPatched: true }
+      }
+      return cached
+    }
+  }
+
+  const legacy = yield* storage.read<unknown>(["session_diff", sessionID]).pipe(Effect.option)
+  if (Option.isNone(legacy)) return { diffs: [] }
+  const mirror = decodeDiffRecord(legacy.value)
+  const hadPatches = mirror.diffs.some((d) => typeof d.patch === "string" && d.patch.length > 0)
+  const stats = hadPatches ? mirror.diffs.map((d) => (d.patch ? { ...d, patch: "" } : d)) : mirror.diffs
+
+  // Cache stats-only into session_diff_cache (never touching session_diff or session_diff_record)
+  // only for legacy patched files whose stat stayed stable across the read.
+  if (hadPatches && before) {
+    const after = yield* storage.stat(["session_diff", sessionID]).pipe(Effect.option)
+    if (Option.isSome(after) && sameStat(before, after.value)) {
+      const cached: DiffRecord = {
+        diffs: stats,
+        mirror: before,
+        legacyPatched: true,
+      }
+      yield* storage.write(["session_diff_cache", sessionID], cached).pipe(Effect.ignore)
+    }
+  }
+
+  if (opts?.patches && hadPatches && (!before || before.size <= maxLegacyBytes)) {
+    return { ...mirror, legacyPatched: true }
+  }
+  return { diffs: stats, ...(hadPatches ? { legacyPatched: true } : {}) }
+})
+
+export const writeDiffRecord = Effect.fnUntraced(function* (
+  storage: Storage.Interface,
+  sessionID: SessionID,
+  record: DiffRecord,
+) {
+  // Mirror atomically and capture the stat from our own temp file before rename, so a concurrent
+  // writer cannot sneak in and get its stat stamped onto this record. Skip writing the record if
+  // the mirror write fails so the two keys do not diverge on error.
+  yield* Effect.gen(function* () {
+    const mirror = yield* storage.writeWithStat(["session_diff", sessionID], record.diffs)
+    yield* storage.write(["session_diff_record", sessionID], { ...record, ...(mirror ? { mirror } : {}) })
+  }).pipe(Effect.ignore)
+})
+
 export const TitleConflict = z.object({ name: z.literal("TitleConflictError"), data: z.object({ current: TitleSnapshot }) })
 export class TitleRevisionError extends Error { override readonly name = "TitleRevisionError" }
 export class TitleConflictError extends Error {
@@ -724,6 +853,9 @@ export const layer: Layer.Layer<Service, never, Bus.Service | Storage.Service | 
           forwardRef.clearParentGrants(sessionID)
           promptLocks.delete(sessionID)
         })
+        yield* storage.remove(["session_diff", sessionID]).pipe(Effect.ignore)
+        yield* storage.remove(["session_diff_record", sessionID]).pipe(Effect.ignore)
+        yield* storage.remove(["session_diff_cache", sessionID]).pipe(Effect.ignore)
         // uncommitted-hint episode state is process-local; drop it when the session dies.
         yield* Effect.promise(async () => {
           try {
@@ -1016,9 +1148,7 @@ export const layer: Layer.Layer<Service, never, Bus.Service | Storage.Service | 
     })
 
     const diff = Effect.fn("Session.diff")(function* (sessionID: SessionID) {
-      return yield* storage
-        .read<Snapshot.FileDiff[]>(["session_diff", sessionID])
-        .pipe(Effect.orElseSucceed((): Snapshot.FileDiff[] => []))
+      return (yield* readDiffRecord(storage, sessionID)).diffs.map((d) => (d.patch ? { ...d, patch: "" } : d))
     })
 
     const messages = Effect.fn("Session.messages")(function* (input: {
