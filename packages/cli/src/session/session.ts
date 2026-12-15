@@ -343,12 +343,12 @@ export const writeDiffRecord = Effect.fnUntraced(function* (
   sessionID: SessionID,
   record: DiffRecord,
 ) {
-  // Mirror first, then stamp the mirror's stat onto the record. Skip writing the record if the
-  // mirror write or stat fails so the two keys do not diverge on error.
+  // Mirror atomically and capture the stat from our own temp file before rename, so a concurrent
+  // writer cannot sneak in and get its stat stamped onto this record. Skip writing the record if
+  // the mirror write fails so the two keys do not diverge on error.
   yield* Effect.gen(function* () {
-    yield* storage.write(["session_diff", sessionID], record.diffs)
-    const mirror = yield* storage.stat(["session_diff", sessionID])
-    yield* storage.write(["session_diff_record", sessionID], { ...record, mirror })
+    const mirror = yield* storage.writeWithStat(["session_diff", sessionID], record.diffs)
+    yield* storage.write(["session_diff_record", sessionID], { ...record, ...(mirror ? { mirror } : {}) })
   }).pipe(Effect.ignore)
 })
 

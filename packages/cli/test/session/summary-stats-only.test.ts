@@ -372,6 +372,46 @@ describe("SessionSummary stats-only summaries", () => {
   )
 
   it.live(
+    "interleaved writes with identical stats do not stamp the newer mirror onto the older range",
+    provideTmpdirInstance(() =>
+      Effect.gen(function* () {
+        const ssn = yield* SessionNs.Service
+        const storage = yield* Storage.Service
+        const summary = yield* SessionSummary.Service
+        const info = yield* ssn.create({})
+        const stats = [{ file: "src/example.ts", patch: "", additions: 1, deletions: 1, status: "modified" as const }]
+
+        // Writer A writes the mirror for x -> y, then Writer B runs to completion for x -> z
+        // with identical +1/-1 stats before Writer A finishes writing session_diff_record.
+        const interleaved: Storage.Interface = {
+          ...storage,
+          writeWithStat: (key, content) =>
+            Effect.gen(function* () {
+              const stat = yield* storage.writeWithStat(key, content)
+              if (key[0] === "session_diff") {
+                yield* SessionNs.writeDiffRecord(storage, info.id, {
+                  diffs: stats,
+                  range: { from: "snap-x", to: "snap-z" },
+                })
+              }
+              return stat
+            }),
+        }
+
+        yield* SessionNs.writeDiffRecord(interleaved, info.id, {
+          diffs: stats,
+          range: { from: "snap-x", to: "snap-y" },
+        })
+
+        // Writer A landed last on session_diff_record with its own mirror stat (not B's), so
+        // readDiffRecord sees the stat mismatch and returns stats only without recomputing x -> y.
+        expect(yield* summary.diff({ sessionID: info.id, patches: true })).toEqual(stats)
+        expect(calls).toEqual([])
+      }),
+    ),
+  )
+
+  it.live(
     "readDiffRecord drops range when the session_diff mirror is absent",
     provideTmpdirInstance(() =>
       Effect.gen(function* () {

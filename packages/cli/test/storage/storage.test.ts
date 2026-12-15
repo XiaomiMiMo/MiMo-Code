@@ -26,7 +26,7 @@ const scope = Effect.fnUntraced(function* () {
 // remap(root) rewrites any path under Global.Path.data to live under `root` instead.
 // Used by remappedFs to build an AppFileSystem that Storage thinks is the real global
 // data dir but actually targets a tmp dir — letting migration tests stage legacy layouts.
-// NOTE: only the 7 methods below are intercepted. If Storage starts using a different
+// NOTE: only the 8 methods below are intercepted. If Storage starts using a different
 // AppFileSystem method that touches Global.Path.data, add it here.
 function remap(root: string, file: string) {
   if (file === Global.Path.data) return root
@@ -46,6 +46,7 @@ function remappedFs(root: string) {
         writeWithDirs: (file, content, mode) => fs.writeWithDirs(remap(root, file), content, mode),
         readFileString: (file) => fs.readFileString(remap(root, file)),
         remove: (file) => fs.remove(remap(root, file)),
+        rename: (oldPath, newPath) => fs.rename(remap(root, oldPath), remap(root, newPath)),
         stat: (file) => fs.stat(remap(root, file)),
         glob: (pattern, options) =>
           fs.glob(pattern, options?.cwd ? { ...options, cwd: remap(root, options.cwd) } : options),
@@ -267,6 +268,7 @@ describe("Storage", () => {
 
       expect(yield* fs.readFileString(statsFile)).toBe(statsContent)
       expect(yield* fs.readFileString(brokenFile)).toBe("[{")
+      expect(yield* fs.glob("*.tmp", { cwd: path.join(storage, "session_diff") })).toEqual([])
       expect(yield* fs.readFileString(path.join(storage, "migration"))).toBe("3")
     }),
   )
