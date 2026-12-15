@@ -26,7 +26,7 @@ const scope = Effect.fnUntraced(function* () {
 // remap(root) rewrites any path under Global.Path.data to live under `root` instead.
 // Used by remappedFs to build an AppFileSystem that Storage thinks is the real global
 // data dir but actually targets a tmp dir — letting migration tests stage legacy layouts.
-// NOTE: only the 6 methods below are intercepted. If Storage starts using a different
+// NOTE: only the 7 methods below are intercepted. If Storage starts using a different
 // AppFileSystem method that touches Global.Path.data, add it here.
 function remap(root: string, file: string) {
   if (file === Global.Path.data) return root
@@ -46,6 +46,7 @@ function remappedFs(root: string) {
         writeWithDirs: (file, content, mode) => fs.writeWithDirs(remap(root, file), content, mode),
         readFileString: (file) => fs.readFileString(remap(root, file)),
         remove: (file) => fs.remove(remap(root, file)),
+        stat: (file) => fs.stat(remap(root, file)),
         glob: (pattern, options) =>
           fs.glob(pattern, options?.cwd ? { ...options, cwd: remap(root, options.cwd) } : options),
       })
@@ -226,7 +227,47 @@ describe("Storage", () => {
         })
       }).pipe(Effect.provide(remappedStorage(tmp)))
 
-      expect(yield* fs.readFileString(path.join(storage, "migration"))).toBe("2")
+      expect(yield* fs.readFileString(path.join(storage, "migration"))).toBe("3")
+    }),
+  )
+
+  it.live("migration 3 strips patch text from legacy session_diff files once", () =>
+    Effect.gen(function* () {
+      const fs = yield* AppFileSystem.Service
+      const tmp = yield* tmpdirScoped()
+      const storage = path.join(tmp, "storage")
+      const patchedFile = path.join(storage, "session_diff", "ses_patched.json")
+      const statsFile = path.join(storage, "session_diff", "ses_stats.json")
+      const brokenFile = path.join(storage, "session_diff", "ses_broken.json")
+
+      yield* fs.writeWithDirs(path.join(storage, "migration"), "2")
+      yield* fs.writeWithDirs(
+        patchedFile,
+        JSON.stringify([
+          { file: "a.ts", patch: "--- a.ts\n+++ a.ts\n@@ -1 +1 @@\n-old\n+new\n", additions: 1, deletions: 1 },
+          { file: "b.ts", patch: "", additions: 0, deletions: 0 },
+          "kept-non-object",
+        ]),
+      )
+      const statsContent = JSON.stringify([{ file: "c.ts", patch: "", additions: 2, deletions: 0 }])
+      yield* fs.writeWithDirs(statsFile, statsContent)
+      yield* fs.writeWithDirs(brokenFile, "[{")
+
+      yield* Effect.gen(function* () {
+        const svc = yield* Storage.Service
+        expect(yield* svc.read<unknown>(["session_diff", "ses_patched"])).toEqual([
+          { file: "a.ts", patch: "", additions: 1, deletions: 1 },
+          { file: "b.ts", patch: "", additions: 0, deletions: 0 },
+          "kept-non-object",
+        ])
+        expect(yield* svc.read<unknown>(["session_diff", "ses_stats"])).toEqual([
+          { file: "c.ts", patch: "", additions: 2, deletions: 0 },
+        ])
+      }).pipe(Effect.provide(remappedStorage(tmp)))
+
+      expect(yield* fs.readFileString(statsFile)).toBe(statsContent)
+      expect(yield* fs.readFileString(brokenFile)).toBe("[{")
+      expect(yield* fs.readFileString(path.join(storage, "migration"))).toBe("3")
     }),
   )
 
@@ -268,7 +309,7 @@ describe("Storage", () => {
         })
       }).pipe(Effect.provide(remappedStorage(tmp)))
 
-      expect(yield* fs.readFileString(path.join(storage, "migration"))).toBe("2")
+      expect(yield* fs.readFileString(path.join(storage, "migration"))).toBe("3")
     }),
   )
 

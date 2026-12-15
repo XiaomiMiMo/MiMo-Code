@@ -313,7 +313,66 @@ describe("SessionSummary stats-only summaries", () => {
   )
 
   it.live(
-    "readDiffRecord keeps the record when the session_diff mirror is absent",
+    "an older engine writing session_diff with identical stats still wins over the stale record",
+    provideTmpdirInstance(() =>
+      Effect.gen(function* () {
+        const ssn = yield* SessionNs.Service
+        const storage = yield* Storage.Service
+        const summary = yield* SessionSummary.Service
+        const info = yield* ssn.create({})
+        const userID = yield* seedTurn(info.id)
+        yield* summary.summarize({ sessionID: info.id, messageID: userID })
+        calls.length = 0
+
+        // Same file and identical +1/-1 stats as the new engine's x -> y write, but an older
+        // engine wrote x -> z with its own patch text: must not reuse the stale x -> y range.
+        const older = {
+          file: "src/example.ts",
+          patch: "--- src/example.ts\n+++ src/example.ts\n@@ -1 +1 @@\n-x\n+z\n",
+          additions: 1,
+          deletions: 1,
+          status: "modified" as const,
+        }
+        yield* storage.write(["session_diff", info.id], [older])
+
+        expect(yield* summary.diff({ sessionID: info.id })).toEqual([{ ...older, patch: "" }])
+        expect(yield* summary.diff({ sessionID: info.id, patches: true })).toEqual([older])
+        expect(calls).toEqual([])
+        expect(yield* ssn.diff(info.id)).toEqual([{ ...older, patch: "" }])
+      }),
+    ),
+  )
+
+  it.live(
+    "same-stats overwrite with a different mirror stat does not reuse the stale range",
+    provideTmpdirInstance(() =>
+      Effect.gen(function* () {
+        const ssn = yield* SessionNs.Service
+        const storage = yield* Storage.Service
+        const summary = yield* SessionSummary.Service
+        const info = yield* ssn.create({})
+        const userID = yield* seedTurn(info.id)
+        yield* summary.summarize({ sessionID: info.id, messageID: userID })
+        calls.length = 0
+
+        // Simulate a record whose mirror stat no longer matches the current session_diff file
+        // even though the stats-only JSON content is identical.
+        const record = yield* storage.read<SessionNs.DiffRecord>(["session_diff_record", info.id])
+        yield* storage.write(["session_diff_record", info.id], {
+          ...record,
+          mirror: { ...(record.mirror ?? { mtimeMs: 0, size: 0, ino: 0 }), mtimeMs: (record.mirror?.mtimeMs ?? 0) - 1000 },
+        })
+
+        expect(yield* summary.diff({ sessionID: info.id, patches: true })).toEqual([
+          { file: "src/example.ts", patch: "", additions: 1, deletions: 1, status: "modified" },
+        ])
+        expect(calls).toEqual([])
+      }),
+    ),
+  )
+
+  it.live(
+    "readDiffRecord drops range when the session_diff mirror is absent",
     provideTmpdirInstance(() =>
       Effect.gen(function* () {
         const ssn = yield* SessionNs.Service
@@ -327,8 +386,10 @@ describe("SessionSummary stats-only summaries", () => {
         yield* storage.remove(["session_diff", info.id])
 
         const bySession = yield* summary.diff({ sessionID: info.id, patches: true })
-        expect(calls).toEqual([undefined])
-        expect(bySession[0]?.patch).toContain("+b")
+        expect(calls).toEqual([])
+        expect(bySession).toEqual([
+          { file: "src/example.ts", patch: "", additions: 1, deletions: 1, status: "modified" },
+        ])
       }),
     ),
   )

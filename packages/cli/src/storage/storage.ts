@@ -56,9 +56,16 @@ const decodeSession = Schema.decodeUnknownOption(SessionFile)
 const decodeMessage = Schema.decodeUnknownOption(MessageFile)
 const decodeSummary = Schema.decodeUnknownOption(SummaryFile)
 
+export interface Stat {
+  readonly mtimeMs: number
+  readonly size: number
+  readonly ino: number
+}
+
 export interface Interface {
   readonly remove: (key: string[]) => Effect.Effect<void, AppFileSystem.Error>
   readonly read: <T>(key: string[]) => Effect.Effect<T, Error>
+  readonly stat: (key: string[]) => Effect.Effect<Stat, Error>
   readonly update: <T>(key: string[], fn: (draft: T) => void) => Effect.Effect<T, Error>
   readonly write: <T>(key: string[], content: T) => Effect.Effect<void, AppFileSystem.Error>
   readonly list: (prefix: string[]) => Effect.Effect<string[][], AppFileSystem.Error>
@@ -214,6 +221,38 @@ const MIGRATIONS: Migration[] = [
       )
     }
   }),
+  // Strip full-context patch text from legacy session_diff/*.json files once, mirroring
+  // 20261214000000_summary_diffs_drop_patches for SQLite so switching back to an old session
+  // never re-parses hundred-MB patch files. Malformed files are skipped.
+  Effect.fn("Storage.migration.3")(function* (dir: string, fs: AppFileSystem.Interface) {
+    const root = path.join(dir, "session_diff")
+    if (!(yield* fs.isDir(root))) return
+    const files = yield* fs.glob("*.json", { cwd: root, absolute: true })
+    for (const item of files) {
+      const text = yield* fs.readFileString(item).pipe(Effect.catch(() => Effect.succeed(undefined)))
+      if (!text || !/"patch"\s*:\s*"[^"]/.test(text)) continue
+      const parsed = yield* Effect.try({
+        try: () => JSON.parse(text) as unknown,
+        catch: () => undefined,
+      }).pipe(Effect.catch(() => Effect.succeed(undefined)))
+      if (!Array.isArray(parsed)) continue
+      let changed = false
+      const next = parsed.map((entry) => {
+        if (!entry || typeof entry !== "object" || Array.isArray(entry)) return entry
+        const row = entry as Record<string, unknown>
+        if (typeof row.patch !== "string" || row.patch === "") return entry
+        changed = true
+        return { ...row, patch: "" }
+      })
+      if (!changed) continue
+      yield* fs.writeWithDirs(item, JSON.stringify(next, null, 2)).pipe(
+        Effect.catch((err) => {
+          log.warn("failed to strip patches from legacy session_diff", { file: item, error: String(err) })
+          return Effect.void
+        }),
+      )
+    }
+  }),
 ]
 
 export const layer = Layer.effect(
@@ -283,6 +322,23 @@ export const layer = Layer.effect(
         return value as T
       })
 
+    const stat: Interface["stat"] = Effect.fn("Storage.stat")(function* (key: string[]) {
+      return yield* withResolved(key, (target, rw) =>
+        TxReentrantLock.withReadLock(
+          rw,
+          wrap(target, fs.stat(target)).pipe(
+            Effect.map(
+              (info): Stat => ({
+                mtimeMs: Option.match(info.mtime, { onNone: () => 0, onSome: (d) => d.getTime() }),
+                size: Number(info.size),
+                ino: Option.getOrElse(info.ino, () => 0),
+              }),
+            ),
+          ),
+        ),
+      )
+    })
+
     const update: Interface["update"] = <T>(key: string[], fn: (draft: T) => void) =>
       Effect.gen(function* () {
         const value = yield* withResolved(key, (target, rw) =>
@@ -321,6 +377,7 @@ export const layer = Layer.effect(
     return Service.of({
       remove,
       read,
+      stat,
       update,
       write,
       list,

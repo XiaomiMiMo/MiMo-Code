@@ -279,9 +279,9 @@ export type TitleSnapshot = z.infer<typeof TitleSnapshot>
  *
  * The storage directory is shared with older engines (standalone CLI, embedded desktop engine,
  * rollbacks), which read and write `session_diff` as a bare `FileDiff[]` with patches. That key
- * keeps its shape: every write mirrors the stats there first, and the record is used only while
- * the two still agree. Once an older engine has written `session_diff` since, or there is no
- * record, `session_diff` is the answer (stats only, no range).
+ * keeps its shape: every write mirrors the stats there first and records the mirror file's stat
+ * (`mtimeMs`, `size`, `ino`) alongside the diffs and range. A reader uses `range` only when the
+ * mirror still matches both that file stat and the exact diff entries (including empty patches).
  */
 export interface SnapshotRange {
   readonly from: string
@@ -291,29 +291,51 @@ export interface SnapshotRange {
 export interface DiffRecord {
   readonly diffs: Snapshot.FileDiff[]
   readonly range?: SnapshotRange
+  readonly mirror?: Storage.Stat
 }
 
 export function decodeDiffRecord(value: unknown): DiffRecord {
   if (Array.isArray(value)) return { diffs: value as Snapshot.FileDiff[] }
   if (!value || typeof value !== "object") return { diffs: [] }
-  const record = value as { diffs?: unknown; range?: { from?: unknown; to?: unknown } }
+  const record = value as {
+    diffs?: unknown
+    range?: { from?: unknown; to?: unknown }
+    mirror?: { mtimeMs?: unknown; size?: unknown; ino?: unknown }
+  }
   const diffs = Array.isArray(record.diffs) ? (record.diffs as Snapshot.FileDiff[]) : []
   const from = record.range?.from
   const to = record.range?.to
-  return typeof from === "string" && typeof to === "string" ? { diffs, range: { from, to } } : { diffs }
+  const range = typeof from === "string" && typeof to === "string" ? { from, to } : undefined
+  const mtimeMs = record.mirror?.mtimeMs
+  const size = record.mirror?.size
+  const ino = record.mirror?.ino
+  const mirror =
+    typeof mtimeMs === "number" && typeof size === "number" && typeof ino === "number"
+      ? { mtimeMs, size, ino }
+      : undefined
+  return { diffs, ...(range ? { range } : {}), ...(mirror ? { mirror } : {}) }
 }
 
-const statsKey = (diffs: readonly Snapshot.FileDiff[]) =>
-  JSON.stringify(diffs.map((d) => [d.file, d.additions, d.deletions, d.status ?? null]))
+const diffKey = (diffs: readonly Snapshot.FileDiff[]) =>
+  JSON.stringify(diffs.map((d) => [d.file, d.patch, d.additions, d.deletions, d.status ?? null]))
+
+const sameStat = (a: Storage.Stat | undefined, b: Storage.Stat | undefined) =>
+  Boolean(a && b && a.mtimeMs === b.mtimeMs && a.size === b.size && a.ino === b.ino)
 
 export const readDiffRecord = Effect.fnUntraced(function* (storage: Storage.Interface, sessionID: SessionID) {
   const legacy = yield* storage.read<unknown>(["session_diff", sessionID]).pipe(Effect.option)
+  const legacyStat = yield* storage.stat(["session_diff", sessionID]).pipe(Effect.option)
   const record = yield* storage.read<unknown>(["session_diff_record", sessionID]).pipe(Effect.option)
   if (Option.isNone(record)) return Option.isSome(legacy) ? decodeDiffRecord(legacy.value) : { diffs: [] }
   const current = decodeDiffRecord(record.value)
-  if (Option.isNone(legacy)) return current
+  // Without a matching mirror we cannot confirm both files came from the same write, so drop
+  // `range` rather than recomputing patches from a potentially stale snapshot pair.
+  if (Option.isNone(legacy) || Option.isNone(legacyStat)) return { diffs: current.diffs }
   const mirror = decodeDiffRecord(legacy.value)
-  return statsKey(current.diffs) === statsKey(mirror.diffs) ? current : mirror
+  if (sameStat(current.mirror, legacyStat.value) && diffKey(current.diffs) === diffKey(mirror.diffs)) {
+    return current
+  }
+  return mirror
 })
 
 export const writeDiffRecord = Effect.fnUntraced(function* (
@@ -321,12 +343,13 @@ export const writeDiffRecord = Effect.fnUntraced(function* (
   sessionID: SessionID,
   record: DiffRecord,
 ) {
-  // Mirror first: a reader between the two writes sees the stats disagree and answers from the
-  // mirror (current stats, no range) rather than pairing a stale record with them. Skip writing
-  // the record if the mirror write fails so the two keys do not diverge on error.
-  yield* storage
-    .write(["session_diff", sessionID], record.diffs)
-    .pipe(Effect.andThen(storage.write(["session_diff_record", sessionID], record)), Effect.ignore)
+  // Mirror first, then stamp the mirror's stat onto the record. Skip writing the record if the
+  // mirror write or stat fails so the two keys do not diverge on error.
+  yield* Effect.gen(function* () {
+    yield* storage.write(["session_diff", sessionID], record.diffs)
+    const mirror = yield* storage.stat(["session_diff", sessionID])
+    yield* storage.write(["session_diff_record", sessionID], { ...record, mirror })
+  }).pipe(Effect.ignore)
 })
 
 export const TitleConflict = z.object({ name: z.literal("TitleConflictError"), data: z.object({ current: TitleSnapshot }) })
