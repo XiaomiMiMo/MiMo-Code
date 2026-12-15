@@ -551,3 +551,26 @@ test("guard: standalone migration entry imports only node:* builtins or relative
   }
   expect(offenders).toEqual([])
 })
+
+test("all migration entry points finalize prepared statements so strict db.close(true) succeeds without SQLITE_BUSY", () => {
+  const { dir, local, incoming, incomingPath } = setup()
+  project(local, "p1", "/new/ws/app", "Local")
+  project(incoming, "p1", "/old/ws/app", "Incoming")
+  session(local, "s1", { title: "local", messages: 1 })
+  session(incoming, "s1", { title: "inc", messages: 2 })
+  session(incoming, "s2", { title: "new", messages: 1 })
+  local.close()
+  incoming.close()
+
+  const reopened = new Sqlite(path.join(dir, "local.db"))
+  reopened.exec("PRAGMA foreign_keys = ON")
+  expect(Migration.schemaVersion(reopened)).toBeGreaterThan(0)
+  expect(Migration.folderPaths(reopened).length).toBeGreaterThan(0)
+  Migration.scanText(reopened, "main", () => {})
+  reopened.exec(`ATTACH DATABASE '${incomingPath.replaceAll("'", "''")}' AS incoming`)
+  Migration.sessionConflicts(Migration.sessionInfos(reopened, "main"), Migration.sessionInfos(reopened, "incoming"))
+  Migration.projectConflicts(reopened, "incoming")
+  Migration.merge(reopened, { overwrite: ["s1"] })
+  reopened.exec("DETACH DATABASE incoming")
+  expect(() => reopened.close(true)).not.toThrow()
+})

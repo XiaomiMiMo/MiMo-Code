@@ -7,7 +7,7 @@ import { migrateIndexBatch, MIGRATION_VERSION } from "./migration-batch"
 export { migrateIndexBatch, MIGRATION_VERSION }
 
 const log = Log.create({ service: "history.migration" })
-const jobs = new WeakMap<ReturnType<typeof Database.Client>, AbortController>()
+const jobs = new WeakMap<ReturnType<typeof Database.Client>, { abort: AbortController; timer?: ReturnType<typeof setTimeout> }>()
 
 /** 快速退避次数；之后改慢速重试，**不**永久放弃（进程活着就该能续跑）。 */
 const QUICK_ATTEMPTS = 5
@@ -21,7 +21,8 @@ export function startIndexMigration(
   const migrate = deps.migrate ?? migrateIndexBatch
   if (jobs.has(db)) return
   const abort = new AbortController()
-  jobs.set(db, abort)
+  const entry: { abort: AbortController; timer?: ReturnType<typeof setTimeout> } = { abort }
+  jobs.set(db, entry)
   try {
     const state = db.select().from(State).where(eq(State.version, MIGRATION_VERSION)).get()
     if (state?.phase === "done") {
@@ -34,9 +35,15 @@ export function startIndexMigration(
     return
   }
   const clearJob = () => {
-    if (jobs.get(db) === abort) jobs.delete(db)
+    if (jobs.get(db) === entry) jobs.delete(db)
+  }
+  const schedule = (fn: () => void, delay: number) => {
+    if (abort.signal.aborted) return
+    entry.timer = setTimeout(fn, delay)
+    entry.timer.unref()
   }
   const run = (attempt = 0) => {
+    entry.timer = undefined
     if (abort.signal.aborted) {
       clearJob()
       return
@@ -47,7 +54,7 @@ export function startIndexMigration(
       // A synchronous row/commit cannot be preempted; compensate with a longer rest.
       if (migrate(db)) {
         const elapsed = performance.now() - started
-        setTimeout(() => run(0), Math.max(100, Math.ceil(elapsed * 19))).unref()
+        schedule(() => run(0), Math.max(100, Math.ceil(elapsed * 19)))
         return
       }
       clearJob()
@@ -58,17 +65,23 @@ export function startIndexMigration(
         return
       }
       if (attempt < QUICK_ATTEMPTS) {
-        setTimeout(() => run(attempt + 1), Math.min(30_000, 1000 * 2 ** attempt)).unref()
+        schedule(() => run(attempt + 1), Math.min(30_000, 1000 * 2 ** attempt))
         return
       }
       // 慢速续试：清 job 会让「索引整理中」卡死到下次进程启动。
-      setTimeout(() => run(QUICK_ATTEMPTS), SLOW_RETRY_MS).unref()
+      schedule(() => run(QUICK_ATTEMPTS), SLOW_RETRY_MS)
     }
   }
-  setTimeout(() => run(0), 1000).unref()
+  schedule(() => run(0), 1000)
 }
 
 export function stopIndexMigration(db: ReturnType<typeof Database.Client>) {
-  jobs.get(db)?.abort()
+  const entry = jobs.get(db)
+  if (!entry) return
+  entry.abort.abort()
+  if (entry.timer !== undefined) {
+    clearTimeout(entry.timer)
+    entry.timer = undefined
+  }
   jobs.delete(db)
 }

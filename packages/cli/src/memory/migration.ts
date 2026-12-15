@@ -7,7 +7,7 @@ import { buildSearchIndexText } from "./search-text"
 type Client = ReturnType<typeof Database.Client>
 
 const log = Log.create({ service: "memory.migration" })
-const jobs = new WeakMap<Client, AbortController>()
+const jobs = new WeakMap<Client, { abort: AbortController; timer?: ReturnType<typeof setTimeout> }>()
 const batch = 32
 const budgetMs = 8
 const retryMs = 30_000
@@ -58,27 +58,40 @@ export function startMemoryIndexMigration(db: Client) {
   // Plain read: a steady-state boot must not queue behind another engine's writer lock.
   if (!db.select().from(MemoryIndexMigrationTable).where(eq(MemoryIndexMigrationTable.version, 1)).get()) return
   const abort = new AbortController()
-  jobs.set(db, abort)
+  const entry: { abort: AbortController; timer?: ReturnType<typeof setTimeout> } = { abort }
+  jobs.set(db, entry)
+  const schedule = (delay: number) => {
+    if (abort.signal.aborted) return
+    entry.timer = setTimeout(run, delay)
+    entry.timer.unref()
+  }
   const run = () => {
+    entry.timer = undefined
     if (abort.signal.aborted) return
     const started = performance.now()
     try {
       if (migrateMemoryIndexBatch(db)) {
         // <=5% duty cycle, as in history/migration.ts.
-        setTimeout(run, Math.max(100, Math.ceil((performance.now() - started) * 19))).unref()
+        schedule(Math.max(100, Math.ceil((performance.now() - started) * 19)))
         return
       }
       jobs.delete(db)
     } catch (error) {
       // A throw from a timer would crash the host process; another engine may hold the writer lock.
       log.warn("memory index backfill paused", { error: String(error) })
-      setTimeout(run, retryMs).unref()
+      schedule(retryMs)
     }
   }
-  setTimeout(run, 1000).unref()
+  schedule(1000)
 }
 
 export function stopMemoryIndexMigration(db: Client) {
-  jobs.get(db)?.abort()
+  const entry = jobs.get(db)
+  if (!entry) return
+  entry.abort.abort()
+  if (entry.timer !== undefined) {
+    clearTimeout(entry.timer)
+    entry.timer = undefined
+  }
   jobs.delete(db)
 }

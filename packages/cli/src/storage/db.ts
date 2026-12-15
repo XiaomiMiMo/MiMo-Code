@@ -83,7 +83,17 @@ function migrations(dir: string): Journal {
   return sql.sort((a, b) => a.timestamp - b.timestamp)
 }
 
+export class DatabaseSuspendedError extends Error {
+  constructor() {
+    super("Database is suspended")
+    this.name = "DatabaseSuspendedError"
+  }
+}
+
+let suspended = false
+
 export const Client = lazy(() => {
+  if (suspended) throw new DatabaseSuspendedError()
   log.info("opening database", { path: Path })
 
   const db = init(Path)
@@ -123,10 +133,50 @@ export const Client = lazy(() => {
 })
 
 export function close() {
-  stopMemoryIndexMigration(Client())
-  stopIndexMigration(Client())
-  Client().$client.close()
+  if (!Client.isLoaded()) return
+  const db = Client()
+  stopMemoryIndexMigration(db)
+  stopIndexMigration(db)
+  db.$client.close()
   Client.reset()
+}
+
+/**
+ * Stop background index migrations, flush WAL back to the main DB file, close the active
+ * SQLite handle, and arm a re-open fence until `resume()` is called.
+ */
+export function suspend(): { closed: boolean } {
+  suspended = true
+  if (!Client.isLoaded()) return { closed: false }
+  const db = Client()
+  try {
+    stopMemoryIndexMigration(db)
+    stopIndexMigration(db)
+    const stmt = db.$client.prepare("PRAGMA wal_checkpoint(TRUNCATE)")
+    let checkpoint: { busy?: number } | undefined
+    try {
+      checkpoint = stmt.get() as { busy?: number } | undefined
+    } finally {
+      ;(stmt as { finalize?: () => void }).finalize?.()
+    }
+    if (checkpoint && typeof checkpoint.busy === "number" && checkpoint.busy !== 0) {
+      throw new Error(`sqlite wal_checkpoint busy (${checkpoint.busy})`)
+    }
+    db.$client.close()
+    Client.reset()
+    return { closed: true }
+  } catch (err) {
+    suspended = false
+    throw err
+  }
+}
+
+export function resume(): void {
+  suspended = false
+}
+
+export function isSuspended(): boolean {
+  return suspended
 }
 
 export type TxOrDb = Transaction | Client
@@ -137,6 +187,7 @@ const ctx = LocalContext.create<{
 }>("database")
 
 export function use<T>(callback: (trx: TxOrDb) => T): T {
+  if (suspended) throw new DatabaseSuspendedError()
   try {
     return callback(ctx.use().tx)
   } catch (err) {
@@ -167,6 +218,7 @@ export function transaction<T>(
     behavior?: "deferred" | "immediate" | "exclusive"
   },
 ): NotPromise<T> {
+  if (suspended) throw new DatabaseSuspendedError()
   try {
     return callback(ctx.use().tx)
   } catch (err) {

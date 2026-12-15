@@ -29,11 +29,36 @@ export interface SqlStatement {
   all(...params: unknown[]): unknown[]
   get(...params: unknown[]): unknown
   run(...params: unknown[]): unknown
+  finalize?(): void
 }
 
 export interface SqlHandle {
   exec(sql: string): void
   prepare(sql: string): SqlStatement
+}
+
+/** Finalize every prepared statement created during `fn` so strict `db.close(true)` / `DETACH` never hits SQLITE_BUSY. */
+function withAutoFinalize<T>(db: SqlHandle, fn: (scoped: SqlHandle) => T): T {
+  const stmts: SqlStatement[] = []
+  const scoped: SqlHandle = {
+    exec: (sql) => db.exec(sql),
+    prepare: (sql) => {
+      const stmt = db.prepare(sql)
+      stmts.push(stmt)
+      return stmt
+    },
+  }
+  try {
+    return fn(scoped)
+  } finally {
+    for (let i = stmts.length - 1; i >= 0; i--) {
+      try {
+        stmts[i]!.finalize?.()
+      } catch {
+        /* already finalized */
+      }
+    }
+  }
 }
 
 /** Tables keyed by a session column, copied for imported sessions, in insertion order. */
@@ -159,11 +184,13 @@ function rollbackQuietly(db: SqlHandle): void {
 
 /** Creation time of the newest applied engine migration (0 when unknown). */
 export function schemaVersion(db: SqlHandle, schema = "main"): number {
-  if (!hasTable(db, schema, "__drizzle_migrations")) return 0
-  const row = db
-    .prepare(`SELECT max(created_at) AS v FROM ${quote(schema)}.__drizzle_migrations`)
-    .get() as { v: number | null } | undefined
-  return Number(row?.v ?? 0)
+  return withAutoFinalize(db, (s) => {
+    if (!hasTable(s, schema, "__drizzle_migrations")) return 0
+    const row = s
+      .prepare(`SELECT max(created_at) AS v FROM ${quote(schema)}.__drizzle_migrations`)
+      .get() as { v: number | null } | undefined
+    return Number(row?.v ?? 0)
+  })
 }
 
 export interface SessionInfo {
@@ -179,6 +206,10 @@ export interface SessionInfo {
  * sessions (parent_id chain). Two devices hold the same content when the fingerprints match.
  */
 export function sessionInfos(db: SqlHandle, schema = "main"): Map<string, SessionInfo> {
+  return withAutoFinalize(db, (s) => sessionInfosInner(s, schema))
+}
+
+function sessionInfosInner(db: SqlHandle, schema = "main"): Map<string, SessionInfo> {
   const q = quote(schema)
   const rows = db
     .prepare(
@@ -341,6 +372,10 @@ function projectRows(db: SqlHandle, schema: string): Map<string, ProjectRow> {
  * commands or worktree. Identical ones (and projects only on one device) are not listed.
  */
 export function projectConflicts(db: SqlHandle, incomingSchema: string, rewrite?: (text: string) => string): ProjectConflict[] {
+  return withAutoFinalize(db, (s) => projectConflictsInner(s, incomingSchema, rewrite))
+}
+
+function projectConflictsInner(db: SqlHandle, incomingSchema: string, rewrite?: (text: string) => string): ProjectConflict[] {
   const local = projectRows(db, "main")
   const incoming = projectRows(db, incomingSchema)
   const used = new Set(
@@ -387,21 +422,27 @@ export const PATH_COLUMNS = {
 
 /** Distinct session directories and project roots (folders conversations run in). */
 export function folderPaths(db: SqlHandle, schema = "main"): string[] {
-  const q = quote(schema)
-  const out = new Set<string>()
-  if (hasTable(db, schema, "session"))
-    for (const r of db.prepare(`SELECT DISTINCT directory AS p FROM ${q}.session`).all() as { p: string | null }[])
-      if (r.p) out.add(r.p)
-  if (hasTable(db, schema, "project"))
-    for (const r of db.prepare(`SELECT worktree AS p FROM ${q}.project`).all() as { p: string | null }[])
-      if (r.p && r.p !== "/") out.add(r.p)
-  return [...out]
+  return withAutoFinalize(db, (s) => {
+    const q = quote(schema)
+    const out = new Set<string>()
+    if (hasTable(s, schema, "session"))
+      for (const r of s.prepare(`SELECT DISTINCT directory AS p FROM ${q}.session`).all() as { p: string | null }[])
+        if (r.p) out.add(r.p)
+    if (hasTable(s, schema, "project"))
+      for (const r of s.prepare(`SELECT worktree AS p FROM ${q}.project`).all() as { p: string | null }[])
+        if (r.p && r.p !== "/") out.add(r.p)
+    return [...out]
+  })
 }
 
 const PAGE = 500
 
 /** Visit every non-empty value of PATH_COLUMNS in `schema`, a page at a time (bounded memory). */
 export function scanText(db: SqlHandle, schema: string, fn: (text: string, table: string, column: string) => void): void {
+  withAutoFinalize(db, (s) => scanTextInner(s, schema, fn))
+}
+
+function scanTextInner(db: SqlHandle, schema: string, fn: (text: string, table: string, column: string) => void): void {
   const q = quote(schema)
   for (const [table, cols] of Object.entries(PATH_COLUMNS)) {
     if (!hasTable(db, schema, table)) continue
@@ -602,6 +643,10 @@ function syncWrittenHistoryFts(
  * `PRAGMA foreign_keys = ON`.
  */
 export function merge(db: SqlHandle, plan: MergePlan, incoming = "incoming"): MergeResult {
+  return withAutoFinalize(db, (s) => mergeInner(s, plan, incoming))
+}
+
+function mergeInner(db: SqlHandle, plan: MergePlan, incoming = "incoming"): MergeResult {
   const fk = db.prepare("PRAGMA foreign_keys").get() as { foreign_keys?: number } | undefined
   if (Number(fk?.foreign_keys ?? 0) !== 1) {
     throw new Error("PRAGMA foreign_keys must be ON before merge")
@@ -786,6 +831,10 @@ export function merge(db: SqlHandle, plan: MergePlan, incoming = "incoming"): Me
  * at a folder this device already uses). The emptied project row is removed.
  */
 export function rebindProject(db: SqlHandle, from: string, to: string): number {
+  return withAutoFinalize(db, (s) => rebindProjectInner(s, from, to))
+}
+
+function rebindProjectInner(db: SqlHandle, from: string, to: string): number {
   if (from === to) return 0
   db.exec("BEGIN IMMEDIATE")
   try {
