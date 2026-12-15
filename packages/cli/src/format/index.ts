@@ -81,7 +81,7 @@ export const layer = Layer.effect(
             for (const { item, cmd } of yield* Effect.promise(() => getFormatter(ext))) {
               if (cmd === false) continue
               log.info("running", { command: cmd })
-              const replaced = cmd.map((x) => x.replace("$FILE", filepath))
+              const replaced = cmd.map((x) => x.replace("$FILE", () => filepath))
               const dir = yield* InstanceState.directory
               const code = yield* spawner
                 .spawn(
