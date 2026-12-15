@@ -139,16 +139,20 @@ export const layer = Layer.effect(
         if (!input.patches) return finish(stored ?? (yield* computeDiff({ messages: turn, patches: false })))
         return finish(stored && !lacksPatches(stored) ? stored : yield* withPatches(stored, snapshotRange(turn)))
       }
-      const record = yield* Session.readDiffRecord(storage, input.sessionID)
+      const record = yield* Session.readDiffRecord(storage, input.sessionID, { patches: input.patches })
       const stored = record.diffs
       if (input.patches && lacksPatches(stored)) return finish(yield* withPatches(stored, record.range))
       const unquoted = stored.map((item) => {
         const file = unquoteGitPath(item.file)
         return file === item.file ? item : { ...item, file }
       })
-      // Never persist patch text when normalizing legacy quoted paths: rewriting a large
-      // legacy `session_diff` here would copy its full patches into both storage keys.
-      if (unquoted.some((item, i) => item !== stored[i]) && !unquoted.some((item) => item.patch)) {
+      // Never persist patch text or mutate a legacy patched session_diff when normalizing quoted
+      // paths: rewriting a large legacy file here would copy or clobber its patches.
+      if (
+        unquoted.some((item, i) => item !== stored[i]) &&
+        !record.legacyPatched &&
+        !unquoted.some((item) => item.patch)
+      ) {
         const rewritten: Session.DiffRecord = record.range
           ? { diffs: unquoted, range: record.range }
           : { diffs: unquoted }

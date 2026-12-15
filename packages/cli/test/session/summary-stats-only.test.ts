@@ -289,7 +289,7 @@ describe("SessionSummary stats-only summaries", () => {
   )
 
   it.live(
-    "legacy patched session_diff with quoted path is not copied into session_diff_record",
+    "legacy patched session_diff with quoted path caches only stats and leaves session_diff untouched",
     provideTmpdirInstance(() =>
       Effect.gen(function* () {
         const ssn = yield* SessionNs.Service
@@ -305,8 +305,52 @@ describe("SessionSummary stats-only summaries", () => {
         expect(yield* summary.diff({ sessionID: info.id, patches: true })).toEqual([
           { file: "src/aé.ts", patch: "--- a\n+++ b\n", additions: 1, deletions: 0 },
         ])
-        const rec = yield* storage.read<unknown>(["session_diff_record", info.id]).pipe(Effect.option)
-        expect(rec._tag).toBe("None")
+        const rec = yield* storage.read<SessionNs.DiffRecord>(["session_diff_record", info.id])
+        expect(rec.diffs.map((d) => d.patch)).toEqual([""])
+        expect(rec.legacyPatched).toBe(true)
+        expect(rec.range).toBeUndefined()
+        expect(yield* storage.read<unknown>(["session_diff", info.id])).toEqual(legacy)
+      }),
+    ),
+  )
+
+  it.live(
+    "legacy patched session_diff is parsed once and skipped on subsequent stats reads and oversized patch requests",
+    provideTmpdirInstance(() =>
+      Effect.gen(function* () {
+        const ssn = yield* SessionNs.Service
+        const storage = yield* Storage.Service
+        const info = yield* ssn.create({})
+        const legacy = [{ file: "src/big.ts", patch: "x".repeat(4096), additions: 1, deletions: 0 }]
+        yield* storage.write(["session_diff", info.id], legacy)
+
+        let legacyReads = 0
+        const counted: Storage.Interface = {
+          ...storage,
+          read: <T>(key: string[]) => {
+            if (key[0] === "session_diff") legacyReads += 1
+            return storage.read<T>(key)
+          },
+        }
+
+        // First stats read parses session_diff once and caches stats into session_diff_record.
+        const first = yield* SessionNs.readDiffRecord(counted, info.id)
+        expect(first.diffs).toEqual([{ file: "src/big.ts", patch: "", additions: 1, deletions: 0 }])
+        expect(legacyReads).toBe(1)
+
+        // Subsequent stats reads hit session_diff_record via stat(session_diff) without reading session_diff.
+        const second = yield* SessionNs.readDiffRecord(counted, info.id)
+        expect(second.diffs).toEqual([{ file: "src/big.ts", patch: "", additions: 1, deletions: 0 }])
+        expect(legacyReads).toBe(1)
+
+        // Even patches=true refuses to re-read an oversized legacy session_diff past maxLegacyPatchBytes.
+        const capped = yield* SessionNs.readDiffRecord(counted, info.id, {
+          patches: true,
+          maxLegacyPatchBytes: 1024,
+        })
+        expect(capped.diffs).toEqual([{ file: "src/big.ts", patch: "", additions: 1, deletions: 0 }])
+        expect(legacyReads).toBe(1)
+        // Original legacy file is never mutated by reads.
         expect(yield* storage.read<unknown>(["session_diff", info.id])).toEqual(legacy)
       }),
     ),

@@ -280,8 +280,11 @@ export type TitleSnapshot = z.infer<typeof TitleSnapshot>
  * The storage directory is shared with older engines (standalone CLI, embedded desktop engine,
  * rollbacks), which read and write `session_diff` as a bare `FileDiff[]` with patches. That key
  * keeps its shape: every write mirrors the stats there first and records the mirror file's stat
- * (`mtimeMs`, `size`, `ino`) alongside the diffs and range. A reader uses `range` only when the
- * mirror still matches both that file stat and the exact diff entries (including empty patches).
+ * (`mtimeMs`, `size`, `ino`) alongside the diffs and range. On read, `readDiffRecord` checks the
+ * mirror's stat first and answers directly from `session_diff_record` when it matches — avoiding
+ * re-reading `session_diff` on the hot path and never mutating `session_diff` during reads. When
+ * a legacy patched `session_diff` has no matching record, its stats are cached into
+ * `session_diff_record` once so subsequent switches never re-parse hundred-MB legacy files.
  */
 export interface SnapshotRange {
   readonly from: string
@@ -292,6 +295,7 @@ export interface DiffRecord {
   readonly diffs: Snapshot.FileDiff[]
   readonly range?: SnapshotRange
   readonly mirror?: Storage.Stat
+  readonly legacyPatched?: boolean
 }
 
 export function decodeDiffRecord(value: unknown): DiffRecord {
@@ -301,6 +305,7 @@ export function decodeDiffRecord(value: unknown): DiffRecord {
     diffs?: unknown
     range?: { from?: unknown; to?: unknown }
     mirror?: { mtimeMs?: unknown; size?: unknown; ino?: unknown }
+    legacyPatched?: unknown
   }
   const diffs = Array.isArray(record.diffs) ? (record.diffs as Snapshot.FileDiff[]) : []
   const from = record.range?.from
@@ -313,29 +318,73 @@ export function decodeDiffRecord(value: unknown): DiffRecord {
     typeof mtimeMs === "number" && typeof size === "number" && typeof ino === "number"
       ? { mtimeMs, size, ino }
       : undefined
-  return { diffs, ...(range ? { range } : {}), ...(mirror ? { mirror } : {}) }
+  const legacyPatched = record.legacyPatched === true ? true : undefined
+  return {
+    diffs,
+    ...(range ? { range } : {}),
+    ...(mirror ? { mirror } : {}),
+    ...(legacyPatched ? { legacyPatched } : {}),
+  }
 }
-
-const diffKey = (diffs: readonly Snapshot.FileDiff[]) =>
-  JSON.stringify(diffs.map((d) => [d.file, d.patch, d.additions, d.deletions, d.status ?? null]))
 
 const sameStat = (a: Storage.Stat | undefined, b: Storage.Stat | undefined) =>
   Boolean(a && b && a.mtimeMs === b.mtimeMs && a.size === b.size && a.ino === b.ino)
 
-export const readDiffRecord = Effect.fnUntraced(function* (storage: Storage.Interface, sessionID: SessionID) {
-  const legacy = yield* storage.read<unknown>(["session_diff", sessionID]).pipe(Effect.option)
-  const legacyStat = yield* storage.stat(["session_diff", sessionID]).pipe(Effect.option)
+export const readDiffRecord = Effect.fnUntraced(function* (
+  storage: Storage.Interface,
+  sessionID: SessionID,
+  opts?: { patches?: boolean; maxLegacyPatchBytes?: number },
+) {
+  const maxLegacyBytes = opts?.maxLegacyPatchBytes ?? Snapshot.MAX_PATCH_BYTES
   const record = yield* storage.read<unknown>(["session_diff_record", sessionID]).pipe(Effect.option)
-  if (Option.isNone(record)) return Option.isSome(legacy) ? decodeDiffRecord(legacy.value) : { diffs: [] }
-  const current = decodeDiffRecord(record.value)
-  // Without a matching mirror we cannot confirm both files came from the same write, so drop
-  // `range` rather than recomputing patches from a potentially stale snapshot pair.
-  if (Option.isNone(legacy) || Option.isNone(legacyStat)) return { diffs: current.diffs }
-  const mirror = decodeDiffRecord(legacy.value)
-  if (sameStat(current.mirror, legacyStat.value) && diffKey(current.diffs) === diffKey(mirror.diffs)) {
-    return current
+  const legacyStat = yield* storage.stat(["session_diff", sessionID]).pipe(Effect.option)
+
+  if (Option.isSome(record)) {
+    const current = decodeDiffRecord(record.value)
+    // Without a matching mirror we cannot confirm both files came from the same write, so drop
+    // `range` rather than recomputing patches from a potentially stale snapshot pair.
+    if (Option.isNone(legacyStat)) return { diffs: current.diffs }
+    if (sameStat(current.mirror, legacyStat.value)) {
+      if (
+        opts?.patches &&
+        !current.range &&
+        current.legacyPatched &&
+        legacyStat.value &&
+        legacyStat.value.size <= maxLegacyBytes
+      ) {
+        const legacy = yield* storage.read<unknown>(["session_diff", sessionID]).pipe(Effect.option)
+        if (Option.isSome(legacy)) return { ...decodeDiffRecord(legacy.value), legacyPatched: true }
+      }
+      return current
+    }
   }
-  return mirror
+
+  if (Option.isNone(legacyStat)) return { diffs: [] }
+  const before = legacyStat.value
+  const legacy = yield* storage.read<unknown>(["session_diff", sessionID]).pipe(Effect.option)
+  if (Option.isNone(legacy)) return { diffs: [] }
+  const mirror = decodeDiffRecord(legacy.value)
+  const hadPatches = mirror.diffs.some((d) => d.patch !== "")
+  const stats = hadPatches ? mirror.diffs.map((d) => (d.patch ? { ...d, patch: "" } : d)) : mirror.diffs
+
+  // Cache stats-only into session_diff_record (without touching session_diff) if the file did
+  // not change while we read it, so subsequent reads skip parsing large legacy files.
+  if (before) {
+    const after = yield* storage.stat(["session_diff", sessionID]).pipe(Effect.option)
+    if (Option.isSome(after) && sameStat(before, after.value)) {
+      const cached: DiffRecord = {
+        diffs: stats,
+        mirror: before,
+        ...(hadPatches ? { legacyPatched: true } : {}),
+      }
+      yield* storage.write(["session_diff_record", sessionID], cached).pipe(Effect.ignore)
+    }
+  }
+
+  if (opts?.patches && hadPatches && (!before || before.size <= maxLegacyBytes)) {
+    return { ...mirror, legacyPatched: true }
+  }
+  return { diffs: stats, ...(hadPatches ? { legacyPatched: true } : {}) }
 })
 
 export const writeDiffRecord = Effect.fnUntraced(function* (
