@@ -10,6 +10,7 @@ import { dict as es } from "../../../../src/cli/cmd/tui/i18n/es"
 import { dict as fr } from "../../../../src/cli/cmd/tui/i18n/fr"
 import { dict as ja } from "../../../../src/cli/cmd/tui/i18n/ja"
 import { dict as ru } from "../../../../src/cli/cmd/tui/i18n/ru"
+import { dict as tr } from "../../../../src/cli/cmd/tui/i18n/tr"
 import { dict as zh } from "../../../../src/cli/cmd/tui/i18n/zh"
 import { dict as zht } from "../../../../src/cli/cmd/tui/i18n/zht"
 
@@ -19,14 +20,14 @@ describe("buildTipKeys", () => {
     const key = "tui.tips.ask_slash_commands"
     expect(buildTipKeys("linux")).toContain(key)
     expect(tipWeight(key)).toBeGreaterThan(tipWeight("tui.tips.multi_skills"))
-    Array.of(en, es, fr, ja, ru, zh, zht).forEach((dict) => expect(dict[key]).toBeTruthy())
+    Array.of(en, es, fr, ja, ru, tr, zh, zht).forEach((dict) => expect(dict[key]).toBeTruthy())
   })
 
   test("includes localized guidance for toggling visual modes", () => {
     const key = "tui.tips.vivid"
     expect(buildTipKeys("linux")).toContain(key)
     expect(tipWeight(key)).toBe(tipWeight("tui.tips.theme_mode"))
-    Array.of(en, es, fr, ja, ru, zh, zht).forEach((dict) => expect(dict[key]).toContain("{highlight}/vivid{/highlight}"))
+    Array.of(en, es, fr, ja, ru, tr, zh, zht).forEach((dict) => expect(dict[key]).toContain("{highlight}/vivid{/highlight}"))
   })
 
   test("includes exactly one tab-agent tip", () => {
@@ -42,13 +43,13 @@ describe("buildTipKeys", () => {
 
   test("keeps the login tip available for credential-less installs", () => {
     expect(buildTipKeys("linux")).toContain("tui.tips.login")
-    Array.of(en, es, fr, ja, ru, zh, zht).forEach((dict) => expect(dict["tui.tips.login"]).toBeTruthy())
+    Array.of(en, es, fr, ja, ru, tr, zh, zht).forEach((dict) => expect(dict["tui.tips.login"]).toBeTruthy())
   })
 
   test("includes compose-next as a normal rotating tip with positive capability copy", () => {
     const key = "tui.tips.compose_next"
     expect(buildTipKeys("linux")).toContain(key)
-    Array.of(en, es, fr, ja, ru, zh, zht).forEach((dict) => {
+    Array.of(en, es, fr, ja, ru, tr, zh, zht).forEach((dict) => {
       expect(dict[key]).toBeTruthy()
       expect(dict[key]).toContain("/compose-next")
       // Never frame compose-next as a replacement for a Compose agent.
