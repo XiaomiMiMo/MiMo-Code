@@ -1,4 +1,4 @@
-import { test, expect, beforeEach } from "bun:test"
+import { test, expect, beforeEach, spyOn } from "bun:test"
 import { Effect } from "effect"
 import { mkdtempSync, rmSync } from "fs"
 import { tmpdir } from "os"
@@ -288,6 +288,43 @@ test("same-tick double-fire: only the first due task fires per tick", async () =
   )
   removeSessionCronTasks(["taskA", "taskB"])
   rmSync(dir, { recursive: true, force: true })
+})
+
+test("fires a one-shot leap-day task after more than a year", async () => {
+  const dir = freshDir()
+  const due = Date.parse("2028-02-29T00:17:00Z")
+  let now = Date.parse("2024-03-01T00:00:00Z")
+  const clock = spyOn(Date, "now").mockImplementation(() => now)
+  try {
+    await provided(
+      Effect.gen(function* () {
+        const sched = yield* Scheduler
+        const fired: string[] = []
+        yield* sched.start(baseStartOpts(dir, { isLoading: () => false, onFire: (t) => fired.push(t.id) }))
+        try {
+          const task = yield* sched.add({
+            session_id: "ses_test",
+            cron: "17 0 29 2 *",
+            prompt: "leap-day reminder",
+            recurring: false,
+            durable: false,
+          })
+          now = due - 1
+          yield* sched.tickOnce()
+          expect(fired).toEqual([])
+          now = due
+          yield* sched.tickOnce()
+          yield* sched.tickOnce()
+          expect(fired).toEqual([task.id])
+        } finally {
+          yield* sched.stop()
+        }
+      }),
+    )
+  } finally {
+    clock.mockRestore()
+    rmSync(dir, { recursive: true, force: true })
+  }
 })
 
 test("armLoop stamps createdBySessionId when session_id is provided", async () => {
