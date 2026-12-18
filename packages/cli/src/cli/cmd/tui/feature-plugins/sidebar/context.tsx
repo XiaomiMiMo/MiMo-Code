@@ -1,12 +1,11 @@
 import type { AssistantMessage } from "@mimo-ai/sdk/v2"
 import type { TuiPlugin, TuiPluginApi, TuiPluginModule } from "@mimo-ai/plugin/tui"
-import { Show, createEffect, createMemo, createSignal, onCleanup } from "solid-js"
-import { completedTPS, formatTPS, streamingTPS } from "./tps"
+import { Show, createMemo } from "solid-js"
+import { formatSessionSpeed, sessionSpeedStats } from "./tps"
 import * as Model from "@tui/util/model"
 import { Token } from "@/util"
 
 const id = "internal:sidebar-context"
-const REFRESH_MS = 1000
 
 const money = new Intl.NumberFormat("en-US", {
   style: "currency",
@@ -17,54 +16,7 @@ export function ContextSidebar(props: { api: TuiPluginApi; session_id: string })
   const theme = () => props.api.theme.current
   const msg = createMemo(() => props.api.state.session.messages(props.session_id))
   const cost = createMemo(() => msg().reduce((sum, item) => sum + (item.role === "assistant" ? item.cost : 0), 0))
-
-  const [tick, setTick] = createSignal(Date.now())
-
-  const lastAssistant = createMemo(() =>
-    msg().findLast((item): item is AssistantMessage => item.role === "assistant"),
-  )
-
-  const isStreaming = createMemo(() => {
-    const m = lastAssistant()
-    return m !== undefined && !m.time.completed
-  })
-
-  createEffect(() => {
-    if (!isStreaming()) return
-    const handle = setInterval(() => setTick(Date.now()), REFRESH_MS)
-    onCleanup(() => clearInterval(handle))
-  })
-
-  const tps = createMemo<number | null>(() => {
-    const m = lastAssistant()
-    if (!m) return null
-
-    if (isStreaming()) {
-      tick() // reactivity dep so the readout updates between deltas
-      const parts = props.api.state.part(m.id)
-      const combined = parts
-        .filter((p) => p.type === "text" || p.type === "reasoning")
-        .map((p) => p.text)
-        .join("")
-      return streamingTPS(combined, m.time.created, Date.now())
-    }
-
-    const idleTarget = msg().findLast(
-      (item): item is AssistantMessage =>
-        item.role === "assistant" &&
-        item.time.completed !== undefined &&
-        item.tokens.output + item.tokens.reasoning > 0,
-    )
-    if (!idleTarget || idleTarget.time.completed === undefined) return null
-    return completedTPS(
-      idleTarget.tokens.output,
-      idleTarget.tokens.reasoning,
-      idleTarget.time.created,
-      idleTarget.time.completed,
-    )
-  })
-
-  const tpsLabel = createMemo(() => formatTPS(tps()))
+  const speedLabel = createMemo(() => formatSessionSpeed(sessionSpeedStats(msg())))
 
   const state = createMemo(() => {
     const last = msg().findLast((item): item is AssistantMessage => item.role === "assistant" && item.tokens.output > 0)
@@ -102,7 +54,7 @@ export function ContextSidebar(props: { api: TuiPluginApi; session_id: string })
           </text>
         )}
       </Show>
-      <Show when={tpsLabel()}>{(label) => <text fg={theme().textMuted}>{label()}</text>}</Show>
+      <Show when={speedLabel()}>{(label) => <text fg={theme().textMuted}>{label()}</text>}</Show>
       <text fg={theme().textMuted}>{money.format(cost())} spent</text>
     </box>
   )

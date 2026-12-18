@@ -1,7 +1,8 @@
-const CHARS_PER_TOKEN = 4
+const BYTES_PER_TOKEN = 4
 
 export function estimate(input: string) {
-  return Math.max(0, Math.round((input || "").length / CHARS_PER_TOKEN))
+  if (!input) return 0
+  return Math.max(0, Math.round(Buffer.byteLength(input, "utf8") / BYTES_PER_TOKEN))
 }
 
 // Parse a token quantity: plain number, "100K"/"1.5M" (case-insensitive), or

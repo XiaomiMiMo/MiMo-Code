@@ -177,6 +177,36 @@ Don't ask the user about something memory may already record.`,
   return sections.join("\n\n")
 }
 
+export interface StreamTiming {
+  /** Epoch ms immediately before `doStream()` is invoked for the attempt. */
+  requestStartedAt: number
+  /** Epoch ms of the first non-empty token delta in the provider stream, if observed. */
+  firstTokenAt?: number
+  /** Epoch ms when the provider stream emits its `finish` chunk (before local tool execution). */
+  streamFinishedAt: number
+}
+
+function isFirstTokenChunk(
+  part: {
+    type: string
+    delta?: string
+    toolName?: string
+  },
+): boolean {
+  switch (part.type) {
+    case "text-delta":
+    case "reasoning-delta":
+    case "tool-input-delta":
+      return typeof part.delta === "string" && part.delta.length > 0
+    case "tool-input-start":
+      return typeof part.toolName === "string" && part.toolName.length > 0
+    case "tool-call":
+      return true
+    default:
+      return false
+  }
+}
+
 export type StreamInput = {
   user: MessageV2.User
   sessionID: string
@@ -216,6 +246,8 @@ export type StreamInput = {
     kind: SessionRetry.RetryKind
     hostCode?: string
   }) => Effect.Effect<void>
+  /** Authoritative per-attempt stream timing (captured directly around `doStream`, before local tool execution). */
+  onTiming?: (timing: StreamTiming) => void
 }
 
 export type StreamRequest = StreamInput & {
@@ -781,6 +813,9 @@ const live: Layer.Layer<
               }, async () => {
                 const forwardRaw = params.includeRawChunks === true
                 params.includeRawChunks = true
+                const requestStartedAt = Date.now()
+                let firstTokenAt: number | undefined
+                let timingReported = false
                 const result = await Promise.resolve().then(doStream).catch((error: unknown) => {
                   bindHostError(error, { providerID: input.model.providerID })
                   throw error
@@ -819,6 +854,22 @@ const live: Layer.Layer<
                             : bindHostError(next.value.error, { providerID: input.model.providerID })
                           controller.enqueue({ ...next.value, error })
                           return
+                        }
+                        if (firstTokenAt === undefined && isFirstTokenChunk(next.value)) {
+                          firstTokenAt = Date.now()
+                        }
+                        if (next.value.type === "finish" && !timingReported) {
+                          timingReported = true
+                          const streamFinishedAt = Date.now()
+                          try {
+                            input.onTiming?.({
+                              requestStartedAt,
+                              firstTokenAt,
+                              streamFinishedAt,
+                            })
+                          } catch {
+                            // Telemetry callback must never fail the model stream.
+                          }
                         }
                         controller.enqueue(next.value)
                         return

@@ -429,6 +429,16 @@ export const StepStartPart = PartBase.extend({
 })
 export type StepStartPart = z.infer<typeof StepStartPart>
 
+export const StepTiming = z
+  .object({
+    ttftMs: z.number().nonnegative().optional(),
+    decodeMs: z.number().nonnegative().optional(),
+  })
+  .meta({
+    ref: "StepTiming",
+  })
+export type StepTiming = z.infer<typeof StepTiming>
+
 export const StepFinishPart = PartBase.extend({
   type: z.literal("step-finish"),
   reason: z.string(),
@@ -444,6 +454,7 @@ export const StepFinishPart = PartBase.extend({
       write: z.number(),
     }),
   }),
+  timing: StepTiming.optional(),
 }).meta({
   ref: "StepFinishPart",
 })
@@ -690,6 +701,7 @@ export const Assistant = Base.extend({
       write: z.number(),
     }),
   }),
+  timing: StepTiming.optional(),
   structured: z.any().optional(),
   actorResult: z.object({
     finalText: z.string().optional(),

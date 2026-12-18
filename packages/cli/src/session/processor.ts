@@ -159,6 +159,11 @@ export type ReplayInput = {
    */
   thinkingMs?: number
   /**
+   * Real stream timing captured from the winning candidate's `llm.stream` call,
+   * so replayed max-mode steps record the winner's real TTFT and decode duration.
+   */
+  timing?: LLM.StreamTiming
+  /**
    * Max-mode ensemble overhead: the cost and token counts of the losing
    * candidates + the judge call. These are real spend but consume NO context,
    * so they are added to `cost` and the ModelCall metric ONLY — never to the
@@ -238,6 +243,7 @@ interface ProcessorContext extends Input {
   reasoningMap: Record<string, MessageV2.ReasoningPart>
   stepStartedAt: number | undefined
   firstTokenAt: number | undefined
+  stepTiming: LLM.StreamTiming | undefined
   stepPartIds: PartID[]
   textNgramMonitor: TextNgramMonitor | undefined
   textNgramRepeat: boolean
@@ -323,6 +329,7 @@ export const layer: Layer.Layer<
         reasoningMap: {},
         stepStartedAt: undefined,
         firstTokenAt: undefined,
+        stepTiming: undefined,
         stepPartIds: [],
         textNgramMonitor: undefined,
         textNgramRepeat: false,
@@ -751,10 +758,34 @@ export const layer: Layer.Layer<
               usage: value.usage,
               metadata: value.providerMetadata,
             })
+            const rawTiming = ctx.stepTiming
+            const incomplete = isStreamIncomplete({
+              finish: value.finishReason,
+              rawFinish: value.rawFinishReason,
+            })
+            const rawTtft =
+              !incomplete && rawTiming?.firstTokenAt !== undefined
+                ? rawTiming.firstTokenAt - rawTiming.requestStartedAt
+                : undefined
+            const rawDecode =
+              !incomplete && rawTiming?.firstTokenAt !== undefined
+                ? rawTiming.streamFinishedAt - rawTiming.firstTokenAt
+                : undefined
+            // Missing or zero durations are treated as unavailable rather than persisted as 0ms.
+            const ttftMs = rawTtft !== undefined && rawTtft > 0 ? rawTtft : undefined
+            const decodeMs = rawDecode !== undefined && rawDecode > 0 ? rawDecode : undefined
+            const stepTiming: MessageV2.StepTiming | undefined =
+              ttftMs !== undefined || decodeMs !== undefined
+                ? {
+                    ...(ttftMs !== undefined ? { ttftMs } : {}),
+                    ...(decodeMs !== undefined ? { decodeMs } : {}),
+                  }
+                : undefined
             ctx.assistantMessage.finish = value.finishReason
             ctx.assistantMessage.rawFinish = value.rawFinishReason
             ctx.assistantMessage.cost += usage.cost
             ctx.assistantMessage.tokens = usage.tokens
+            ctx.assistantMessage.timing = stepTiming
             yield* session.updatePart({
               id: PartID.ascending(),
               reason: value.finishReason,
@@ -764,6 +795,7 @@ export const layer: Layer.Layer<
               type: "step-finish",
               tokens: usage.tokens,
               cost: usage.cost,
+              ...(stepTiming ? { timing: stepTiming } : {}),
             })
             yield* session.updateMessage(ctx.assistantMessage)
             let stepFilesChanged = 0
@@ -793,8 +825,18 @@ export const layer: Layer.Layer<
               .publish(Metrics.ModelCall, {
                 sessionID: ctx.sessionID,
                 finish_reason: value.finishReason,
-                ttft_ms: ctx.firstTokenAt && ctx.stepStartedAt ? ctx.firstTokenAt - ctx.stepStartedAt : undefined,
-                latency_ms: ctx.stepStartedAt ? Date.now() - ctx.stepStartedAt : 0,
+                ttft_ms:
+                  rawTiming !== undefined
+                    ? ttftMs
+                    : ctx.firstTokenAt !== undefined && ctx.stepStartedAt !== undefined
+                      ? Math.max(0, ctx.firstTokenAt - ctx.stepStartedAt)
+                      : undefined,
+                latency_ms:
+                  rawTiming !== undefined
+                    ? Math.max(0, rawTiming.streamFinishedAt - rawTiming.requestStartedAt)
+                    : ctx.stepStartedAt !== undefined
+                      ? Math.max(0, Date.now() - ctx.stepStartedAt)
+                      : 0,
                 cached_read_tokens: usage.tokens.cache.read,
                 model_id: ctx.model.id,
                 provider: ctx.model.providerID,
@@ -1004,6 +1046,9 @@ export const layer: Layer.Layer<
           yield* Effect.gen(function* () {
             ctx.currentText = undefined
             ctx.reasoningMap = {}
+            ctx.stepStartedAt = undefined
+            ctx.firstTokenAt = undefined
+            ctx.stepTiming = undefined
             ctx.stepPartIds = []
             ctx.toolcalls = {}
             if (toolsClosed) {
@@ -1018,6 +1063,9 @@ export const layer: Layer.Layer<
             const stream = llm.stream({
               ...streamInput,
               assistantMessageID: ctx.assistantMessage.id,
+              onTiming: (timing) => {
+                ctx.stepTiming = timing
+              },
               // Request-ladder retries must write SessionStatus (not just bus events):
               // GET /session/status serves the same map after renderer reload.
               onRetryStatus: (info) =>
@@ -1068,7 +1116,9 @@ export const layer: Layer.Layer<
               ctx.assistantMessage.finish = undefined
               ctx.assistantMessage.rawFinish = undefined
               ctx.assistantMessage.error = undefined
+              ctx.assistantMessage.timing = undefined
               ctx.assistantMessage.time.completed = undefined
+              ctx.stepTiming = undefined
               ctx.stepPartIds = []
               yield* session.updateMessage(ctx.assistantMessage)
             })
@@ -1273,6 +1323,7 @@ export const layer: Layer.Layer<
                     ctx.assistantMessage.finish = "tool-calls"
                     ctx.assistantMessage.rawFinish = undefined
                     ctx.assistantMessage.error = undefined
+                    ctx.assistantMessage.timing = undefined
                     yield* session.updateMessage(ctx.assistantMessage)
                     return
                   }
@@ -1311,6 +1362,7 @@ export const layer: Layer.Layer<
             ctx.assistantMessage.finish = undefined
             ctx.assistantMessage.rawFinish = undefined
             ctx.assistantMessage.error = undefined
+            ctx.assistantMessage.timing = undefined
             ctx.assistantMessage.time.completed = Date.now()
             yield* session.updateMessage(ctx.assistantMessage)
             if (isMain) yield* status.set(ctx.sessionID, { type: "busy" })
@@ -1341,6 +1393,7 @@ export const layer: Layer.Layer<
           yield* Effect.gen(function* () {
             ctx.currentText = undefined
             ctx.reasoningMap = {}
+            ctx.stepTiming = input.timing
 
             // Mirror a real model call: start → start-step → reasoning → text →
             // (tool-input-start → tool-call → execute → tool-result)* → finish-step
