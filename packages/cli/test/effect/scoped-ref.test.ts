@@ -67,4 +67,41 @@ describe("scoped ref owners", () => {
     yield* Scope.close(newer, Exit.void)
     expect(ref.current).toBeUndefined()
   }))
+
+  it.live("binding undefined shadows an active owner and restores it across nested rebinds", Effect.gen(function* () {
+    const outer = {}
+    const inner = {}
+    const ref: { current: object | undefined } = { current: undefined }
+    const outerScope = yield* Effect.acquireRelease(Scope.make(), (scope) => Scope.close(scope, Exit.void))
+    yield* bindScopedRef(ref, outer).pipe(Effect.provideService(Scope.Scope, outerScope))
+    expect(ref.current).toBe(outer)
+
+    yield* Effect.gen(function* () {
+      yield* bindScopedRef(ref, undefined)
+      expect(ref.current).toBeUndefined()
+      yield* Effect.gen(function* () {
+        yield* bindScopedRef(ref, inner)
+        expect(ref.current).toBe(inner)
+      }).pipe(Effect.scoped)
+      expect(ref.current).toBeUndefined()
+    }).pipe(Effect.scoped)
+
+    expect(ref.current).toBe(outer)
+  }))
+
+  it.live("binding undefined shadows a non-scoped pre-existing value and restores it even across out-of-order closes", Effect.gen(function* () {
+    const existing = {}
+    const inner = {}
+    const ref: { current: object | undefined } = { current: existing }
+    const first = yield* Effect.acquireRelease(Scope.make(), (scope) => Scope.close(scope, Exit.void))
+    const second = yield* Effect.acquireRelease(Scope.make(), (scope) => Scope.close(scope, Exit.void))
+    yield* bindScopedRef(ref, undefined).pipe(Effect.provideService(Scope.Scope, first))
+    expect(ref.current).toBeUndefined()
+    yield* bindScopedRef(ref, inner).pipe(Effect.provideService(Scope.Scope, second))
+    expect(ref.current).toBe(inner)
+    yield* Scope.close(first, Exit.void)
+    expect(ref.current).toBe(inner)
+    yield* Scope.close(second, Exit.void)
+    expect(ref.current).toBe(existing)
+  }))
 })
