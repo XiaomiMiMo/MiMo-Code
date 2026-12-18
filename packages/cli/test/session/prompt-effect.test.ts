@@ -74,7 +74,10 @@ function usersWithoutWindowReminders(messages: MessageV2.WithParts[]) {
       parts: m.parts.filter((p) => !isWindowReminder(p)),
     }))
 }
-import { Inbox } from "../../src/inbox"
+import { Inbox, inboxControllerRef } from "../../src/inbox"
+import { spawnRef } from "../../src/actor/spawn-ref"
+import { workflowRef } from "../../src/workflow/runtime-ref"
+import { bindScopedRef } from "../../src/effect/scoped-ref"
 import { Metrics } from "../../src/metrics"
 import { Database, eq, NotFoundError } from "../../src/storage"
 import { prefixCaptureRef } from "../../src/session/prefix-capture-ref"
@@ -355,7 +358,19 @@ function makeHttp(mcpService = mcp, providerLayer = ProviderSvc.defaultLayer) {
     Layer.provideMerge(deps),
   )
   const trunc = Truncate.layer.pipe(Layer.provideMerge(deps))
+  // Process-wide singletons (e.g. AppRuntime booted by earlier files in the same
+  // shard) permanently populate these module refs. Isolate focused SessionPrompt
+  // tests that do not mount InboxController/Actor/WorkflowRuntime so they never
+  // inherit another runtime's controllers, while restoring prior bindings on exit.
+  const isolateGlobals = Layer.effectDiscard(
+    Effect.gen(function* () {
+      yield* bindScopedRef(inboxControllerRef, undefined)
+      yield* bindScopedRef(spawnRef, undefined)
+      yield* bindScopedRef(workflowRef, undefined)
+    }),
+  )
   return Layer.mergeAll(
+    isolateGlobals,
     TestLLMServer.layer,
     SessionPrompt.layer.pipe(
       Layer.provide(CronBridgeDefaultLayer),
