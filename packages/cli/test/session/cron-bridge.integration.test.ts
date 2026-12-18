@@ -120,6 +120,8 @@ const originalCronEnv = process.env.MIMOCODE_EXPERIMENTAL_CRON
 const originalDisableEnv = process.env.MIMOCODE_DISABLE_CRON
 
 afterEach(() => {
+  clearAllLoopStates()
+  removeSessionCronTasks(getSessionCronTasks().map((t) => t.id))
   ;(Flag as { MIMOCODE_EXPERIMENTAL_CRON: boolean }).MIMOCODE_EXPERIMENTAL_CRON = originalCronFlag
   if (originalCronEnv === undefined) delete process.env.MIMOCODE_EXPERIMENTAL_CRON
   else process.env.MIMOCODE_EXPERIMENTAL_CRON = originalCronEnv

@@ -30,8 +30,13 @@ import { testEffect } from "../lib/effect"
 // covered by cron-bridge.integration.test.ts.
 
 const originalCronFlag = Flag.MIMOCODE_EXPERIMENTAL_CRON
+const originalDisableEnv = process.env.MIMOCODE_DISABLE_CRON
 afterEach(async () => {
+  clearAllLoopStates()
+  removeSessionCronTasks(getSessionCronTasks().map((t) => t.id))
   ;(Flag as { MIMOCODE_EXPERIMENTAL_CRON: boolean }).MIMOCODE_EXPERIMENTAL_CRON = originalCronFlag
+  if (originalDisableEnv === undefined) delete process.env.MIMOCODE_DISABLE_CRON
+  else process.env.MIMOCODE_DISABLE_CRON = originalDisableEnv
   await Instance.disposeAll()
 })
 

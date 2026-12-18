@@ -55,6 +55,8 @@ import { Team } from "../../src/team"
 import { SessionCheckpoint } from "../../src/session/checkpoint"
 import { TaskRegistry } from "../../src/task/registry"
 import { defaultLayer as SchedulerDefaultLayer } from "../../src/cron/scheduler"
+import { getSessionCronTasks, removeSessionCronTasks } from "../../src/cron/cron-task"
+import { clearAllLoopStates } from "../../src/cron/loop-state"
 import { Auth } from "../../src/auth"
 import { Log, Token } from "../../src/util"
 import { Global } from "../../src/global"
@@ -364,6 +366,10 @@ function makeHttp(mcpService = mcp, providerLayer = ProviderSvc.defaultLayer) {
   // inherit another runtime's controllers, while restoring prior bindings on exit.
   const isolateGlobals = Layer.effectDiscard(
     Effect.gen(function* () {
+      yield* Effect.sync(() => {
+        clearAllLoopStates()
+        removeSessionCronTasks(getSessionCronTasks().map((t) => t.id))
+      })
       yield* bindScopedRef(inboxControllerRef, undefined)
       yield* bindScopedRef(spawnRef, undefined)
       yield* bindScopedRef(workflowRef, undefined)
