@@ -2,7 +2,7 @@
 feature: session-tps-ttft
 status: delivered
 updated: 2026-12-18
-source: feat/session-tps-ttft
+source: https://github.com/XiaomiMiMo/MiMo-Code/pull/2922
 ---
 
 # Real Session TPS, TTFT Separation, and UTF-8 Token Estimation
