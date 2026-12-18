@@ -19,8 +19,8 @@ export function sessionSpeedStats(messages: readonly Message[]): SessionSpeedSta
 
   for (const item of messages) {
     if (item.role !== "assistant") continue
-    if (item.time.completed === undefined) continue
-    if (item.error !== undefined) continue
+    if (item.time.completed == null) continue
+    if (item.error != null) continue
     const timing = item.timing
     if (!timing) continue
 

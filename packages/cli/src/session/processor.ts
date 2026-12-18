@@ -759,12 +759,16 @@ export const layer: Layer.Layer<
               metadata: value.providerMetadata,
             })
             const rawTiming = ctx.stepTiming
+            const incomplete = isStreamIncomplete({
+              finish: value.finishReason,
+              rawFinish: value.rawFinishReason,
+            })
             const ttftMs =
-              rawTiming?.firstTokenAt !== undefined
+              !incomplete && rawTiming?.firstTokenAt !== undefined
                 ? Math.max(0, rawTiming.firstTokenAt - rawTiming.requestStartedAt)
                 : undefined
             const decodeMs =
-              rawTiming?.firstTokenAt !== undefined
+              !incomplete && rawTiming?.firstTokenAt !== undefined
                 ? Math.max(0, rawTiming.streamFinishedAt - rawTiming.firstTokenAt)
                 : undefined
             const stepTiming: MessageV2.StepTiming | undefined =
@@ -1315,6 +1319,7 @@ export const layer: Layer.Layer<
                     ctx.assistantMessage.finish = "tool-calls"
                     ctx.assistantMessage.rawFinish = undefined
                     ctx.assistantMessage.error = undefined
+                    ctx.assistantMessage.timing = undefined
                     yield* session.updateMessage(ctx.assistantMessage)
                     return
                   }

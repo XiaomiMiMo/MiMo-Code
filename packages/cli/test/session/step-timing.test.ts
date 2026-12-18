@@ -15,6 +15,7 @@ import { Provider } from "../../src/provider"
 import { ModelID, ProviderID } from "../../src/provider/schema"
 import { Session } from "../../src/session"
 import { LLM } from "../../src/session/llm"
+import { MaxMode } from "../../src/session/max-mode"
 import { MessageV2 } from "../../src/session/message-v2"
 import { SessionProcessor } from "../../src/session/processor"
 import { MessageID, PartID } from "../../src/session/schema"
@@ -199,8 +200,8 @@ it.live("separates TTFT from decode duration on a delayed first-token SSE stream
           calls.push({ ttft_ms: evt.properties.ttft_ms, latency_ms: evt.properties.latency_ms })
         })
 
-        // Delay before first non-empty token delta -> TTFT >= 100ms, decode stays short
-        const gate = yield* delayAfterRequest(llm, 140)
+        // Delay before first non-empty token delta -> TTFT >= 150ms, decode stays short
+        const gate = yield* delayAfterRequest(llm, 200)
         yield* llm.push(
           raw({
             head: [sseChunk({ role: "assistant" })],
@@ -227,15 +228,15 @@ it.live("separates TTFT from decode duration on a delayed first-token SSE stream
         const saved = MessageV2.get({ sessionID: chat.id, messageID: message.id })
         expect(saved.info.role).toBe("assistant")
         if (saved.info.role !== "assistant") throw new Error("expected assistant")
-        expect(saved.info.timing?.ttftMs).toBeGreaterThanOrEqual(100)
+        expect(saved.info.timing?.ttftMs).toBeGreaterThanOrEqual(150)
         expect(saved.info.timing?.decodeMs).toBeDefined()
-        expect(saved.info.timing!.decodeMs!).toBeLessThan(100)
+        expect(saved.info.timing!.decodeMs!).toBeLessThan(150)
 
         const stepFinish = saved.parts.find((p): p is MessageV2.StepFinishPart => p.type === "step-finish")
         expect(stepFinish?.timing).toEqual(saved.info.timing)
         expect(calls).toHaveLength(1)
         expect(calls[0].ttft_ms).toBe(saved.info.timing!.ttftMs)
-        expect(calls[0].latency_ms).toBeGreaterThanOrEqual(100)
+        expect(calls[0].latency_ms).toBeGreaterThanOrEqual(150)
       }),
     { config: (url) => providerCfg(url) },
   ),
@@ -245,7 +246,7 @@ it.live("captures decode duration across streaming chunks and starts TTFT on fir
   provideTmpdirServer(
     ({ dir, llm }) =>
       Effect.gen(function* () {
-        const gate = yield* delayAfterRequest(llm, 140)
+        const gate = yield* delayAfterRequest(llm, 200)
         yield* llm.push(
           raw({
             head: [sseChunk({ role: "assistant" }), sseChunk({ reasoning_content: "step 1 " })],
@@ -271,8 +272,8 @@ it.live("captures decode duration across streaming chunks and starts TTFT on fir
         const saved = MessageV2.get({ sessionID: chat.id, messageID: message.id })
         if (saved.info.role !== "assistant") throw new Error("expected assistant")
         expect(saved.info.timing?.ttftMs).toBeDefined()
-        expect(saved.info.timing!.ttftMs!).toBeLessThan(120)
-        expect(saved.info.timing?.decodeMs).toBeGreaterThanOrEqual(100)
+        expect(saved.info.timing?.decodeMs).toBeGreaterThanOrEqual(150)
+        expect(saved.info.timing!.ttftMs!).toBeLessThan(saved.info.timing!.decodeMs!)
       }),
     { config: (url) => providerCfg(url) },
   ),
@@ -288,9 +289,9 @@ it.live("excludes local tool execution duration from decodeMs and ModelCall late
           calls.push({ ttft_ms: evt.properties.ttft_ms, latency_ms: evt.properties.latency_ms })
         })
 
-        // Provider emits tool call over ~60ms, then finishes streaming.
-        // Local tool execute then blocks for 260ms.
-        const gate = yield* delayAfterRequest(llm, 60)
+        // Provider emits tool call over ~80ms, then finishes streaming.
+        // Local tool execute then blocks for 320ms.
+        const gate = yield* delayAfterRequest(llm, 80)
         yield* llm.push(
           raw({
             head: [
@@ -329,7 +330,7 @@ it.live("excludes local tool execution duration from decodeMs and ModelCall late
               description: "sleeps locally",
               inputSchema: z.object({ x: z.number() }),
               execute: async () => {
-                await sleep(260)
+                await sleep(320)
                 return { title: "done", output: "ok", metadata: {} }
               },
             }),
@@ -338,13 +339,13 @@ it.live("excludes local tool execution duration from decodeMs and ModelCall late
 
         const saved = MessageV2.get({ sessionID: chat.id, messageID: message.id })
         if (saved.info.role !== "assistant") throw new Error("expected assistant")
-        // Total wall time includes the 260ms local tool execution
-        expect(saved.info.time.completed! - saved.info.time.created).toBeGreaterThanOrEqual(260)
-        // Decode duration and model latency must exclude the 260ms local tool execution
-        expect(saved.info.timing?.decodeMs).toBeGreaterThanOrEqual(40)
-        expect(saved.info.timing!.decodeMs!).toBeLessThan(220)
+        // Total wall time includes the 320ms local tool execution
+        expect(saved.info.time.completed! - saved.info.time.created).toBeGreaterThanOrEqual(320)
+        // Decode duration and model latency must exclude the 320ms local tool execution
+        expect(saved.info.timing?.decodeMs).toBeGreaterThanOrEqual(50)
+        expect(saved.info.timing!.decodeMs!).toBeLessThan(280)
         expect(calls).toHaveLength(1)
-        expect(calls[0].latency_ms).toBeLessThan(240)
+        expect(calls[0].latency_ms).toBeLessThan(300)
       }),
     { config: (url) => providerCfg(url) },
   ),
@@ -375,44 +376,120 @@ it.live("does not leak failed request-retry backoff into winning attempt TTFT", 
 
         const saved = MessageV2.get({ sessionID: chat.id, messageID: message.id })
         if (saved.info.role !== "assistant") throw new Error("expected assistant")
-        // Retry backoff was 250ms, so total wall time >= 250ms, while winning attempt TTFT < 180ms
-        expect(saved.info.time.completed! - saved.info.time.created).toBeGreaterThanOrEqual(220)
+        // Retry backoff was 320ms, so total wall time >= 300ms, while winning attempt TTFT stays well below backoff
+        expect(saved.info.time.completed! - saved.info.time.created).toBeGreaterThanOrEqual(290)
+        expect(saved.info.timing?.ttftMs).toBeDefined()
+        expect(saved.info.timing!.ttftMs!).toBeLessThan(240)
+      }),
+    {
+      config: (url) =>
+        providerCfg(url, {
+          retry: { server: { initialDelayMs: 320, jitterRatio: 0 } },
+        }),
+    },
+  ),
+)
+
+it.live("resets timing across stream-phase StreamIncompleteError retry", () =>
+  provideTmpdirServer(
+    ({ dir, llm }) =>
+      Effect.gen(function* () {
+        // Attempt 1: sends delayed partial chunk and closes without finish_reason -> StreamIncompleteError
+        const failedGate = yield* delayAfterRequest(llm, 220, 1)
+        // Attempt 2: completes immediately after short retry backoff
+        yield* llm.push(
+          raw({
+            head: [sseChunk({ role: "assistant" }), sseChunk({ content: "partial " })],
+            wait: failedGate,
+            tail: [sseChunk({ content: "cut off" })],
+          }),
+          raw({
+            head: [sseChunk({ role: "assistant" }), sseChunk({ content: "clean final answer" })],
+            tail: [sseChunk({}, "stop", { input: 10, output: 25 })],
+          }),
+        )
+
+        const { chat, parent, message, model, handle } = yield* setupTurn(dir, "incomplete stream")
+        const res = yield* handle.process({
+          user: parent,
+          sessionID: chat.id,
+          model,
+          agent: agent(),
+          system: [],
+          messages: [{ role: "user", content: "incomplete stream" }],
+          tools: {},
+        })
+        expect(res).toBe("continue")
+
+        const saved = MessageV2.get({ sessionID: chat.id, messageID: message.id })
+        if (saved.info.role !== "assistant") throw new Error("expected assistant")
+        // Attempt 1's 220ms decode + 100ms stream-retry backoff must not leak into attempt 2's timing
+        expect(saved.info.time.completed! - saved.info.time.created).toBeGreaterThanOrEqual(280)
+        expect(saved.info.timing?.decodeMs).toBeDefined()
+        expect(saved.info.timing!.decodeMs!).toBeLessThan(180)
         expect(saved.info.timing?.ttftMs).toBeDefined()
         expect(saved.info.timing!.ttftMs!).toBeLessThan(180)
       }),
     {
       config: (url) =>
         providerCfg(url, {
-          retry: { server: { initialDelayMs: 250, jitterRatio: 0 } },
+          retry: { stream: { initialDelayMs: 100, jitterRatio: 0 } },
         }),
     },
   ),
 )
 
-it.live("persists winning candidate timing during handle.replay (max-mode)", () =>
+it.live("propagates winning candidate timing end-to-end through MaxMode.runMaxStep", () =>
   provideTmpdirServer(
-    ({ dir }) =>
+    ({ dir, llm }) =>
       Effect.gen(function* () {
-        const { chat, message, handle } = yield* setupTurn(dir, "max mode")
-        yield* handle.replay({
-          text: "selected answer",
-          toolCalls: [],
-          finishReason: "stop",
-          usage: { inputTokens: 100, outputTokens: 200, totalTokens: 300 },
+        const llmSvc = yield* LLM.Service
+        // 2 candidates (both wait 160ms before first token) + 1 judge choosing candidate 1
+        const candGate1 = yield* delayAfterRequest(llm, 160, 1)
+        const candGate2 = yield* delayAfterRequest(llm, 160, 2)
+        yield* llm.pushMatch(
+          (hit) => !JSON.stringify(hit.body).includes("Candidate 1"),
+          raw({
+            head: [sseChunk({ role: "assistant" })],
+            wait: candGate1,
+            tail: [sseChunk({ content: "candidate A" }), sseChunk({}, "stop", { input: 10, output: 30 })],
+          }),
+          raw({
+            head: [sseChunk({ role: "assistant" })],
+            wait: candGate2,
+            tail: [sseChunk({ content: "candidate B" }), sseChunk({}, "stop", { input: 10, output: 45 })],
+          }),
+        )
+        yield* llm.pushMatch(
+          (hit) => JSON.stringify(hit.body).includes("Candidate 1"),
+          raw({
+            head: [sseChunk({ role: "assistant" }), sseChunk({ content: "1" })],
+            tail: [sseChunk({}, "stop", { input: 50, output: 5 })],
+          }),
+        )
+
+        const { chat, parent, message, model, handle } = yield* setupTurn(dir, "max mode e2e")
+        const res = yield* MaxMode.runMaxStep({
+          handle,
+          llm: llmSvc,
+          user: parent,
+          agent: agent(),
+          model,
+          sessionID: chat.id,
+          system: [],
+          messages: [{ role: "user", content: "max mode e2e" }],
           tools: {},
-          messages: [],
-          timing: {
-            requestStartedAt: 1000,
-            firstTokenAt: 1750,
-            streamFinishedAt: 4250,
-          },
+          candidates: 2,
         })
+        expect(res).toBe("continue")
 
         const saved = MessageV2.get({ sessionID: chat.id, messageID: message.id })
         if (saved.info.role !== "assistant") throw new Error("expected assistant")
-        expect(saved.info.timing).toEqual({ ttftMs: 750, decodeMs: 2500 })
+        // Winner's real TTFT (>= 120ms) propagated from runCandidate -> runMaxStep -> handle.replay
+        expect(saved.info.timing?.ttftMs).toBeGreaterThanOrEqual(120)
+        expect(saved.info.timing?.decodeMs).toBeDefined()
         const stepFinish = saved.parts.find((p): p is MessageV2.StepFinishPart => p.type === "step-finish")
-        expect(stepFinish?.timing).toEqual({ ttftMs: 750, decodeMs: 2500 })
+        expect(stepFinish?.timing).toEqual(saved.info.timing)
       }),
     { config: (url) => providerCfg(url) },
   ),

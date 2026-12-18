@@ -90,20 +90,62 @@ function pushSection(lines: string[], heading: string, body?: string, filePath?:
   lines.push("")
 }
 
+function utf8CodePointBytes(codePoint: number): number {
+  if (codePoint <= 0x7f) return 1
+  if (codePoint <= 0x7ff) return 2
+  if (codePoint <= 0xffff) return 3
+  return 4
+}
+
+function slicePrefixByUtf8Bytes(text: string, maxBytes: number): string {
+  if (maxBytes <= 0) return ""
+  let bytes = 0
+  let i = 0
+  while (i < text.length) {
+    const cp = text.codePointAt(i)!
+    const step = cp > 0xffff ? 2 : 1
+    const charBytes = utf8CodePointBytes(cp)
+    if (bytes + charBytes > maxBytes) break
+    bytes += charBytes
+    i += step
+  }
+  return text.slice(0, i)
+}
+
+function sliceSuffixByUtf8Bytes(text: string, maxBytes: number): string {
+  if (maxBytes <= 0) return ""
+  let bytes = 0
+  let i = text.length
+  while (i > 0) {
+    let step = 1
+    let cp = text.charCodeAt(i - 1)
+    if (cp >= 0xdc00 && cp <= 0xdfff && i >= 2) {
+      const hi = text.charCodeAt(i - 2)
+      if (hi >= 0xd800 && hi <= 0xdbff) {
+        step = 2
+        cp = ((hi - 0xd800) << 10) + (cp - 0xdc00) + 0x10000
+      }
+    }
+    const charBytes = utf8CodePointBytes(cp)
+    if (bytes + charBytes > maxBytes) break
+    bytes += charBytes
+    i -= step
+  }
+  return text.slice(i)
+}
+
 /**
  * Truncate verbatim user input that exceeds per-message cap. Keeps head (~60%)
  * + tail (~30%) with an elision marker pointing at messageID for full recall
- * via history around then get(part_id); around returns summaries, not full text. ~4 chars/token approximation matches
- * Token.estimate.
+ * via history around then get(part_id); around returns summaries, not full text.
+ * Slices by UTF-8 byte budget (~4 UTF-8 bytes/token) to match Token.estimate
+ * without splitting surrogate pairs or overflowing on CJK/emoji text.
  */
 function truncateVerbatimUserMsg(text: string, capTokens: number, messageID: string): string {
   if (Token.estimate(text) <= capTokens) return text
-  // slice() cuts on UTF-16 code units, which can split a surrogate pair at the
-  // boundary; trim a dangling high surrogate off the head and a leading low
-  // surrogate off the tail so emoji / non-BMP chars don't render as garbage.
-  const head = text.slice(0, Math.floor(capTokens * 0.6) * 4).replace(/[\uD800-\uDBFF]$/, "")
-  const tail = text.slice(-Math.floor(capTokens * 0.3) * 4).replace(/^[\uDC00-\uDFFF]/, "")
-  const elidedTokens = Token.estimate(text) - Token.estimate(head) - Token.estimate(tail)
+  const head = slicePrefixByUtf8Bytes(text, Math.floor(capTokens * 0.6) * 4)
+  const tail = sliceSuffixByUtf8Bytes(text.slice(head.length), Math.floor(capTokens * 0.3) * 4)
+  const elidedTokens = Math.max(0, Token.estimate(text) - Token.estimate(head) - Token.estimate(tail))
   return [
     head,
     `[…elided ${elidedTokens} tokens; messageID=${messageID}; use the history tool with operation=around then get part_id to recover full content]`,
