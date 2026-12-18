@@ -1,4 +1,4 @@
-import { describe, test, expect } from "bun:test"
+import { afterEach, describe, test, expect } from "bun:test"
 import { Effect, Layer, ManagedRuntime } from "effect"
 import { mkdtempSync, rmSync } from "fs"
 import { tmpdir } from "os"
@@ -7,7 +7,14 @@ import { Agent } from "../../src/agent/agent"
 import { Truncate } from "../../src/tool"
 import { CronTool } from "../../src/tool/cron"
 import { defaultLayer as SchedulerDefaultLayer } from "../../src/cron/scheduler"
+import { getSessionCronTasks, removeSessionCronTasks } from "../../src/cron/cron-task"
+import { clearAllLoopStates } from "../../src/cron/loop-state"
 import { provideInstance } from "../fixture/fixture"
+
+afterEach(() => {
+  clearAllLoopStates()
+  removeSessionCronTasks(getSessionCronTasks().map((t) => t.id))
+})
 
 const runtime = ManagedRuntime.make(
   Layer.mergeAll(Truncate.defaultLayer, Agent.defaultLayer, SchedulerDefaultLayer),

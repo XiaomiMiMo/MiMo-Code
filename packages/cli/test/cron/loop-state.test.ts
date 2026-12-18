@@ -1,4 +1,4 @@
-import { test, expect, beforeEach } from "bun:test"
+import { test, expect, beforeEach, afterEach } from "bun:test"
 import {
   getLoopState,
   setLoopState,
@@ -11,6 +11,7 @@ import {
 } from "@/cron/loop-state"
 
 beforeEach(() => clearAllLoopStates())
+afterEach(() => clearAllLoopStates())
 
 test("set / get / delete roundtrip", () => {
   setLoopState({ prompt: "p1", startedAt: 1, lastScheduledFor: 2, keepaliveStrikes: 0 })

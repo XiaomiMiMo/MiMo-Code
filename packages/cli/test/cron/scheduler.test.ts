@@ -1,4 +1,4 @@
-import { test, expect, beforeEach } from "bun:test"
+import { test, expect, beforeEach, afterEach } from "bun:test"
 import { Effect } from "effect"
 import { mkdtempSync, rmSync } from "fs"
 import { tmpdir } from "os"
@@ -32,6 +32,11 @@ const baseStartOpts = (dir: string, overrides: Partial<StartOpts> = {}): StartOp
 beforeEach(() => {
   clearAllLoopStates()
   // Drain any session tasks left from prior tests
+  removeSessionCronTasks(getSessionCronTasks().map((t) => t.id))
+})
+
+afterEach(() => {
+  clearAllLoopStates()
   removeSessionCronTasks(getSessionCronTasks().map((t) => t.id))
 })
 
