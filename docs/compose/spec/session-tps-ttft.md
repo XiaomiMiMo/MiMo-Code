@@ -1,6 +1,6 @@
 ---
 feature: session-tps-ttft
-status: in-progress
+status: delivered
 updated: 2026-12-18
 source: feat/session-tps-ttft
 ---
@@ -8,7 +8,16 @@ source: feat/session-tps-ttft
 # Real Session TPS, TTFT Separation, and UTF-8 Token Estimation
 
 ## Report
-[Not finalized yet]
+
+**What was built** — Separated authoritative per-step TTFT (`ttftMs`) and decode duration (`decodeMs`) directly around `doStream()` in `LLM.run` (before local tool execution and permission waits), persisted `StepTiming` onto `MessageV2.Assistant` and `MessageV2.StepFinishPart` (with regenerated `@mimo-ai/sdk` v2 types), propagated winning-candidate timing through `MaxMode`, and updated `Metrics.ModelCall` to report true TTFT and tool-free model latency. Replaced the TUI sidebar's polling/estimated streaming TPS and single-step `completed - created` readout with whole-conversation real TPS and average TTFT (`sessionSpeedStats`, e.g. `42 t/s · 0.8s TTFT`) that stays stable while a new step streams. Updated `Token.estimate()` to use UTF-8 byte length `/ 4` (`Buffer.byteLength(input, "utf8") / 4`) and aligned `checkpoint.ts`'s verbatim user-message truncation to slice by UTF-8 byte budget without splitting surrogate pairs.
+
+**Verification** —
+- `bun run typecheck` (worktree root): PASS (`shared`, `plugin`, `sdk`, `cli`, `tsconfig.scripts.json`)
+- `bun x oxlint packages/cli/test/session/step-timing.test.ts packages/cli/test/session/checkpoint-truncate-cjk.test.ts packages/cli/src/util/token.ts packages/cli/src/cli/cmd/tui/feature-plugins/sidebar/tps.ts packages/cli/src/cli/cmd/tui/feature-plugins/sidebar/context.tsx`: PASS (0 warnings, 0 errors)
+- `bun test test/util/token.test.ts test/session/checkpoint-truncate-cjk.test.ts test/session/checkpoint-boundary.test.ts test/session/checkpoint-validator.test.ts test/session/step-timing.test.ts test/cli/tui/sidebar-tps.test.ts test/cli/tui/sidebar-context.test.tsx` (packages/cli): PASS (63 pass, 0 fail)
+- `bun test test/session/llm.test.ts` (packages/cli): PASS (29 pass, 0 fail)
+- `bun test test/cli/tui/ test/session/processor-effect.test.ts test/session/max-mode-econnreset.test.ts test/session/max-mode-retry-status-ephemeral.test.ts` (packages/cli): PASS (337 pass, 2 skip, 0 fail across 47 files)
+- Independent review & re-review: APPROVE (0 critical, 0 minor).
 
 ## [S1] Problem
 
@@ -162,10 +171,11 @@ In `packages/cli/src/cli/cmd/tui/feature-plugins/sidebar/context.tsx`:
 
 ## Tasks
 
-- [ ] T1: Switch `Token.estimate()` to UTF-8 bytes / 4 and add unit tests covering ASCII, CJK, mixed text, and empty input — acceptance: `Token.estimate("abcd") === 1`, `Token.estimate("你好世界") === 3` (12 UTF-8 bytes / 4), `Token.estimate("") === 0`, and existing token/overflow tests pass (covers: S2.1)
-- [ ] T2: Add `StepTiming` schema to `MessageV2.Assistant` and `MessageV2.StepFinishPart`, and regenerate `@mimo-ai/sdk` — acceptance: `MessageV2.Assistant` and `MessageV2.StepFinishPart` accept optional `timing: { ttftMs?, decodeMs? }`, and `./packages/sdk/script/build.ts` cleanly updates generated SDK types with `timing` (covers: S2.3)
-- [ ] T3: Capture authoritative `requestStartedAt`, `firstTokenAt`, and `streamFinishedAt` in `LLM.run` (`wrapStream`) and propagate `ttftMs` / `decodeMs` through `SessionProcessor` (including retries, `Metrics.ModelCall`, and `MaxMode` replay) — acceptance: live/scripted stream tests verify TTFT measures request-start to first non-empty delta (`text-delta`, `reasoning-delta`, `tool-input-start`, `tool-input-delta`), `decodeMs` excludes TTFT and excludes local tool execution time, retries do not leak failed-attempt timing, and `assistant.timing` & `step-finish.timing` persist accurately (covers: S2.2; depends: T2)
-- [ ] T4: Implement whole-conversation `sessionSpeedStats` + `formatTPS` / `formatTTFT` / `formatSessionSpeed` and update TUI `ContextSidebar` to render whole-session real TPS & avg TTFT without streaming estimation — acceptance: unit tests cover multi-step aggregation, TTFT-only steps, error/in-flight/legacy exclusion, and formatting; `ContextSidebar` renders settled conversation speed + avg TTFT without any interval timer or streaming estimate; `bun run typecheck` and targeted `bun test` suites pass (covers: S2.4, S2.5; depends: T2, T3)
+- [x] T1: Switch `Token.estimate()` to UTF-8 bytes / 4 and add unit tests covering ASCII, CJK, mixed text, and empty input — acceptance: `Token.estimate("abcd") === 1`, `Token.estimate("你好世界") === 3` (12 UTF-8 bytes / 4), `Token.estimate("") === 0`, and existing token/overflow tests pass (covers: S2.1)
+- [x] T2: Add `StepTiming` schema to `MessageV2.Assistant` and `MessageV2.StepFinishPart`, and regenerate `@mimo-ai/sdk` — acceptance: `MessageV2.Assistant` and `MessageV2.StepFinishPart` accept optional `timing: { ttftMs?, decodeMs? }`, and `./packages/sdk/script/build.ts` cleanly updates generated SDK types with `timing` (covers: S2.3)
+- [x] T3: Capture authoritative `requestStartedAt`, `firstTokenAt`, and `streamFinishedAt` in `LLM.run` (`wrapStream`) and propagate `ttftMs` / `decodeMs` through `SessionProcessor` (including retries, `Metrics.ModelCall`, and `MaxMode` replay) — acceptance: live/scripted stream tests verify TTFT measures request-start to first non-empty delta (`text-delta`, `reasoning-delta`, `tool-input-start`, `tool-input-delta`), `decodeMs` excludes TTFT and excludes local tool execution time, retries do not leak failed-attempt timing, and `assistant.timing` & `step-finish.timing` persist accurately (covers: S2.2; depends: T2)
+- [x] T4: Implement whole-conversation `sessionSpeedStats` + `formatTPS` / `formatTTFT` / `formatSessionSpeed` and update TUI `ContextSidebar` to render whole-session real TPS & avg TTFT without streaming estimation — acceptance: unit tests cover multi-step aggregation, TTFT-only steps, error/in-flight/legacy exclusion, and formatting; `ContextSidebar` renders settled conversation speed + avg TTFT without any interval timer or streaming estimate; `bun run typecheck` and targeted `bun test` suites pass (covers: S2.4, S2.5; depends: T2, T3)
 
 ## Journey log
-None
+1. Independent review caught a regression in `packages/cli/src/session/checkpoint.ts:truncateVerbatimUserMsg`: it checked `Token.estimate(text) <= capTokens` but sliced `head`/`tail` using UTF-16 code units (`capTokens * 0.6 * 4`), causing long CJK/emoji user prompts to exceed the cap and emit negative elided token counts once `Token.estimate()` switched to UTF-8 bytes / 4. Fixed by slicing prefix/suffix strictly by UTF-8 byte budget without splitting surrogate pairs, with regression coverage in `test/session/checkpoint-truncate-cjk.test.ts`.
+2. Gated persisted `StepTiming` on `!isStreamIncomplete(...)` and cleared `assistantMessage.timing` in `shouldAutoResumeAfterTools` so disconnect/timeout-aborted streams cannot record inflated decode timings.
