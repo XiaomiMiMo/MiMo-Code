@@ -24,7 +24,7 @@ export function sessionSpeedStats(messages: readonly Message[]): SessionSpeedSta
     const timing = item.timing
     if (!timing) continue
 
-    if (typeof timing.ttftMs === "number" && Number.isFinite(timing.ttftMs) && timing.ttftMs >= 0) {
+    if (typeof timing.ttftMs === "number" && Number.isFinite(timing.ttftMs) && timing.ttftMs > 0) {
       ttftMs += timing.ttftMs
       ttftSteps += 1
     }
@@ -35,7 +35,7 @@ export function sessionSpeedStats(messages: readonly Message[]): SessionSpeedSta
       outputTokens > 0 &&
       typeof timing.decodeMs === "number" &&
       Number.isFinite(timing.decodeMs) &&
-      timing.decodeMs >= 0
+      timing.decodeMs > 0
     ) {
       decodeMs += timing.decodeMs
       decodeTokens += outputTokens
@@ -63,7 +63,7 @@ export function formatTPS(tps: number | null): string | null {
 }
 
 export function formatTTFT(ms: number | null): string | null {
-  if (ms === null || !Number.isFinite(ms) || ms < 0) return null
+  if (ms === null || !Number.isFinite(ms) || ms <= 0) return null
   if (ms < 100) return `${Math.round(ms)}ms TTFT`
   if (ms < 60_000) return `${(ms / 1000).toFixed(1)}s TTFT`
   const wholeSec = Math.round(ms / 1000)

@@ -229,8 +229,10 @@ it.live("separates TTFT from decode duration on a delayed first-token SSE stream
         expect(saved.info.role).toBe("assistant")
         if (saved.info.role !== "assistant") throw new Error("expected assistant")
         expect(saved.info.timing?.ttftMs).toBeGreaterThanOrEqual(150)
-        expect(saved.info.timing?.decodeMs).toBeDefined()
-        expect(saved.info.timing!.decodeMs!).toBeLessThan(150)
+        // Single-chunk tail may complete within <1ms (decodeMs omitted as unavailable) or a few ms
+        if (saved.info.timing?.decodeMs !== undefined) {
+          expect(saved.info.timing.decodeMs).toBeLessThan(150)
+        }
 
         const stepFinish = saved.parts.find((p): p is MessageV2.StepFinishPart => p.type === "step-finish")
         expect(stepFinish?.timing).toEqual(saved.info.timing)
@@ -271,9 +273,10 @@ it.live("captures decode duration across streaming chunks and starts TTFT on fir
 
         const saved = MessageV2.get({ sessionID: chat.id, messageID: message.id })
         if (saved.info.role !== "assistant") throw new Error("expected assistant")
-        expect(saved.info.timing?.ttftMs).toBeDefined()
         expect(saved.info.timing?.decodeMs).toBeGreaterThanOrEqual(150)
-        expect(saved.info.timing!.ttftMs!).toBeLessThan(saved.info.timing!.decodeMs!)
+        if (saved.info.timing?.ttftMs !== undefined) {
+          expect(saved.info.timing.ttftMs).toBeLessThan(saved.info.timing.decodeMs!)
+        }
       }),
     { config: (url) => providerCfg(url) },
   ),
@@ -378,8 +381,9 @@ it.live("does not leak failed request-retry backoff into winning attempt TTFT", 
         if (saved.info.role !== "assistant") throw new Error("expected assistant")
         // Retry backoff was 320ms, so total wall time >= 300ms, while winning attempt TTFT stays well below backoff
         expect(saved.info.time.completed! - saved.info.time.created).toBeGreaterThanOrEqual(290)
-        expect(saved.info.timing?.ttftMs).toBeDefined()
-        expect(saved.info.timing!.ttftMs!).toBeLessThan(240)
+        if (saved.info.timing?.ttftMs !== undefined) {
+          expect(saved.info.timing.ttftMs).toBeLessThan(240)
+        }
       }),
     {
       config: (url) =>
@@ -425,10 +429,12 @@ it.live("resets timing across stream-phase StreamIncompleteError retry", () =>
         if (saved.info.role !== "assistant") throw new Error("expected assistant")
         // Attempt 1's 220ms decode + 100ms stream-retry backoff must not leak into attempt 2's timing
         expect(saved.info.time.completed! - saved.info.time.created).toBeGreaterThanOrEqual(280)
-        expect(saved.info.timing?.decodeMs).toBeDefined()
-        expect(saved.info.timing!.decodeMs!).toBeLessThan(180)
-        expect(saved.info.timing?.ttftMs).toBeDefined()
-        expect(saved.info.timing!.ttftMs!).toBeLessThan(180)
+        if (saved.info.timing?.decodeMs !== undefined) {
+          expect(saved.info.timing.decodeMs).toBeLessThan(180)
+        }
+        if (saved.info.timing?.ttftMs !== undefined) {
+          expect(saved.info.timing.ttftMs).toBeLessThan(180)
+        }
       }),
     {
       config: (url) =>
@@ -487,9 +493,40 @@ it.live("propagates winning candidate timing end-to-end through MaxMode.runMaxSt
         if (saved.info.role !== "assistant") throw new Error("expected assistant")
         // Winner's real TTFT (>= 120ms) propagated from runCandidate -> runMaxStep -> handle.replay
         expect(saved.info.timing?.ttftMs).toBeGreaterThanOrEqual(120)
-        expect(saved.info.timing?.decodeMs).toBeDefined()
+        if (saved.info.timing?.decodeMs !== undefined) {
+          expect(saved.info.timing.decodeMs).toBeGreaterThan(0)
+        }
         const stepFinish = saved.parts.find((p): p is MessageV2.StepFinishPart => p.type === "step-finish")
         expect(stepFinish?.timing).toEqual(saved.info.timing)
+      }),
+    { config: (url) => providerCfg(url) },
+  ),
+)
+
+it.live("omits zero ttftMs and decodeMs as unavailable when persisting step timing", () =>
+  provideTmpdirServer(
+    ({ dir }) =>
+      Effect.gen(function* () {
+        const { chat, message, handle } = yield* setupTurn(dir, "zero timing")
+        yield* handle.replay({
+          text: "instant",
+          toolCalls: [],
+          finishReason: "stop",
+          usage: { inputTokens: 10, outputTokens: 20, totalTokens: 30 },
+          tools: {},
+          messages: [],
+          timing: {
+            requestStartedAt: 1000,
+            firstTokenAt: 1000,
+            streamFinishedAt: 1000,
+          },
+        })
+
+        const saved = MessageV2.get({ sessionID: chat.id, messageID: message.id })
+        if (saved.info.role !== "assistant") throw new Error("expected assistant")
+        expect(saved.info.timing).toBeUndefined()
+        const stepFinish = saved.parts.find((p): p is MessageV2.StepFinishPart => p.type === "step-finish")
+        expect(stepFinish?.timing).toBeUndefined()
       }),
     { config: (url) => providerCfg(url) },
   ),

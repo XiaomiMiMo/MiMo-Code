@@ -763,14 +763,17 @@ export const layer: Layer.Layer<
               finish: value.finishReason,
               rawFinish: value.rawFinishReason,
             })
-            const ttftMs =
+            const rawTtft =
               !incomplete && rawTiming?.firstTokenAt !== undefined
-                ? Math.max(0, rawTiming.firstTokenAt - rawTiming.requestStartedAt)
+                ? rawTiming.firstTokenAt - rawTiming.requestStartedAt
                 : undefined
-            const decodeMs =
+            const rawDecode =
               !incomplete && rawTiming?.firstTokenAt !== undefined
-                ? Math.max(0, rawTiming.streamFinishedAt - rawTiming.firstTokenAt)
+                ? rawTiming.streamFinishedAt - rawTiming.firstTokenAt
                 : undefined
+            // Missing or zero durations are treated as unavailable rather than persisted as 0ms.
+            const ttftMs = rawTtft !== undefined && rawTtft > 0 ? rawTtft : undefined
+            const decodeMs = rawDecode !== undefined && rawDecode > 0 ? rawDecode : undefined
             const stepTiming: MessageV2.StepTiming | undefined =
               ttftMs !== undefined || decodeMs !== undefined
                 ? {
@@ -823,10 +826,11 @@ export const layer: Layer.Layer<
                 sessionID: ctx.sessionID,
                 finish_reason: value.finishReason,
                 ttft_ms:
-                  ttftMs ??
-                  (ctx.firstTokenAt !== undefined && ctx.stepStartedAt !== undefined
-                    ? Math.max(0, ctx.firstTokenAt - ctx.stepStartedAt)
-                    : undefined),
+                  rawTiming !== undefined
+                    ? ttftMs
+                    : ctx.firstTokenAt !== undefined && ctx.stepStartedAt !== undefined
+                      ? Math.max(0, ctx.firstTokenAt - ctx.stepStartedAt)
+                      : undefined,
                 latency_ms:
                   rawTiming !== undefined
                     ? Math.max(0, rawTiming.streamFinishedAt - rawTiming.requestStartedAt)

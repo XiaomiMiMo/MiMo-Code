@@ -159,15 +159,43 @@ describe("sessionSpeedStats", () => {
     })
   })
 
-  test("returns null TPS when total decodeMs is below 1ms while preserving TTFT", () => {
-    const stats = sessionSpeedStats([
+  test("treats zero or missing ttftMs and decodeMs as unavailable without distorting other steps", () => {
+    const singleZero = sessionSpeedStats([
       assistantMsg({
         tokens: { input: 50, output: 10, reasoning: 0, cache: { read: 0, write: 0 } },
-        timing: { ttftMs: 250, decodeMs: 0 },
+        timing: { ttftMs: 0, decodeMs: 0 },
       }),
     ])
-    expect(stats.tps).toBeNull()
-    expect(stats.avgTtftMs).toBe(250)
+    expect(singleZero).toEqual({
+      ttftMs: 0,
+      ttftSteps: 0,
+      decodeMs: 0,
+      decodeTokens: 0,
+      avgTtftMs: null,
+      tps: null,
+    })
+
+    // Zero decodeMs/ttftMs on a second step must not inflate TPS or dilute avg TTFT of step 1
+    const mixed = sessionSpeedStats([
+      assistantMsg({
+        id: "a1",
+        tokens: { input: 100, output: 100, reasoning: 0, cache: { read: 0, write: 0 } },
+        timing: { ttftMs: 800, decodeMs: 2000 },
+      }),
+      assistantMsg({
+        id: "a2",
+        tokens: { input: 100, output: 500, reasoning: 0, cache: { read: 0, write: 0 } },
+        timing: { ttftMs: 0, decodeMs: 0 },
+      }),
+    ])
+    expect(mixed).toEqual({
+      ttftMs: 800,
+      ttftSteps: 1,
+      decodeMs: 2000,
+      decodeTokens: 100,
+      avgTtftMs: 800,
+      tps: 50,
+    })
   })
 })
 
@@ -192,14 +220,15 @@ describe("formatTPS", () => {
 })
 
 describe("formatTTFT", () => {
-  test("returns null for null, negative, or non-finite values", () => {
+  test("returns null for null, zero, negative, or non-finite values", () => {
     expect(formatTTFT(null)).toBeNull()
+    expect(formatTTFT(0)).toBeNull()
     expect(formatTTFT(-1)).toBeNull()
     expect(formatTTFT(Number.NaN)).toBeNull()
   })
 
   test("formats sub-100ms in milliseconds", () => {
-    expect(formatTTFT(0)).toBe("0ms TTFT")
+    expect(formatTTFT(1)).toBe("1ms TTFT")
     expect(formatTTFT(42.4)).toBe("42ms TTFT")
     expect(formatTTFT(99)).toBe("99ms TTFT")
   })

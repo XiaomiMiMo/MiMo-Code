@@ -83,12 +83,14 @@ In `packages/cli/src/session/processor.ts`:
 
 - Store `stepTiming: LLM.StreamTiming | undefined` in `ProcessorContext`, cleared at the start of every stream attempt and inside `resetStep`.
 - Pass `onTiming: (timing) => { ctx.stepTiming = timing }` to `llm.stream(...)`.
-- At `finish-step`, derive step timing from `ctx.stepTiming`:
+- At `finish-step`, derive step timing from `ctx.stepTiming` (omitting missing or `<= 0` spans so zero is explicitly treated as unavailable):
   ```ts
-  const ttftMs =
-    timing?.firstTokenAt !== undefined ? Math.max(0, timing.firstTokenAt - timing.requestStartedAt) : undefined
-  const decodeMs =
-    timing?.firstTokenAt !== undefined ? Math.max(0, timing.streamFinishedAt - timing.firstTokenAt) : undefined
+  const rawTtft =
+    !incomplete && timing?.firstTokenAt !== undefined ? timing.firstTokenAt - timing.requestStartedAt : undefined
+  const rawDecode =
+    !incomplete && timing?.firstTokenAt !== undefined ? timing.streamFinishedAt - timing.firstTokenAt : undefined
+  const ttftMs = rawTtft !== undefined && rawTtft > 0 ? rawTtft : undefined
+  const decodeMs = rawDecode !== undefined && rawDecode > 0 ? rawDecode : undefined
   const stepTiming =
     ttftMs !== undefined || decodeMs !== undefined
       ? { ...(ttftMs !== undefined ? { ttftMs } : {}), ...(decodeMs !== undefined ? { decodeMs } : {}) }
@@ -136,15 +138,15 @@ In `packages/cli/src/cli/cmd/tui/feature-plugins/sidebar/tps.ts`:
   ```
 - Aggregation rules over `messages`:
   - Only include `role === "assistant"` messages that are completed (`time.completed !== undefined`) and have no error (`!error`) and carry a `timing` object.
-  - **TTFT**: if `timing.ttftMs` is a finite number `>= 0`, accumulate `ttftMs += timing.ttftMs` and `ttftSteps += 1`.
-  - **Decode / TPS**: let `outputTokens = tokens.output + tokens.reasoning`. Only when `outputTokens` is finite and `> 0`, and `timing.decodeMs` is a finite number `>= 0`, accumulate `decodeMs += timing.decodeMs` and `decodeTokens += outputTokens`.
+  - **TTFT**: if `timing.ttftMs` is a finite number `> 0`, accumulate `ttftMs += timing.ttftMs` and `ttftSteps += 1` (missing or `<= 0` is treated as unavailable).
+  - **Decode / TPS**: let `outputTokens = tokens.output + tokens.reasoning`. Only when `outputTokens` is finite and `> 0`, and `timing.decodeMs` is a finite number `> 0`, accumulate `decodeMs += timing.decodeMs` and `decodeTokens += outputTokens` (missing or `<= 0` is treated as unavailable).
   - `avgTtftMs = ttftSteps > 0 ? ttftMs / ttftSteps : null`.
   - `tps = decodeTokens > 0 && decodeMs / 1000 >= 0.001 ? decodeTokens / (decodeMs / 1000) : null`.
   - Messages without `timing` (in-flight messages, aborted/errored messages, or legacy messages persisted prior to this change) are skipped without falling back to `completed - created`.
 - Formatting functions:
-  - `formatTPS(tps: number | null): string | null`: `null` → `null`, `< 1` → `"<1 t/s"`, otherwise `` `${Math.round(tps)} t/s` ``.
+  - `formatTPS(tps: number | null): string | null`: `null`, non-finite, or `<= 0` → `null`, `< 1` → `"<1 t/s"`, otherwise `` `${Math.round(tps)} t/s` ``.
   - `formatTTFT(ms: number | null): string | null`:
-    - `null` or non-finite or `< 0` → `null`
+    - `null`, non-finite, or `<= 0` → `null`
     - `< 100` → `` `${Math.round(ms)}ms TTFT` ``
     - `< 60_000` → `` `${(ms / 1000).toFixed(1)}s TTFT` ``
     - `>= 60_000` → `` `${Math.floor(Math.round(ms / 1000) / 60)}m${Math.round(ms / 1000) % 60}s TTFT` ``
