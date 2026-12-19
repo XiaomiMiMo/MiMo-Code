@@ -4,7 +4,13 @@ import { Effect } from "effect"
 import { AppFileSystem } from "@mimo-ai/shared/filesystem"
 import type { Provider } from "@/provider"
 import { Instance } from "@/project/instance"
-import { isImageAttachment, sniffAttachmentMime } from "@/util/media"
+import { shrinkAttachment } from "@/provider/image"
+import {
+  classifyAttachment,
+  isImageAttachment,
+  oversizedAttachmentNotice,
+  sniffAttachmentMime,
+} from "@/util/media"
 import { assertExternalDirectoryEffect } from "./external-directory"
 import { SessionCwd } from "./session-cwd"
 import * as Tool from "./tool"
@@ -60,12 +66,58 @@ export const ViewImageTool = Tool.define(
             return yield* Effect.fail(new Error(`image path \`${filepath}\` is not a file`))
           }
 
-          const bytes = yield* fs.readFile(filepath)
-          const mime = sniffAttachmentMime(bytes.subarray(0, 4096), AppFileSystem.mimeType(filepath))
+          const size = Number(stat.size)
+          const name = path.basename(filepath)
+          const fallbackMime = AppFileSystem.mimeType(filepath)
+          const preliminaryVerdict = classifyAttachment(
+            fallbackMime.startsWith("image/") ? fallbackMime : "image/png",
+            size,
+          )
+          if (preliminaryVerdict === "reject") {
+            return {
+              title: path.relative(Instance.worktree, filepath),
+              output: oversizedAttachmentNotice({
+                label: `"${name}" (${fallbackMime})`,
+                size,
+                hint: "It was not read.",
+              }),
+              metadata: { detail: params.detail ?? "high" },
+            }
+          }
+
+          const bytes = Buffer.from(yield* fs.readFile(filepath))
+          const mime = sniffAttachmentMime(bytes.subarray(0, 4096), fallbackMime)
           if (!isImageAttachment(mime) || !SUPPORTED_MIMES.has(mime)) {
             return yield* Effect.fail(
               new Error(`image path \`${filepath}\` is not a supported JPEG, PNG, GIF, or WebP image`),
             )
+          }
+
+          const verdict = classifyAttachment(mime, bytes.byteLength)
+          if (verdict === "reject") {
+            return {
+              title: path.relative(Instance.worktree, filepath),
+              output: oversizedAttachmentNotice({
+                label: `"${name}" (${mime})`,
+                size: bytes.byteLength,
+                hint: "It was not attached.",
+              }),
+              metadata: { detail: params.detail ?? "high" },
+            }
+          }
+          const fitted =
+            verdict === "shrink" ? shrinkAttachment(mime, bytes) : { mime, base64: bytes.toString("base64") }
+          if (!fitted) {
+            return {
+              title: path.relative(Instance.worktree, filepath),
+              output: oversizedAttachmentNotice({
+                label: `"${name}" (${mime})`,
+                size: bytes.byteLength,
+                compressed: true,
+                hint: "It was not attached.",
+              }),
+              metadata: { detail: params.detail ?? "high" },
+            }
           }
 
           const detail = params.detail ?? "high"
@@ -76,9 +128,9 @@ export const ViewImageTool = Tool.define(
             attachments: [
               {
                 type: "file" as const,
-                mime,
-                url: `data:${mime};base64,${Buffer.from(bytes).toString("base64")}`,
-                filename: path.basename(filepath),
+                mime: fitted.mime,
+                url: `data:${fitted.mime};base64,${fitted.base64}`,
+                filename: name,
               },
             ],
           }

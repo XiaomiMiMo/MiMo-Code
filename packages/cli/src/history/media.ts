@@ -125,7 +125,10 @@ export function detail(data: Data, collect = true) {
               filename: data.filename,
               mime: data.mime,
               source: data.source,
-              url: data.url && !/^data:/i.test(data.url) ? data.url : undefined,
+              url:
+                data.url && !/^data:/i.test(data.url) && !/^(?:media|part-media):\/\//i.test(data.url)
+                  ? data.url
+                  : undefined,
             })
           : json(data)
   const inlineCount = attachments.length

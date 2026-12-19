@@ -4273,6 +4273,7 @@ NOTE: At any point in time through this workflow you should feel free to ask the
               contextFrom: session.contextFrom,
               contextWatermark: session.contextWatermark,
               agentID: resolvedAgentID,
+              mediaMode: "ref",
             }).pipe(Effect.catch(() => Effect.succeed([] as MessageV2.WithParts[])))
             const lastSlice = sliceMsgs.findLast((m) => m.info.role === "assistant")
             const finalAsst =
@@ -4671,6 +4672,7 @@ NOTE: At any point in time through this workflow you should feel free to ask the
             contextFrom: session.contextFrom,
             contextWatermark: session.contextWatermark,
             agentID: "main",
+            mediaMode: "ref",
           })
           // Anchor the verdict to the assistant turn the judge just evaluated, so
           // the TUI can render a per-turn marker the user can trace back to.
@@ -5243,6 +5245,7 @@ NOTE: At any point in time through this workflow you should feel free to ask the
             contextFrom: session.contextFrom,
             contextWatermark: session.contextWatermark,
             agentID: agentID ?? "main",
+            mediaMode: "ref",
           })
           if (claimOwner) {
             const receipts = yield* Effect.sync(() => Database.use((db) => db.select().from(InboxTable).where(and(
@@ -5251,7 +5254,7 @@ NOTE: At any point in time through this workflow you should feel free to ask the
             )).all()))
             const owned = new Set(claimOwner.receipts.map((receipt) => receipt.id))
             msgs = yield* Effect.sync(() => MessageV2.renderedOrder(msgs, receipts, sessionID, owned,
-              (messageID) => MessageV2.get({ sessionID, messageID })))
+              (messageID) => MessageV2.get({ sessionID, messageID, mediaMode: "ref" })))
             const pending = claimOwner.receipts.flatMap((receipt) =>
               !deliveredPrompts.has(receipt.inputMessageID)
                 ? [receipt.inputMessageID] : [],
@@ -5262,7 +5265,7 @@ NOTE: At any point in time through this workflow you should feel free to ask the
             // An unfinished boundary must run before pending prompts enter their first model step.
             if (pending.length > 0 && !compacting) {
               const inputs = yield* Effect.sync(() => pending.map((messageID) =>
-                msgs.find((msg) => msg.info.id === messageID) ?? MessageV2.get({ sessionID, messageID }),
+                msgs.find((msg) => msg.info.id === messageID) ?? MessageV2.get({ sessionID, messageID, mediaMode: "ref" }),
               ))
               msgs = msgs.filter((msg) => !pending.includes(msg.info.id))
               msgs.push(...inputs)

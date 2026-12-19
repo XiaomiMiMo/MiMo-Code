@@ -4,6 +4,7 @@ import { and, Database, eq, inArray, ne, or, sql } from "@/storage"
 import { NotFoundError } from "@/storage"
 import { SessionTable } from "@/session/session.sql"
 import { MessageV2 } from "@/session/message-v2"
+import { externalizePartMedia } from "@/session/media-store"
 import { Bus } from "@/bus"
 import { SyncEvent } from "@/sync"
 import type { MessageID, SessionID } from "@/session/schema"
@@ -168,7 +169,28 @@ export const layer: Layer.Layer<Service, never, Bus.Service> = Layer.effect(
      * guard rejects the write.
      */
     const writeAccept = (input: AcceptInput, identity: ExecutionOwnership.Identity, guard?: AdmissionGuard) =>
-      Effect.sync(() => Database.transaction((db) => {
+      Effect.sync(() => {
+        // Externalize inline base64 media before entering the SQLite write
+        // transaction so disk fsync stays outside the DB lock and structuredClone
+        // never duplicates multi-MB data URLs.
+        const preparedParts = input.parts.map((part): MessageV2.Part => {
+          try {
+            return externalizePartMedia(part)
+          } catch (err) {
+            if (part.type === "file") {
+              return {
+                id: part.id,
+                sessionID: part.sessionID,
+                messageID: part.messageID,
+                type: "text",
+                synthetic: true,
+                text: err instanceof Error ? err.message : String(err),
+              }
+            }
+            throw err
+          }
+        })
+        return Database.transaction((db) => {
         ExecutionOwnership.assertOwnership(db, input.lane.sessionID, identity)
         if (guard?.isCancelled?.()) return undefined
         const epoch = db.select().from(InboxSessionEpochTable)
@@ -212,7 +234,7 @@ export const layer: Layer.Layer<Service, never, Bus.Service> = Layer.effect(
         if (!db.select({ id: SessionTable.id }).from(SessionTable).where(eq(SessionTable.id, input.message.sessionID)).get())
           throw new NotFoundError({ message: `Session not found: ${input.message.sessionID}` })
         SyncEvent.run(MessageV2.Event.Updated, { sessionID: input.message.sessionID, info: input.message })
-        for (const part of input.parts) {
+        for (const part of preparedParts) {
           SyncEvent.run(MessageV2.Event.PartUpdated, {
             sessionID: part.sessionID,
             part: structuredClone(part),
@@ -259,7 +281,8 @@ export const layer: Layer.Layer<Service, never, Bus.Service> = Layer.effect(
           .returning().get()!
         InboxSync.record({ sessionID: input.lane.sessionID, receipts: [row], lanes: [laneRow] })
         return { row, kind: "inserted" as const, revision: laneRow.input_revision }
-      }))
+      })
+      })
 
     const loadReceipt = (id: string) =>
       Effect.sync(() => Database.use((db) => db.select().from(InboxTable).where(eq(InboxTable.id, id)).get()))

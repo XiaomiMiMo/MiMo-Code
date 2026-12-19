@@ -15,3 +15,5 @@ export { HostModelTransport } from "./provider/host-transport"
 export { LLMServerTokens } from "./llm-server/tokens"
 /** Generic host error catalog injection (codes + retry class). */
 export { HostErrorRegistry } from "./error/host-registry"
+/** Content-addressed session media store and reference helpers for embedders. */
+export { SessionMedia } from "./session/media-store"
