@@ -1,4 +1,5 @@
 import type { Provider } from "@/provider"
+import { isMediaRef } from "./media-store"
 
 export type ToolAttachment = {
   mime: string
@@ -45,7 +46,7 @@ function isGemini3(model: Provider.Model) {
 }
 
 function isInlineAttachment(attachment: ToolAttachment) {
-  return inlineToolAttachment(attachment) !== undefined
+  return inlineToolAttachment(attachment) !== undefined || isMediaRef(attachment.url)
 }
 
 function isRemoteURL(url: string) {

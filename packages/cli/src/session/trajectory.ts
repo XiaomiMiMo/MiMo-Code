@@ -1,13 +1,14 @@
 import type { TrajectoryMessage, TrajectoryPart } from "@mimo-ai/plugin"
 import { MessageV2 } from "./message-v2"
+import { isMediaRef } from "./media-store"
 
 /**
- * Replace `data:` URLs in file parts with a compact summary tag, leaving
- * non-data URLs (file paths, http(s) attachments) untouched. Keeps the
- * trajectory JSON-safe without exploding payload size on inline images.
+ * Replace `data:` URLs and internal media references in file parts with a
+ * compact summary tag, leaving non-data URLs (file paths, http(s) attachments)
+ * untouched. Keeps the trajectory JSON-safe without exploding payload size.
  */
 function fileUrlSummary(url: string, mime: string, filename?: string) {
-  if (!url.startsWith("data:")) return url
+  if (!url.startsWith("data:") && !isMediaRef(url)) return url
   return `[data-url:${mime}${filename ? `:${filename}` : ""}]`
 }
 

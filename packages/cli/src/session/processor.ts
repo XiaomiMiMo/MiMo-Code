@@ -12,6 +12,7 @@ import * as Session from "./session"
 import { classifyAssistantStep, isStreamIncomplete, isTerminalFinish } from "./classify"
 import { LLM } from "./llm"
 import { MessageV2 } from "./message-v2"
+import { externalizeToolAttachments } from "./media-store"
 import { isOverflow } from "./overflow"
 import { PartID } from "./schema"
 import type { SessionID } from "./schema"
@@ -456,23 +457,27 @@ export const layer: Layer.Layer<
         providerMetadata?: Record<string, any>,
       ) {
         const result = isToolExecutionResult(output) ? output : undefined
+        const prepared = externalizeToolAttachments(result?.attachments)
         let changed = false
         const part = yield* updateToolCall(toolCallID, (current) => {
           if (current.state.status !== "running") return current
           changed = true
           const structured = !result && current.metadata?.providerExecuted
+          const baseOutput = result?.output ?? displayToolOutput(output)
+          const suffix = prepared.notices.length > 0 ? prepared.notices.join("\n") : ""
+          const finalOutput = suffix ? (baseOutput ? `${baseOutput}\n${suffix}` : suffix) : baseOutput
           return {
             ...current,
             state: {
               status: "completed",
               input: current.state.input,
-              output: result?.output ?? displayToolOutput(output),
+              output: finalOutput,
               ...(structured ? { providerOutput: jsonToolOutput(output) } : {}),
               ...(providerMetadata ? { providerMetadata } : {}),
               metadata: result?.metadata ?? {},
               title: result?.title ?? "",
               time: { start: current.state.time.start, end: Date.now() },
-              attachments: result?.attachments,
+              attachments: prepared.attachments,
             },
           }
         })
@@ -490,10 +495,14 @@ export const layer: Layer.Layer<
           ...getToolResultMetadata(error),
           ...(recoverable ? { recoverable: true } : {}),
         }
-        const attachments = getToolResultAttachments(error)?.flatMap((attachment) => {
+        const rawAttachments = getToolResultAttachments(error)?.flatMap((attachment) => {
           const parsed = MessageV2.FilePart.safeParse(attachment)
           return parsed.success ? [parsed.data] : []
         })
+        const prepared = externalizeToolAttachments(rawAttachments)
+        const baseError = errorMessage(error)
+        const suffix = prepared.notices.length > 0 ? prepared.notices.join("\n") : ""
+        const finalError = suffix ? (baseError ? `${baseError}\n${suffix}` : suffix) : baseError
         const part = yield* updateToolCall(toolCallID, (current) => {
           if (current.state.status !== "running") return current
           changed = true
@@ -503,9 +512,9 @@ export const layer: Layer.Layer<
               status: "error",
               input: current.state.input,
               inputComplete: true,
-              error: errorMessage(error),
+              error: finalError,
               metadata: { ...current.state.metadata, ...metadata },
-              ...(attachments && attachments.length > 0 ? { attachments } : {}),
+              ...(prepared.attachments && prepared.attachments.length > 0 ? { attachments: prepared.attachments } : {}),
               time: { start: current.state.time.start, end: Date.now() },
             },
           }

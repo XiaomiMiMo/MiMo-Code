@@ -225,6 +225,14 @@ export const Flag = {
   get MIMOCODE_MAX_ATTACHMENT_SOURCE_SIZE() {
     return number("MIMOCODE_MAX_ATTACHMENT_SOURCE_SIZE") ?? 150 * 1024 * 1024
   },
+  // Total encoded byte budget when materializing external/legacy media references
+  // into model requests (used when no host transform plugin already materialized
+  // them). Latest real user media is prioritized; older historical media beyond
+  // this budget is omitted without reading bytes into memory. Defaults to 40 MiB.
+  // Read lazily so tests and in-process embedders can tune it at runtime.
+  get MIMOCODE_MAX_MODEL_MEDIA_BYTES() {
+    return number("MIMOCODE_MAX_MODEL_MEDIA_BYTES") ?? 40 * 1024 * 1024
+  },
   MIMOCODE_MIMO_ONLY,
   MIMOCODE_DISABLE_PROVIDER_ENV: MIMOCODE_MIMO_ONLY || truthy("MIMOCODE_DISABLE_PROVIDER_ENV"),
   MIMOCODE_DISABLE_CLAUDE_CODE,

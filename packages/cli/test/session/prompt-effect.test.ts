@@ -26,6 +26,7 @@ import { Session } from "../../src/session"
 import { MCP_REMINDER_METADATA_KEY, type McpReadiness } from "../../src/tool/mcp-tool-search"
 import { LLM } from "../../src/session/llm"
 import { MessageV2 } from "../../src/session/message-v2"
+import { SessionMedia } from "../../src/session/media-store"
 import { AppFileSystem } from "@mimo-ai/shared/filesystem"
 import { SessionPrune } from "../../src/session/prune"
 import { SessionSummary } from "../../src/session/summary"
@@ -3494,25 +3495,30 @@ mcpIt.live("MCP isError becomes a tool error without losing standard result fiel
       expect(tool.state.attachments?.[0]).toMatchObject({
         type: "file",
         mime: "image/png",
-        url: mcpErrorImageURL,
         sessionID: session.id,
         messageID: tool.messageID,
       })
+      expect(tool.state.attachments?.[0]?.url).toMatch(/^media:\/\/[a-f0-9]{64}\.png$/)
+      expect(
+        `data:image/png;base64,${SessionMedia.readMediaRef(tool.state.attachments![0]!.url)?.bytes.toString("base64")}`,
+      ).toBe(mcpErrorImageURL)
       expect(tool.state.attachments?.[1]).toMatchObject({
         type: "file",
         mime: "audio/wav",
-        url: `data:audio/wav;base64,${mcpErrorAudio}`,
         sessionID: session.id,
         messageID: tool.messageID,
       })
+      expect(tool.state.attachments?.[1]?.url).toMatch(/^media:\/\/[a-f0-9]{64}\.wav$/)
+      expect(SessionMedia.readMediaRef(tool.state.attachments![1]!.url)?.bytes.toString("base64")).toBe(mcpErrorAudio)
       expect(tool.state.attachments?.[2]).toMatchObject({
         type: "file",
         mime: "application/octet-stream",
-        url: `data:application/octet-stream;base64,${mcpErrorBinary}`,
         filename: "mcp://diagnostic.bin",
         sessionID: session.id,
         messageID: tool.messageID,
       })
+      expect(tool.state.attachments?.[2]?.url).toMatch(/^media:\/\/[a-f0-9]{64}\.bin$/)
+      expect(SessionMedia.readMediaRef(tool.state.attachments![2]!.url)?.bytes.toString("base64")).toBe(mcpErrorBinary)
       expect(statuses).toEqual(["error"])
       expect(result.parts.some((part) => part.type === "text" && part.text === "I saw that sending failed")).toBe(true)
 

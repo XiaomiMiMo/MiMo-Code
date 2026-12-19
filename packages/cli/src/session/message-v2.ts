@@ -33,6 +33,7 @@ import {
 } from "./tool-attachment"
 import { isLegacySkillCatalogPart } from "./skill-catalog"
 import { collapseCheckpointTail } from "./tail-digest"
+import { materializeMessagesMediaForModel } from "./media-store"
 
 /** Error shape thrown by Bun's fetch() when gzip/br decompression fails mid-stream */
 interface FetchDecompressionError extends Error {
@@ -271,6 +272,7 @@ export const FilePart = PartBase.extend({
   mime: z.string(),
   filename: z.string().optional(),
   url: z.string(),
+  size: z.number().int().nonnegative().optional(),
   source: FilePartSource.optional(),
 }).meta({
   ref: "FilePart",
@@ -900,23 +902,126 @@ export function promoteComposeProtocolFirst(parts: Part[]): Part[] {
 const older = (row: Cursor) =>
   or(lt(MessageTable.time_created, row.time), and(eq(MessageTable.time_created, row.time), lt(MessageTable.id, row.id)))
 
-function hydrate(rows: (typeof MessageTable.$inferSelect)[]) {
+export type MediaMode = "full" | "ref"
+
+/**
+ * SQLite-side JSON projection that replaces legacy inline `data:...;base64,...`
+ * strings with lightweight `part-media://<partID>[/<index>]` references + byte
+ * size before rows cross from SQLite into the JS heap.
+ */
+function partDataRefProjectionSql() {
+  return sql<string>`
+    CASE
+      WHEN json_extract(${PartTable.data}, '$.type') = 'file'
+           AND json_extract(${PartTable.data}, '$.url') LIKE 'data:%;base64,%' THEN
+        json_set(
+          ${PartTable.data},
+          '$.url', 'part-media://' || "part"."id",
+          '$.size', COALESCE(
+            json_extract(${PartTable.data}, '$.size'),
+            MAX(
+              0,
+              (length(json_extract(${PartTable.data}, '$.url')) - instr(json_extract(${PartTable.data}, '$.url'), ',')) * 3 / 4
+              - CASE
+                  WHEN substr(json_extract(${PartTable.data}, '$.url'), -2) = '==' THEN 2
+                  WHEN substr(json_extract(${PartTable.data}, '$.url'), -1) = '=' THEN 1
+                  ELSE 0
+                END
+            )
+          )
+        )
+      WHEN json_extract(${PartTable.data}, '$.type') = 'tool'
+           AND json_type(${PartTable.data}, '$.state.attachments') = 'array'
+           AND json_array_length(${PartTable.data}, '$.state.attachments') > 0
+           AND EXISTS (
+             SELECT 1
+             FROM json_each(${PartTable.data}, '$.state.attachments') AS probe
+             WHERE json_extract(probe.value, '$.url') LIKE 'data:%;base64,%'
+           ) THEN
+        json_set(
+          ${PartTable.data},
+          '$.state.attachments',
+          (
+            SELECT json_group_array(
+              CASE
+                WHEN json_extract(att.value, '$.url') LIKE 'data:%;base64,%' THEN
+                  json_set(
+                    att.value,
+                    '$.url', 'part-media://' || "part"."id" || '/' || att.key,
+                    '$.size', COALESCE(
+                      json_extract(att.value, '$.size'),
+                      MAX(
+                        0,
+                        (length(json_extract(att.value, '$.url')) - instr(json_extract(att.value, '$.url'), ',')) * 3 / 4
+                        - CASE
+                            WHEN substr(json_extract(att.value, '$.url'), -2) = '==' THEN 2
+                            WHEN substr(json_extract(att.value, '$.url'), -1) = '=' THEN 1
+                            ELSE 0
+                          END
+                      )
+                    )
+                  )
+                ELSE json(att.value)
+              END
+              ORDER BY CAST(att.key AS INTEGER)
+            )
+            FROM json_each(${PartTable.data}, '$.state.attachments') AS att
+          )
+        )
+      ELSE ${PartTable.data}
+    END
+  `
+}
+
+function parseProjectedPartRow(row: { id: PartID; message_id: MessageID; session_id: SessionID; dataJson: string }): Part {
+  const parsed = JSON.parse(row.dataJson) as Omit<Part, "id" | "sessionID" | "messageID">
+  return {
+    ...parsed,
+    id: row.id,
+    sessionID: row.session_id,
+    messageID: row.message_id,
+  } as Part
+}
+
+function hydrate(rows: (typeof MessageTable.$inferSelect)[], options?: { mediaMode?: MediaMode }) {
   const ids = rows.map((row) => row.id)
   const partByMessage = new Map<string, Part[]>()
   if (ids.length > 0) {
-    const partRows = Database.use((db) =>
-      db
-        .select()
-        .from(PartTable)
-        .where(inArray(PartTable.message_id, ids))
-        .orderBy(PartTable.message_id, PartTable.id)
-        .all(),
-    )
-    for (const row of partRows) {
-      const next = part(row)
-      const list = partByMessage.get(row.message_id)
-      if (list) list.push(next)
-      else partByMessage.set(row.message_id, [next])
+    if (options?.mediaMode === "ref") {
+      const partRows = Database.use((db) =>
+        db
+          .select({
+            id: PartTable.id,
+            message_id: PartTable.message_id,
+            session_id: PartTable.session_id,
+            dataJson: partDataRefProjectionSql(),
+          })
+          .from(PartTable)
+          .where(inArray(PartTable.message_id, ids))
+          .orderBy(PartTable.message_id, PartTable.id)
+          .all(),
+      )
+      for (const row of partRows) {
+        const next = parseProjectedPartRow(row)
+        const list = partByMessage.get(row.message_id)
+        if (list) list.push(next)
+        else partByMessage.set(row.message_id, [next])
+      }
+    } else {
+      const partRows = Database.use((db) =>
+        db
+          .select()
+          .from(PartTable)
+          .where(inArray(PartTable.message_id, ids))
+          .orderBy(PartTable.message_id, PartTable.id)
+          .all(),
+      )
+      for (const row of partRows) {
+        const next = part(row)
+        const list = partByMessage.get(row.message_id)
+        if (list) list.push(next)
+        else partByMessage.set(row.message_id, [next])
+      }
     }
   }
 
@@ -1069,7 +1174,8 @@ export const toModelMessagesEffect = Effect.fnUntraced(function* (
 ) {
   const result: UIMessage[] = []
   const toolNames = new Set<string>()
-  const source = compactionProjection(options?.collapseCheckpointTail ? collapseCheckpointTail(input) : input)
+  const projected = compactionProjection(options?.collapseCheckpointTail ? collapseCheckpointTail(input) : input)
+  const source = options?.stripMedia ? projected : materializeMessagesMediaForModel(projected)
   const projection = source
     .flatMap((message) =>
       message.info.role === "user"
@@ -1426,7 +1532,13 @@ export function toModelMessages(
   return Effect.runPromise(toModelMessagesEffect(input, model, options).pipe(Effect.provide(EffectLogger.layer)))
 }
 
-export function page(input: { sessionID: SessionID; limit: number; before?: string; agentID?: string }) {
+export function page(input: {
+  sessionID: SessionID
+  limit: number
+  before?: string
+  agentID?: string
+  mediaMode?: MediaMode
+}) {
   const before = input.before ? cursor.decode(input.before) : undefined
   // Slice contract: agentID `undefined` (default) ⇒ main slice only;
   // `"*"` ⇒ every slice (full-stream opt-out for export/stats/etc.);
@@ -1459,7 +1571,7 @@ export function page(input: { sessionID: SessionID; limit: number; before?: stri
 
   const more = rows.length > input.limit
   const slice = more ? rows.slice(0, input.limit) : rows
-  const items = hydrate(slice)
+  const items = hydrate(slice, { mediaMode: input.mediaMode })
   items.reverse()
   const tail = slice.at(-1)
   return {
@@ -1477,11 +1589,11 @@ export function page(input: { sessionID: SessionID; limit: number; before?: stri
  *   options.agentID === "*"        → every slice (full-stream opt-out)
  *   any other string               → that actor's slice
  */
-export function* stream(sessionID: SessionID, options?: { agentID?: string }) {
+export function* stream(sessionID: SessionID, options?: { agentID?: string; mediaMode?: MediaMode }) {
   const size = 50
   let before: string | undefined
   while (true) {
-    const next = page({ sessionID, limit: size, before, agentID: options?.agentID })
+    const next = page({ sessionID, limit: size, before, agentID: options?.agentID, mediaMode: options?.mediaMode })
     if (next.items.length === 0) break
     for (let i = next.items.length - 1; i >= 0; i--) {
       yield next.items[i]
@@ -1511,7 +1623,23 @@ export function retryParts(sessionID: SessionID, agentID: string, fromUserID: Me
   return rows.map((row) => ({ ...row.data, id: row.id, sessionID: row.session_id, messageID: row.message_id }) as RetryPart)
 }
 
-export function parts(message_id: MessageID) {
+export function parts(message_id: MessageID, options?: { mediaMode?: MediaMode }) {
+  if (options?.mediaMode === "ref") {
+    const rows = Database.use((db) =>
+      db
+        .select({
+          id: PartTable.id,
+          message_id: PartTable.message_id,
+          session_id: PartTable.session_id,
+          dataJson: partDataRefProjectionSql(),
+        })
+        .from(PartTable)
+        .where(eq(PartTable.message_id, message_id))
+        .orderBy(PartTable.id)
+        .all(),
+    )
+    return promoteComposeProtocolFirst(rows.map(parseProjectedPartRow))
+  }
   const rows = Database.use((db) =>
     db.select().from(PartTable).where(eq(PartTable.message_id, message_id)).orderBy(PartTable.id).all(),
   )
@@ -1528,7 +1656,7 @@ export function parts(message_id: MessageID) {
   )
 }
 
-export function get(input: { sessionID: SessionID; messageID: MessageID }): WithParts {
+export function get(input: { sessionID: SessionID; messageID: MessageID; mediaMode?: MediaMode }): WithParts {
   const row = Database.use((db) =>
     db
       .select()
@@ -1539,7 +1667,7 @@ export function get(input: { sessionID: SessionID; messageID: MessageID }): With
   if (!row) throw new NotFoundError({ message: `Message not found: ${input.messageID}` })
   return {
     info: info(row),
-    parts: parts(input.messageID),
+    parts: parts(input.messageID, { mediaMode: input.mediaMode }),
   }
 }
 
@@ -1612,16 +1740,16 @@ export function renderedOrder(
 
 export const filterCompactedEffect = Effect.fnUntraced(function* (
   sessionID: SessionID,
-  options?: { contextFrom?: SessionID; contextWatermark?: MessageID; agentID?: string },
+  options?: { contextFrom?: SessionID; contextWatermark?: MessageID; agentID?: string; mediaMode?: MediaMode },
 ) {
-  const ownMessages = filterCompacted(stream(sessionID, { agentID: options?.agentID }))
+  const ownMessages = filterCompacted(stream(sessionID, { agentID: options?.agentID, mediaMode: options?.mediaMode }))
 
   if (!options?.contextFrom) return ownMessages
 
   // Load parent messages up to the watermark. Inherited parent context is
   // always scoped to the parent's main thread (agent_id = 'main') — subagent
   // siblings on the parent must not leak into a child session/subagent.
-  const parentStream = stream(options.contextFrom, { agentID: "main" })
+  const parentStream = stream(options.contextFrom, { agentID: "main", mediaMode: options?.mediaMode })
   const parentFiltered = filterCompacted(parentStream)
 
   // If watermark is set, truncate parent messages at the watermark point

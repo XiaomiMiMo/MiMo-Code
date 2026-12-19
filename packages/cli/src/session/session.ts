@@ -22,6 +22,7 @@ import { Storage } from "@/storage"
 import { Log } from "../util"
 import { updateSchema } from "../util/update-schema"
 import { MessageV2 } from "./message-v2"
+import { externalizePartMedia } from "./media-store"
 import { SessionRunState } from "./run-state"
 import { Instance } from "../project/instance"
 import { InstanceState } from "@/effect"
@@ -671,6 +672,7 @@ export interface Interface {
      * (`agent_id = <id>`).
      */
     agentID?: string
+    mediaMode?: MessageV2.MediaMode
   }) => Effect.Effect<MessageV2.WithParts[]>
   readonly children: (parentID: SessionID, options?: { visible?: boolean }) => Effect.Effect<Info[]>
   readonly remove: (sessionID: SessionID) => Effect.Effect<void>
@@ -893,7 +895,8 @@ export const layer: Layer.Layer<Service, never, Bus.Service | Storage.Service | 
         if (current?.metadata?.providerExecuted) next.metadata = { ...next.metadata, providerExecuted: true }
         if (current && (current.state.status === "completed" || current.state.status === "error") &&
           next.state.status !== current.state.status) next.state = current.state
-        SyncEvent.run(MessageV2.Event.PartUpdated, { sessionID: input.sessionID, part: structuredClone(next), time: Date.now() })
+        const externalized = externalizePartMedia(next)
+        SyncEvent.run(MessageV2.Event.PartUpdated, { sessionID: input.sessionID, part: structuredClone(externalized), time: Date.now() })
         const committed = db.select().from(PartTable).where(eq(PartTable.id, input.partID)).get()
         if (!committed || committed.session_id !== input.sessionID || committed.message_id !== input.messageID) {
           throw new Error("Tool part was not persisted")
@@ -906,21 +909,22 @@ export const layer: Layer.Layer<Service, never, Bus.Service | Storage.Service | 
 
     const updatePart = <T extends MessageV2.Part>(part: T): Effect.Effect<T> =>
       Effect.gen(function* () {
-        if (part.type === "tool") {
-          const saved = yield* mutateToolPart({ sessionID: part.sessionID, messageID: part.messageID, partID: part.id }, (current) => ({
-            ...part,
+        const prepared = externalizePartMedia(part)
+        if (prepared.type === "tool") {
+          const saved = yield* mutateToolPart({ sessionID: prepared.sessionID, messageID: prepared.messageID, partID: prepared.id }, (current) => ({
+            ...prepared,
             execution: current?.execution === "started" ? "started" : undefined,
           }))
           return saved as T
         }
         yield* Effect.sync(() =>
           SyncEvent.run(MessageV2.Event.PartUpdated, {
-            sessionID: part.sessionID,
-            part: structuredClone(part),
+            sessionID: prepared.sessionID,
+            part: structuredClone(prepared),
             time: Date.now(),
           }),
         )
-        return part
+        return prepared
       }).pipe(Effect.withSpan("Session.updatePart"))
 
     const getPart: Interface["getPart"] = Effect.fn("Session.getPart")(function* (input) {
@@ -1035,7 +1039,29 @@ export const layer: Layer.Layer<Service, never, Bus.Service | Storage.Service | 
           }
           SyncEvent.run(MessageV2.Event.Updated, { sessionID: session.id, info })
           for (const part of msg.parts) {
-            const copy = { ...structuredClone(part), id: PartID.ascending(), messageID: info.id, sessionID: session.id }
+            let preparedPart: MessageV2.Part
+            try {
+              preparedPart = externalizePartMedia(part)
+            } catch (err) {
+              if (part.type === "file") {
+                preparedPart = {
+                  id: part.id,
+                  sessionID: part.sessionID,
+                  messageID: part.messageID,
+                  type: "text",
+                  synthetic: true,
+                  text: err instanceof Error ? err.message : String(err),
+                }
+              } else {
+                throw err
+              }
+            }
+            const copy = {
+              ...structuredClone(preparedPart),
+              id: PartID.ascending(),
+              messageID: info.id,
+              sessionID: session.id,
+            }
             if (copy.type === "tool") {
               const source = tx.select().from(PartTable).where(eq(PartTable.id, part.id)).get()
               if (source) {
@@ -1155,15 +1181,17 @@ export const layer: Layer.Layer<Service, never, Bus.Service | Storage.Service | 
       sessionID: SessionID
       limit?: number
       agentID?: string
+      mediaMode?: MessageV2.MediaMode
     }) {
       if (input.limit) {
         return MessageV2.page({
           sessionID: input.sessionID,
           limit: input.limit,
           agentID: input.agentID,
+          mediaMode: input.mediaMode,
         }).items
       }
-      return Array.from(MessageV2.stream(input.sessionID, { agentID: input.agentID })).reverse()
+      return Array.from(MessageV2.stream(input.sessionID, { agentID: input.agentID, mediaMode: input.mediaMode })).reverse()
     })
 
     const removeMessage = Effect.fn("Session.removeMessage")(function* (input: {

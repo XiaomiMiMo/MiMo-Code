@@ -1,3 +1,5 @@
+import fs from "node:fs"
+import { Readable } from "node:stream"
 import { Hono } from "hono"
 import { stream } from "hono/streaming"
 import { describeRoute, validator, resolver } from "hono-openapi"
@@ -5,6 +7,7 @@ import { SessionID, MessageID, PartID } from "@/session/schema"
 import z from "zod"
 import { Session } from "@/session"
 import { MessageV2 } from "@/session/message-v2"
+import { SessionMedia } from "@/session/media-store"
 import { SessionPrompt } from "@/session/prompt"
 import { SessionRunState } from "@/session/run-state"
 import { Instance } from "@/project/instance"
@@ -769,6 +772,13 @@ export const SessionRoutes = lazy(() =>
                 description:
                   "Filter by message slice. Omitted = main-agent slice only (default). Pass a subagent's actor id to fetch its slice. Pass `*` to return every message regardless of slice.",
               }),
+            media: z
+              .enum(["full", "ref"])
+              .optional()
+              .meta({
+                description:
+                  "Media representation mode. Omitted or `full` returns stored URLs verbatim; `ref` strips legacy inline base64 data URLs to lightweight `part-media://` references.",
+              }),
           })
           .refine((value) => !value.before || value.limit !== undefined, {
             message: "before requires limit",
@@ -782,6 +792,7 @@ export const SessionRoutes = lazy(() =>
         // actorIDs forward verbatim to Session.messages, which now owns the
         // slice contract.
         const agentID = query.agent_id ?? "main"
+        const mediaMode = query.media
 
         if (query.limit === undefined || query.limit === 0) {
           const messages = await runRequest(
@@ -790,7 +801,7 @@ export const SessionRoutes = lazy(() =>
             Effect.gen(function* () {
               const session = yield* Session.Service
               yield* session.get(sessionID)
-              return yield* session.messages({ sessionID, agentID, limit: 1000 })
+              return yield* session.messages({ sessionID, agentID, limit: 1000, mediaMode })
             }),
           )
           return c.json(messages)
@@ -801,6 +812,7 @@ export const SessionRoutes = lazy(() =>
           limit: query.limit,
           before: query.before,
           agentID,
+          mediaMode,
         })
         if (page.cursor) {
           const url = new URL(c.req.url)
@@ -811,6 +823,65 @@ export const SessionRoutes = lazy(() =>
           c.header("X-Next-Cursor", page.cursor)
         }
         return c.json(page.items)
+      },
+    )
+    .get(
+      "/:sessionID/media",
+      describeRoute({
+        summary: "Get session media attachment",
+        description: "Stream binary bytes for an external `media://` or legacy `part-media://` attachment scoped to the session.",
+        operationId: "session.media",
+        responses: {
+          200: {
+            description: "Raw media bytes",
+          },
+          ...errors(400, 404),
+        },
+      }),
+      validator(
+        "param",
+        z.object({
+          sessionID: SessionID.zod,
+        }),
+      ),
+      validator(
+        "query",
+        z.object({
+          ref: z.string().min(1).meta({ description: "Media reference URI (`media://...` or `part-media://...`)" }),
+        }),
+      ),
+      async (c) => {
+        const sessionID = c.req.valid("param").sessionID
+        const ref = c.req.valid("query").ref
+        if (!SessionMedia.isMediaRef(ref)) {
+          return c.json({ error: "Invalid media reference" }, 400)
+        }
+        await runRequest(
+          "SessionRoutes.media",
+          c,
+          Effect.gen(function* () {
+            const session = yield* Session.Service
+            yield* session.get(sessionID)
+          }),
+        )
+        const resolved = SessionMedia.resolveMediaForStream(ref, {
+          sessionID,
+          requireSessionOwnership: true,
+        })
+        if (!resolved) {
+          throw new NotFoundError({ message: `Media not found: ${ref}` })
+        }
+        const headers = {
+          "Content-Type": resolved.mime,
+          "Content-Length": String(resolved.size),
+          "Cache-Control": "private, max-age=31536000, immutable",
+          "X-Content-Type-Options": "nosniff",
+        }
+        if (resolved.filePath) {
+          const streamBody = Readable.toWeb(fs.createReadStream(resolved.filePath)) as unknown as BodyInit
+          return new Response(streamBody, { status: 200, headers })
+        }
+        return new Response(resolved.bytes! as unknown as BodyInit, { status: 200, headers })
       },
     )
     .get(
@@ -843,11 +914,19 @@ export const SessionRoutes = lazy(() =>
           messageID: MessageID.zod,
         }),
       ),
+      validator(
+        "query",
+        z.object({
+          media: z.enum(["full", "ref"]).optional(),
+        }),
+      ),
       async (c) => {
         const params = c.req.valid("param")
+        const query = c.req.valid("query")
         const message = await MessageV2.get({
           sessionID: params.sessionID,
           messageID: params.messageID,
+          mediaMode: query.media,
         })
         return c.json(message)
       },

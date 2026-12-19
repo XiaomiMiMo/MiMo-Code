@@ -7,6 +7,7 @@ import { SessionTable, MessageTable, PartTable } from "./session.sql"
 import { ActorRegistryTable } from "@/actor/actor.sql"
 import { ACTIVITY_COALESCE_MS } from "@/actor/schema"
 import { Log } from "../util"
+import { externalizePartMedia } from "./media-store"
 
 const log = Log.create({ service: "session.projector" })
 
@@ -172,6 +173,9 @@ export default [
     MessageV2.Event.PartUpdated.schema.parse(data)
     if (data.part.sessionID !== data.sessionID) throw new SyncEvent.ReplayValidationError("Part belongs to another session")
     assertPartOwner(db, data.sessionID, data.part.messageID, data.part.id)
+    if (!source.replay) {
+      data.part = externalizePartMedia(data.part)
+    }
     const { id, messageID, sessionID, ...rest } = data.part
     const current = db.select().from(PartTable).where(eq(PartTable.id, id)).get()
     if (current?.data.type === "tool" && rest.type !== "tool") throw new Error("Tool part type changed")

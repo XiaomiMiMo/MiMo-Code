@@ -811,6 +811,7 @@ export const layer: Layer.Layer<
         contextFrom: sessionInfo.contextFrom,
         contextWatermark: sessionInfo.contextWatermark,
         agentID: "main",
+        mediaMode: "ref",
       })
       const msgs = withRebuildTail(window, readRebuildTail(input.sessionID, window))
       if (msgs.length === 0) {
