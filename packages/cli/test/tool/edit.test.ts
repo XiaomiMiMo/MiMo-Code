@@ -432,6 +432,36 @@ describe("tool.edit", () => {
       })
     })
 
+    test("treats $ patterns in new_string literally with replaceAll", async () => {
+      await using tmp = await tmpdir()
+      const replacements = ["DIR = $$PWD", "before$&after", "prefix$`middle", "pre$'post"]
+
+      await Instance.provide({
+        directory: tmp.path,
+        fn: async () => {
+          const edit = await resolve()
+          for (const [index, next] of replacements.entries()) {
+            const filepath = path.join(tmp.path, `literal-${index}.txt`)
+            await fs.writeFile(filepath, "value = OLD\nvalue = OLD\n", "utf-8")
+            await Effect.runPromise(
+              edit.execute(
+                {
+                  file_path: filepath,
+                  old_string: "OLD",
+                  new_string: next,
+                  replace_all: true,
+                },
+                withRead(filepath),
+              ),
+            )
+
+            const content = await fs.readFile(filepath, "utf-8")
+            expect(content).toBe(`value = ${next}\nvalue = ${next}\n`)
+          }
+        },
+      })
+    })
+
     test("emits change event for existing files", async () => {
       await using tmp = await tmpdir()
       const filepath = path.join(tmp.path, "file.txt")
