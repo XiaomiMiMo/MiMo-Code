@@ -626,7 +626,7 @@ export function replace(content: string, oldString: string, newString: string, r
       throw new Error(buildNotFoundError(content, oldString))
     }
     if (replaceAll) {
-      return content.replaceAll(oldString, newString)
+      return content.replaceAll(oldString, () => newString)
     }
     const matches = content.split(oldString).length - 1
     if (matches > 1) {
@@ -656,7 +656,7 @@ export function replace(content: string, oldString: string, newString: string, r
       if (index === -1) continue
       notFound = false
       if (replaceAll) {
-        return content.replaceAll(search, newString)
+        return content.replaceAll(search, () => newString)
       }
       const lastIndex = content.lastIndexOf(search)
       if (index !== lastIndex) continue
