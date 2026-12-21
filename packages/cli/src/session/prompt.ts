@@ -5921,11 +5921,6 @@ NOTE: At any point in time through this workflow you should feel free to ask the
                 if (step === 1)
                   yield* summary.summarize({ sessionID, messageID: lastUser.id }).pipe(Effect.ignore, Effect.forkIn(scope))
 
-                msgs = MessageV2.hydrateMedia(msgs)
-                yield* plugin.trigger("experimental.chat.messages.transform", {}, { messages: msgs })
-
-                const format = lastUser.format ?? { type: "text" as const }
-
                 // Determine if this iteration is for a fork agent (contextMode === "full").
                 // Fork agents use the frozen ForkContext snapshot captured at spawn time
                 // (system + inheritedMessages) rather than recomputing from their own
@@ -5942,6 +5937,18 @@ NOTE: At any point in time through this workflow you should feel free to ask the
                 const isForkAgent =
                   actorRecord?.contextMode === "full" &&
                   (actorRecord.mode === "subagent" || actorRecord.mode === "peer")
+
+                // Read stored media back before plugins see the messages. A fork agent
+                // sends only its own new turns (parents are frozen in its ForkContext),
+                // so the parent's media are never read for it.
+                msgs = isForkAgent
+                  ? msgs.map((message) =>
+                      message.info.agentID === lastUser.agentID ? MessageV2.hydrateMedia([message])[0]! : message,
+                    )
+                  : MessageV2.hydrateMedia(msgs)
+                yield* plugin.trigger("experimental.chat.messages.transform", {}, { messages: msgs })
+
+                const format = lastUser.format ?? { type: "text" as const }
 
                 // Fork path: read frozen ForkContext from Actor service (late-bound via
                 // spawnRef to break the Actor → SessionPrompt → Actor layer cycle).

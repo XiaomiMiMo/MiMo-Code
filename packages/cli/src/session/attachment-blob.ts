@@ -94,7 +94,7 @@ export function put(bytes: Uint8Array, mime: string, root = ROOT) {
   return pathToFileURL(file).href
 }
 
-const BASE64 = /^[a-z0-9+/]*={0,2}$/i
+const BASE64 = /^[a-z0-9+/]+={0,2}$/i
 
 /**
  * Move an inline base64 `url` into the store. Anything that is not a well-formed

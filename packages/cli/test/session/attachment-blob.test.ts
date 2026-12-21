@@ -11,7 +11,7 @@ import { ModelID, ProviderID } from "../../src/provider/schema"
 import { Session as SessionNs } from "../../src/session"
 import { MessageV2 } from "../../src/session/message-v2"
 import { AttachmentBlob } from "../../src/session/attachment-blob"
-import { migrateBatch } from "../../src/session/attachment-blob-migration"
+import { migrateBatch, SCAN_WINDOW } from "../../src/session/attachment-blob-migration"
 import { AttachmentBlobMigrationTable, PartTable } from "../../src/session/session.sql"
 import { MessageID, PartID } from "../../src/session/schema"
 import { Database, eq } from "../../src/storage"
@@ -74,6 +74,8 @@ describe("AttachmentBlob store", () => {
     expect(AttachmentBlob.externalize(mismatch, root)).toBe(mismatch)
     const malformed = { mime: "image/png", url: "data:image/png;base64,ab$cd===" }
     expect(AttachmentBlob.externalize(malformed, root)).toBe(malformed)
+    const empty = { mime: "image/png", url: "data:image/png;base64," }
+    expect(AttachmentBlob.externalize(empty, root)).toBe(empty)
   })
 
   test("only <root>/<sha[0:2]>/<sha256>.<ext> counts as a stored blob", () => {
@@ -310,8 +312,6 @@ describe("inline media leaves part rows", () => {
 
         Database.use((db) => db.insert(AttachmentBlobMigrationTable).values({ version: 1 }).onConflictDoUpdate({ target: AttachmentBlobMigrationTable.version, set: { cursor: 0 } }).run())
 
-        // A zero budget makes no progress but keeps the pending state.
-        expect(migrateBatch(Database.Client(), { budgetMs: 0 })).toBe(true)
         while (migrateBatch(Database.Client(), { budgetMs: 1000 })) {}
         expect(JSON.stringify(storedData(userFile.id))).not.toContain(";base64,")
         expect(JSON.stringify(storedData(tool.id))).not.toContain(";base64,")
@@ -319,6 +319,22 @@ describe("inline media leaves part rows", () => {
         // Done is recorded in this database, not in a file shared by every database.
         expect(Database.use((db) => db.select().from(AttachmentBlobMigrationTable).all())).toEqual([])
         expect(migrateBatch(Database.Client(), { budgetMs: 1000 })).toBe(false)
+
+        // More rows than one scan window, each batch on a budget no scan can meet:
+        // every batch still moves forward and the scan finishes.
+        const extra = Array.from({ length: SCAN_WINDOW * 2 + 5 }, () => PartID.ascending())
+        Database.use((db) => {
+          const owner = db.select({ message_id: PartTable.message_id, session_id: PartTable.session_id }).from(PartTable).where(eq(PartTable.id, userFile.id)).get()!
+          for (const id of extra)
+            db.insert(PartTable).values({ id, message_id: owner.message_id, session_id: owner.session_id, time_created: 0, data: { type: "file", mime: "image/png", url: PNG_URL } as never }).run()
+          db.insert(AttachmentBlobMigrationTable).values({ version: 1 }).run()
+        })
+        let batches = 0
+        while (migrateBatch(Database.Client(), { budgetMs: 0 })) {
+          batches++
+          if (batches > extra.length * 4) throw new Error("migration made no progress")
+        }
+        expect(extra.every((id) => !JSON.stringify(storedData(id)).includes(";base64,"))).toBe(true)
       }),
     ),
   )

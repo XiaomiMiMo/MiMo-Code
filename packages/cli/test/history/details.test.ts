@@ -241,10 +241,6 @@ it.live("mixed 500+ scan, SQL projection, legacy migration and interrupted rebui
         ),
       )
       const db = Database.Client().$client
-      // This test pins part rows across the history index migration only; the
-      // inline-media migration (session/attachment-blob-migration.ts) would
-      // legitimately rewrite these seeded data URLs, so mark it done here.
-      db.exec("DELETE FROM attachment_blob_migration")
       const original = db.prepare("SELECT data FROM part ORDER BY id").all()
       const projected = Database.use((db) => db.select(projection()).from(PartTable).all())
       expect(JSON.stringify(projected.filter((p) => p.data.type === "file"))).not.toContain("YWJj")

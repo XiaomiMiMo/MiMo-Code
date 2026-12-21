@@ -24,7 +24,7 @@ const log = Log.create({ service: "attachment-blob.migration" })
 
 const VERSION = 1
 /** Part rowids examined per scan step. */
-export const SCAN_WINDOW = 512
+export const SCAN_WINDOW = 128
 
 type Client = ReturnType<typeof Database.Client>
 
@@ -57,7 +57,9 @@ export function migrateBatch(db: Client, input: { budgetMs: number; root?: strin
   const max = db.select({ max: sql<number | null>`max(part.rowid)` }).from(PartTable).get()?.max ?? 0
   let cursor = state.cursor
   try {
-    while (performance.now() - started < input.budgetMs) {
+    // do/while: whatever the budget, each batch scans at least one window, so a
+    // slow window scan (large rows, cold pages) can never stall the cursor.
+    do {
       if (cursor >= max) {
         db.delete(State).where(eq(State.version, VERSION)).run()
         return false
@@ -70,7 +72,6 @@ export function migrateBatch(db: Client, input: { budgetMs: number; root?: strin
         .orderBy(asc(rowid))
         .all()
       for (const hit of hits) {
-        if (performance.now() - started >= input.budgetMs) return true
         const row = db
           .select({ id: PartTable.id, raw: sql<string>`${PartTable.data}` })
           .from(PartTable)
@@ -83,9 +84,12 @@ export function migrateBatch(db: Client, input: { budgetMs: number; root?: strin
             .where(and(eq(PartTable.id, row.id), sql`${PartTable.data} = ${row.raw}`))
             .run()
         cursor = hit.rowid
+        // Checked after the row, not before: the window scan alone can exceed the
+        // budget, and every batch must still move the cursor forward.
+        if (performance.now() - started >= input.budgetMs) return true
       }
       cursor = end
-    }
+    } while (performance.now() - started < input.budgetMs)
     return true
   } finally {
     if (cursor !== state.cursor) db.update(State).set({ cursor }).where(eq(State.version, VERSION)).run()
