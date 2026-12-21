@@ -407,9 +407,7 @@ function localAttachmentPath(part: { url?: string; source?: unknown }) {
   const source = part.source
   if (source && typeof source === "object" && "type" in source && source.type === "resource") return
   const original = source && typeof source === "object" && "type" in source && source.type === "file" && "path" in source && typeof source.path === "string" ? source.path : undefined
-  // A stored blob (session/attachment-blob.ts) is engine storage, not the user's
-  // file: like a data URL it names nothing, so only `source.path` counts.
-  if (part.url?.startsWith("file:") && !AttachmentBlob.isBlobUrl(part.url)) {
+  if (part.url?.startsWith("file:")) {
     try {
       const resolved = fileURLToPath(part.url)
       if (original && path.normalize(original) !== path.normalize(resolved)) return
@@ -477,7 +475,7 @@ function envelopeLocalPath(item: {
 }): string | undefined {
   const sourcePath = item.source?.type === "file" ? item.source.path : undefined
   if (sourcePath && path.isAbsolute(sourcePath)) return sourcePath
-  if (item.url?.startsWith("file:") && !AttachmentBlob.isBlobUrl(item.url)) {
+  if (item.url?.startsWith("file:")) {
     try {
       const resolved = fileURLToPath(item.url)
       if (path.isAbsolute(resolved)) return resolved
@@ -3097,7 +3095,7 @@ NOTE: At any point in time through this workflow you should feel free to ask the
           // It is our own copy of inline bytes, not the user's file: read it back
           // and take the data: path, keeping the original `source`.
           if (AttachmentBlob.isBlobUrl(part.url)) {
-            const hydrated = AttachmentBlob.hydrate(part)
+            const hydrated = yield* Effect.promise(() => AttachmentBlob.hydrateAsync(part))
             if (!AttachmentBlob.isBlobUrl(hydrated.url)) return yield* resolvePart(hydrated)
             return [
               {
@@ -5958,11 +5956,16 @@ NOTE: At any point in time through this workflow you should feel free to ask the
                 // Read stored media back before plugins see the messages. A fork agent
                 // sends only its own new turns (parents are frozen in its ForkContext),
                 // so the parent's media are never read for it.
-                msgs = isForkAgent
-                  ? msgs.map((message) =>
-                      message.info.agentID === lastUser.agentID ? MessageV2.hydrateMedia([message])[0]! : message,
-                    )
-                  : MessageV2.hydrateMedia(msgs)
+                const current = msgs
+                msgs = yield* Effect.promise(() =>
+                  isForkAgent
+                    ? Promise.all(
+                        current.map(async (message) =>
+                          message.info.agentID === lastUser.agentID ? (await MessageV2.hydrateMedia([message]))[0]! : message,
+                        ),
+                      )
+                    : MessageV2.hydrateMedia(current),
+                )
                 yield* plugin.trigger("experimental.chat.messages.transform", {}, { messages: msgs })
 
                 const format = lastUser.format ?? { type: "text" as const }

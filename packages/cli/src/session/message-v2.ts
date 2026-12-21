@@ -1068,16 +1068,20 @@ export function assertResumeModelBoundary(messages: ModelMessage[]) {
  * rows (session/attachment-blob.ts); `toModelMessagesEffect` repeats it for
  * callers without a transform step, which is a no-op on data URLs.
  */
-export function hydrateMedia(input: WithParts[], stripMedia?: boolean): WithParts[] {
-  return input.map((message) => ({
-    ...message,
-    parts: message.parts.map((part) => {
-      if (part.type === "tool" && part.state.status === "completed" && part.state.time.compacted) return part
-      return AttachmentBlob.mapFiles(part, (file) =>
-        stripMedia && isMedia(file.mime) ? file : AttachmentBlob.hydrate(file),
-      )
-    }),
-  }))
+export async function hydrateMedia(input: WithParts[], stripMedia?: boolean): Promise<WithParts[]> {
+  return Promise.all(
+    input.map(async (message) => ({
+      ...message,
+      parts: await Promise.all(
+        message.parts.map((part) => {
+          if (part.type === "tool" && (stripMedia || (part.state.status === "completed" && part.state.time.compacted)))
+            return part
+          if (part.type === "file" && stripMedia && isMedia(part.mime)) return part
+          return AttachmentBlob.hydrateFilesAsync(part)
+        }),
+      ),
+    })),
+  )
 }
 
 export const toModelMessagesEffect = Effect.fnUntraced(function* (
@@ -1092,9 +1096,11 @@ export const toModelMessagesEffect = Effect.fnUntraced(function* (
 ) {
   const result: UIMessage[] = []
   const toolNames = new Set<string>()
-  const source = hydrateMedia(
-    compactionProjection(options?.collapseCheckpointTail ? collapseCheckpointTail(input) : input),
-    options?.stripMedia,
+  const source = yield* Effect.promise(() =>
+    hydrateMedia(
+      compactionProjection(options?.collapseCheckpointTail ? collapseCheckpointTail(input) : input),
+      options?.stripMedia,
+    ),
   )
   const projection = source
     .flatMap((message) =>

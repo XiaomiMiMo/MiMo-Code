@@ -1124,16 +1124,17 @@ describe("session.prompt user image attachment envelope", () => {
             expect(AttachmentBlob.hydrate(file).url).toBe(AttachmentBlob.hydrate(original).url)
             const reminder = parts.flatMap((p) => (p.type === "text" ? [p.text] : [])).join("\n")
             expect(reminder).toContain(aPath)
-            expect(reminder).not.toContain(fileURLToPath(original.url))
+            expect(reminder).not.toContain("mimo-blob:")
+            expect(reminder).not.toContain(AttachmentBlob.ROOT)
             expect(reminder).not.toContain("Called the `read")
 
-            fs.rmSync(fileURLToPath(original.url))
+            fs.rmSync(AttachmentBlob.blobPath(AttachmentBlob.referenceOf(original.url)!))
             const missing = yield* resubmit(original.url)
             const missingParts = MessageV2.get({ sessionID: session.id, messageID: missing.info.id }).parts
             expect(missingParts.some((p) => p.type === "file")).toBe(false)
             const missingText = missingParts.flatMap((p) => (p.type === "text" ? [p.text] : [])).join("\n")
             expect(missingText).toContain("a.png (stored content is no longer available)")
-            expect(missingText).not.toContain(fileURLToPath(original.url))
+            expect(missingText).not.toContain("mimo-blob:")
             yield* sessions.remove(session.id)
           }),
         ),

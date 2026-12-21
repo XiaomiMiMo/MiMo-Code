@@ -405,9 +405,8 @@ export const layer: Layer.Layer<
         [agent.prompt, ...compacting.context]
           .filter((item): item is string => !!item)
           .join("\n\n")
-      const msgs = MessageV2.hydrateMedia(
-        structuredClone(input.overflow ? shrinkLargeToolResults(history) : history),
-        input.overflow,
+      const msgs = yield* Effect.promise(() =>
+        MessageV2.hydrateMedia(structuredClone(input.overflow ? shrinkLargeToolResults(history) : history), input.overflow),
       )
       yield* plugin.trigger("experimental.chat.messages.transform", {}, { messages: msgs })
       const modelMessages = yield* MessageV2.toModelMessagesEffect(

@@ -1,107 +1,111 @@
 import { createHash, randomBytes } from "node:crypto"
 import fs from "node:fs"
 import path from "node:path"
-import { fileURLToPath, pathToFileURL } from "node:url"
 import { Global } from "../global"
 
 /**
  * Content-addressed store for media bytes that used to sit inline in `part.data`
- * as `data:<mime>;base64,…`. A stored file part carries `file://<root>/<sha[0:2]>/<sha>.<ext>`
- * instead, so reading history never parses the bytes; they are read back and
- * base64-encoded only when a provider request is built (`hydrate`).
+ * as `data:<mime>;base64,…`. A stored file part carries the logical reference
+ * `mimo-blob://<sha256>` instead, so reading history never parses the bytes;
+ * they are read back and base64-encoded only when a provider request is built
+ * (`hydrate` / `hydrateAsync`).
  *
- * The extension follows the mime so file viewers (and the desktop `mimofile://`
- * guard, which types files by extension) can open a blob directly.
+ * The reference names content, not a place: it resolves against the current
+ * data root, so a moved or restored data directory keeps working, no host path
+ * is persisted or published, and nothing can mistake engine storage for a
+ * user's `file://`. Clients that need the bytes resolve the same way (the
+ * root is `<data>/attachments`, see `blobPath`). The media type stays on the
+ * part (`mime`), so one stored file serves every type it was written under.
  */
 export const ROOT = path.join(Global.Path.data, "attachments")
 
+export const SCHEME = "mimo-blob:"
+const REFERENCE = /^mimo-blob:\/\/([0-9a-f]{64})$/i
 const DATA_URL = /^data:([^;,]+);base64,/i
+const BASE64 = /^[a-z0-9+/]+={0,2}$/i
 
-const EXTENSIONS: Record<string, string> = {
-  "image/png": "png",
-  "image/jpeg": "jpg",
-  "image/jpg": "jpg",
-  "image/gif": "gif",
-  "image/webp": "webp",
-  "image/bmp": "bmp",
-  "image/svg+xml": "svg",
-  "image/heic": "heic",
-  "image/avif": "avif",
-  "video/mp4": "mp4",
-  "video/quicktime": "mov",
-  "video/webm": "webm",
-  "video/x-msvideo": "avi",
-  "video/x-ms-wmv": "wmv",
-  "audio/mpeg": "mp3",
-  "audio/mp3": "mp3",
-  "audio/wav": "wav",
-  "audio/x-wav": "wav",
-  "audio/flac": "flac",
-  "audio/x-flac": "flac",
-  "audio/mp4": "m4a",
-  "audio/m4a": "m4a",
-  "audio/x-m4a": "m4a",
-  "audio/ogg": "ogg",
-  "audio/webm": "weba",
-  "application/pdf": "pdf",
+/** `<root>/blobs/<sha[0:2]>/<sha[2:4]>/<sha256>` */
+export function blobPath(sha256: string, root = ROOT) {
+  const sha = sha256.toLowerCase()
+  return path.join(root, "blobs", sha.slice(0, 2), sha.slice(2, 4), sha)
 }
 
-function extension(mime: string) {
-  return EXTENSIONS[mime.toLowerCase()] ?? "bin"
+/** The sha256 a `mimo-blob://` reference names, or undefined for any other URL. */
+export function referenceOf(url: string) {
+  return REFERENCE.exec(url)?.[1]?.toLowerCase()
 }
 
-export function blobPath(sha256: string, mime: string, root = ROOT) {
-  return path.join(root, sha256.slice(0, 2), `${sha256}.${extension(mime)}`)
+export function isBlobUrl(url: string) {
+  return referenceOf(url) !== undefined
 }
 
-const BLOB_RELATIVE = /^[0-9a-f]{2}[\\/]([0-9a-f]{64})\.[a-z0-9]+$/
-
-/**
- * True when `url` is a `file:` URL naming a blob of the store: exactly
- * `<root>/<sha[0:2]>/<sha256>.<ext>`, so store bookkeeping (markers, temp files)
- * and arbitrary paths under the root never count as stored media.
- */
-export function isBlobUrl(url: string, root = ROOT) {
-  if (!/^file:/i.test(url)) return false
-  let file: string
-  try {
-    file = fileURLToPath(url)
-  } catch {
-    return false
-  }
-  const relative = path.relative(root, file)
-  const match = BLOB_RELATIVE.exec(relative)
-  return !!match && match[1]!.startsWith(relative.slice(0, 2))
+function prepareRoot(root: string) {
+  fs.mkdirSync(root, { recursive: true, mode: 0o700 })
+  // Keep hashed media out of macOS Spotlight.
+  const marker = path.join(root, ".metadata_never_index")
+  if (!fs.existsSync(marker)) fs.writeFileSync(marker, "")
 }
 
-/** Write `bytes` once under their sha256 and return the blob's `file:` URL. */
-export function put(bytes: Uint8Array, mime: string, root = ROOT) {
-  const sha256 = createHash("sha256").update(bytes).digest("hex")
-  const file = blobPath(sha256, mime, root)
-  if (fs.existsSync(file)) return pathToFileURL(file).href
-  fs.mkdirSync(path.dirname(file), { recursive: true })
+function sha256Of(bytes: Uint8Array) {
+  return createHash("sha256").update(bytes).digest("hex")
+}
+
+/** Files already hashed by this process, keyed by path → `${size}:${mtimeMs}`. */
+const verified = new Map<string, string>()
+
+function stamp(stat: fs.Stats) {
+  return `${stat.size}:${stat.mtimeMs}`
+}
+
+/** Bytes of a stored blob, or undefined when they no longer match its hash. */
+function verifiedBytes(sha: string, bytes: Buffer, stat: fs.Stats, file: string) {
+  if (verified.get(file) === stamp(stat)) return bytes
+  if (sha256Of(bytes) !== sha) return
+  verified.set(file, stamp(stat))
+  return bytes
+}
+
+/** Write `bytes` once under their sha256 and return the `mimo-blob://` reference. */
+export function put(bytes: Uint8Array, root = ROOT) {
+  const sha = sha256Of(bytes)
+  const file = blobPath(sha, root)
+  const existing = fs.statSync(file, { throwIfNoEntry: false })
+  // A same-size file is trusted here; reads verify the hash and treat a bad file as missing.
+  if (existing?.size === bytes.byteLength) return `${SCHEME}//${sha}`
+  prepareRoot(root)
+  fs.mkdirSync(path.dirname(file), { recursive: true, mode: 0o700 })
   const temp = `${file}.${process.pid}.${randomBytes(6).toString("hex")}.tmp`
   try {
-    fs.writeFileSync(temp, bytes)
+    const fd = fs.openSync(temp, "w", 0o600)
+    try {
+      fs.writeFileSync(fd, bytes)
+      fs.fsyncSync(fd)
+    } finally {
+      fs.closeSync(fd)
+    }
+    fs.chmodSync(temp, 0o444)
+    if (existing) {
+      // Truncated or corrupt leftover: replace it.
+      fs.chmodSync(file, 0o644)
+      fs.rmSync(file, { force: true })
+    }
     fs.renameSync(temp, file)
   } catch (error) {
     fs.rmSync(temp, { force: true })
     // Blobs are immutable and content-addressed: another writer that got there
     // first (Windows reports EPERM/EEXIST while it holds the target) produced the
     // same bytes, so its file is ours too.
-    if (!fs.existsSync(file)) throw error
+    if (fs.statSync(file, { throwIfNoEntry: false })?.size !== bytes.byteLength) throw error
   }
-  return pathToFileURL(file).href
+  return `${SCHEME}//${sha}`
 }
-
-const BASE64 = /^[a-z0-9+/]+={0,2}$/i
 
 /**
  * Move an inline base64 `url` into the store. Anything that is not a canonical
- * base64 data URL whose media type is exactly `mime` (paths, http, stored blobs,
+ * base64 data URL whose media type is exactly `mime` (paths, http, references,
  * mismatched or malformed payloads) is returned unchanged, so a payload the
  * request builders would reject is never laundered into a valid one, and every
- * stored blob hydrates back to the exact URL it replaced.
+ * reference hydrates back to the exact URL it replaced.
  */
 export function externalize<T extends { mime: string; url: string }>(file: T, root = ROOT): T {
   const match = file.url.match(DATA_URL)
@@ -110,25 +114,41 @@ export function externalize<T extends { mime: string; url: string }>(file: T, ro
   const payload = file.url.slice(match[0].length)
   if (payload.length % 4 !== 0 || !BASE64.test(payload)) return file
   const bytes = Buffer.from(payload, "base64")
-  // Only canonical payloads move, so `hydrate` restores the exact URL and stored
-  // rows compare equal to what was written (e.g. idempotent re-import).
   if (bytes.toString("base64") !== payload) return file
-  return { ...file, url: put(bytes, file.mime, root) }
+  return { ...file, url: put(bytes, root) }
+}
+
+function inline<T extends { mime: string; url: string }>(file: T, bytes: Buffer | undefined): T {
+  return bytes ? { ...file, url: `data:${file.mime};base64,${bytes.toString("base64")}` } : file
 }
 
 /**
- * Inverse of `externalize` at request time. A blob whose file is gone keeps its
- * `file:` URL; callers check `isBlobUrl` on the result to tell it apart.
+ * Inverse of `externalize`. A reference whose blob is missing or corrupt stays a
+ * reference; callers check `isBlobUrl` on the result to tell it apart.
  */
 export function hydrate<T extends { mime: string; url: string }>(file: T, root = ROOT): T {
-  if (!isBlobUrl(file.url, root)) return file
-  let bytes: Buffer
+  const sha = referenceOf(file.url)
+  if (!sha) return file
+  const target = blobPath(sha, root)
   try {
-    bytes = fs.readFileSync(fileURLToPath(file.url))
+    const stat = fs.statSync(target)
+    return inline(file, verifiedBytes(sha, fs.readFileSync(target), stat, target))
   } catch {
     return file
   }
-  return { ...file, url: `data:${file.mime};base64,${bytes.toString("base64")}` }
+}
+
+/** `hydrate` without blocking the event loop on the read. */
+export async function hydrateAsync<T extends { mime: string; url: string }>(file: T, root = ROOT): Promise<T> {
+  const sha = referenceOf(file.url)
+  if (!sha) return file
+  const target = blobPath(sha, root)
+  try {
+    const stat = await fs.promises.stat(target)
+    return inline(file, verifiedBytes(sha, await fs.promises.readFile(target), stat, target))
+  } catch {
+    return file
+  }
 }
 
 type Media = { mime: string; url: string }
@@ -141,23 +161,42 @@ function isMedia(value: unknown): value is Media {
   return typeof item.mime === "string" && typeof item.url === "string"
 }
 
+function toolAttachments(part: object): unknown[] | undefined {
+  const value: PartShape = part
+  const state = value.state
+  if (value.type !== "tool" || !state || (state.status !== "completed" && state.status !== "error")) return
+  return Array.isArray(state.attachments) ? state.attachments : undefined
+}
+
+/** The media-bearing files of a part: a file part itself, or a finished tool result's attachments. */
+function filesOf(part: object): Media[] {
+  const value: PartShape = part
+  if (value.type === "file") return isMedia(part) ? [part] : []
+  return (toolAttachments(part) ?? []).filter(isMedia)
+}
+
 /**
- * Apply `fn` to every media-bearing file of a part — a file part itself, or a
- * finished tool result's attachments. Structural so it serves both live parts
- * and raw `part.data` rows (the background migration) without importing
- * MessageV2; malformed entries in old rows are passed through untouched.
+ * Apply `fn` to every media-bearing file of a part. Structural so it serves both
+ * live parts and raw `part.data` rows (the background migration) without
+ * importing MessageV2; malformed entries in old rows are passed through untouched.
  */
 export function mapFiles<P extends object>(part: P, fn: MediaFn): P {
   const value: PartShape = part
-  if (value.type === "file") {
-    if (typeof value.mime !== "string" || typeof value.url !== "string") return part
-    return fn({ ...part, mime: value.mime, url: value.url })
-  }
-  const state = value.state
-  if (value.type !== "tool" || !state || (state.status !== "completed" && state.status !== "error")) return part
-  if (!Array.isArray(state.attachments) || state.attachments.length === 0) return part
-  const attachments: unknown[] = state.attachments
-  return { ...part, state: { ...state, attachments: attachments.map((item) => (isMedia(item) ? fn(item) : item)) } }
+  if (value.type === "file") return isMedia(part) ? fn(part) : part
+  const attachments = toolAttachments(part)
+  if (!attachments?.length) return part
+  return { ...part, state: { ...value.state, attachments: attachments.map((item) => (isMedia(item) ? fn(item) : item)) } }
+}
+
+/** `mapFiles(part, hydrate)` with every stored reference read concurrently and off the event loop. */
+export async function hydrateFilesAsync<P extends object>(part: P, root = ROOT): Promise<P> {
+  const files = filesOf(part).filter((file) => isBlobUrl(file.url))
+  if (files.length === 0) return part
+  const loaded = new Map<Media, Media>(await Promise.all(files.map(async (file) => [file, await hydrateAsync(file, root)] as const)))
+  return mapFiles(part, (file) => {
+    const next = loaded.get(file)
+    return next ? { ...file, url: next.url } : file
+  })
 }
 
 export * as AttachmentBlob from "./attachment-blob"

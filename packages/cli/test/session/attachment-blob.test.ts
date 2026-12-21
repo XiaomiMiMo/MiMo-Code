@@ -1,4 +1,5 @@
 import { afterEach, describe, expect, test } from "bun:test"
+import { createHash } from "node:crypto"
 import fs from "node:fs"
 import os from "node:os"
 import path from "node:path"
@@ -44,30 +45,55 @@ function tmpRoot() {
 }
 
 describe("AttachmentBlob store", () => {
-  test("externalize writes the bytes once under their sha256 and hydrate restores the data URL", () => {
+  test("externalize stores the bytes once by content and hydrate restores the exact data URL", async () => {
     const root = tmpRoot()
     const stored = AttachmentBlob.externalize({ mime: "image/png", url: PNG_URL, filename: "a.png" }, root)
-    expect(stored.url.startsWith("file:")).toBe(true)
-    expect(stored.url.endsWith(".png")).toBe(true)
+    const sha = createHash("sha256").update(PNG).digest("hex")
+    expect(stored.url).toBe(`mimo-blob://${sha}`)
     expect(stored.filename).toBe("a.png")
-    expect(AttachmentBlob.isBlobUrl(stored.url, root)).toBe(true)
+    expect(AttachmentBlob.isBlobUrl(stored.url)).toBe(true)
 
-    const again = AttachmentBlob.externalize({ mime: "image/png", url: PNG_URL }, root)
+    // Same bytes under another media type share the one stored file.
+    const again = AttachmentBlob.externalize({ mime: "application/octet-stream", url: `data:application/octet-stream;base64,${PNG.toString("base64")}` }, root)
     expect(again.url).toBe(stored.url)
-    const files = fs.readdirSync(root, { recursive: true }).filter((name) => String(name).endsWith(".png"))
-    expect(files).toHaveLength(1)
+    const file = AttachmentBlob.blobPath(sha, root)
+    expect(fs.readdirSync(path.dirname(file))).toEqual([sha])
+    expect(fs.statSync(file).mode & 0o222).toBe(0)
+    expect(fs.existsSync(path.join(root, ".metadata_never_index"))).toBe(true)
 
     expect(AttachmentBlob.hydrate(stored, root).url).toBe(PNG_URL)
+    expect((await AttachmentBlob.hydrateAsync(stored, root)).url).toBe(PNG_URL)
   })
 
-  test("leaves non-inline URLs and paths outside the store untouched", () => {
+  test("references resolve against the current root, so a moved data directory keeps working", () => {
+    const root = tmpRoot()
+    const stored = AttachmentBlob.externalize({ mime: "image/png", url: PNG_URL }, root)
+    const moved = tmpRoot()
+    fs.cpSync(root, moved, { recursive: true })
+    fs.rmSync(root, { recursive: true, force: true })
+    expect(AttachmentBlob.hydrate(stored, moved).url).toBe(PNG_URL)
+  })
+
+  test("leaves non-inline URLs untouched and never treats a file:// URL as stored media", () => {
     const root = tmpRoot()
     const user = { mime: "image/png", url: pathToFileURL("/tmp/example/a.png").href }
     expect(AttachmentBlob.externalize(user, root)).toBe(user)
     expect(AttachmentBlob.hydrate(user, root)).toBe(user)
-    expect(AttachmentBlob.isBlobUrl(pathToFileURL(path.join(root, "..", "escape.png")).href, root)).toBe(false)
+    expect(AttachmentBlob.isBlobUrl(user.url)).toBe(false)
+    expect(AttachmentBlob.isBlobUrl("mimo-blob://not-a-hash")).toBe(false)
     const remote = { mime: "image/png", url: "https://example.com/a.png" }
     expect(AttachmentBlob.externalize(remote, root)).toBe(remote)
+  })
+
+  test("a corrupt or truncated blob reads as missing and is replaced on the next write", () => {
+    const root = tmpRoot()
+    const stored = AttachmentBlob.externalize({ mime: "image/png", url: PNG_URL }, root)
+    const file = AttachmentBlob.blobPath(AttachmentBlob.referenceOf(stored.url)!, root)
+    fs.chmodSync(file, 0o644)
+    fs.writeFileSync(file, PNG.subarray(0, 10))
+    expect(AttachmentBlob.hydrate(stored, root)).toEqual(stored)
+    AttachmentBlob.put(PNG, root)
+    expect(AttachmentBlob.hydrate(stored, root).url).toBe(PNG_URL)
   })
 
   test("payloads the request builders would reject are not laundered into blobs", () => {
@@ -85,20 +111,10 @@ describe("AttachmentBlob store", () => {
     expect(AttachmentBlob.externalize(nonCanonical, root)).toBe(nonCanonical)
   })
 
-  test("only <root>/<sha[0:2]>/<sha256>.<ext> counts as a stored blob", () => {
-    const root = tmpRoot()
-    const stored = AttachmentBlob.externalize({ mime: "image/png", url: PNG_URL }, root)
-    expect(AttachmentBlob.isBlobUrl(stored.url.replace(/^file:/, "FILE:"), root)).toBe(true)
-    expect(AttachmentBlob.isBlobUrl(pathToFileURL(path.join(root, ".migrated-v1")).href, root)).toBe(false)
-    const sha = path.basename(new URL(stored.url).pathname, ".png")
-    expect(AttachmentBlob.isBlobUrl(pathToFileURL(path.join(root, "ff", `${sha}.png`)).href, root)).toBe(false)
-    expect(AttachmentBlob.isBlobUrl(pathToFileURL(path.join(root, sha.slice(0, 2), "x", `${sha}.png`)).href, root)).toBe(false)
-  })
-
   test("a concurrent writer that already produced the blob wins without leaving temp files", () => {
     const root = tmpRoot()
-    const first = AttachmentBlob.put(PNG, "image/png", root)
-    expect(AttachmentBlob.put(PNG, "image/png", root)).toBe(first)
+    const first = AttachmentBlob.put(PNG, root)
+    expect(AttachmentBlob.put(PNG, root)).toBe(first)
     const leftovers = fs.readdirSync(root, { recursive: true }).filter((name) => String(name).endsWith(".tmp"))
     expect(leftovers).toHaveLength(0)
   })
@@ -141,7 +157,7 @@ describe("stored media stay off machine-specific surfaces", () => {
       url: stored.url,
     })
     expect(JSON.stringify(part)).toContain("[data-url:image/png:a.png]")
-    expect(JSON.stringify(part)).not.toContain("file:")
+    expect(JSON.stringify(part)).not.toContain("mimo-blob:")
   })
 })
 
@@ -259,7 +275,7 @@ describe("inline media leaves part rows", () => {
         const toolRow = JSON.stringify(storedData(tool.id))
         expect(fileRow).not.toContain(";base64,")
         expect(toolRow).not.toContain(";base64,")
-        expect(fileRow).toContain("file://")
+        expect(fileRow).toContain("mimo-blob://")
 
         const stored = yield* sessions.messages({ sessionID: info.id })
         const rendered = yield* Effect.promise(() => MessageV2.toModelMessages(stored, model))
@@ -277,7 +293,7 @@ describe("inline media leaves part rows", () => {
         const sessions = yield* SessionNs.Service
         const { info, userFile } = yield* seed
         const stored = storedFile(userFile.id)
-        fs.rmSync(new URL(stored.url), { force: true })
+        fs.rmSync(AttachmentBlob.blobPath(AttachmentBlob.referenceOf(stored.url)!), { force: true })
         const messages = yield* sessions.messages({ sessionID: info.id })
         const rendered = yield* Effect.promise(() => MessageV2.toModelMessages(messages, model))
         const body = JSON.stringify(rendered)
@@ -293,7 +309,8 @@ describe("inline media leaves part rows", () => {
       Effect.gen(function* () {
         const sessions = yield* SessionNs.Service
         const { info } = yield* seed
-        const hydrated = MessageV2.hydrateMedia(yield* sessions.messages({ sessionID: info.id }))
+        const messages = yield* sessions.messages({ sessionID: info.id })
+        const hydrated = yield* Effect.promise(() => MessageV2.hydrateMedia(messages))
         const urls = hydrated.flatMap((message) =>
           message.parts.flatMap((part) => {
             if (part.type === "file") return [part.url]
