@@ -78,6 +78,11 @@ describe("AttachmentBlob store", () => {
     expect(AttachmentBlob.externalize(malformed, root)).toBe(malformed)
     const empty = { mime: "image/png", url: "data:image/png;base64," }
     expect(AttachmentBlob.externalize(empty, root)).toBe(empty)
+    const caseMismatch = { mime: "image/png", url: PNG_URL.replace("image/png", "image/PNG") }
+    expect(AttachmentBlob.externalize(caseMismatch, root)).toBe(caseMismatch)
+    // Non-zero unused bits: decodes, but would not re-encode to the same text.
+    const nonCanonical = { mime: "image/png", url: "data:image/png;base64,YWJjZB==" }
+    expect(AttachmentBlob.externalize(nonCanonical, root)).toBe(nonCanonical)
   })
 
   test("only <root>/<sha[0:2]>/<sha256>.<ext> counts as a stored blob", () => {

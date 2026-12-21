@@ -97,18 +97,23 @@ export function put(bytes: Uint8Array, mime: string, root = ROOT) {
 const BASE64 = /^[a-z0-9+/]+={0,2}$/i
 
 /**
- * Move an inline base64 `url` into the store. Anything that is not a well-formed
- * base64 data URL whose media type matches `mime` (paths, http, stored blobs,
+ * Move an inline base64 `url` into the store. Anything that is not a canonical
+ * base64 data URL whose media type is exactly `mime` (paths, http, stored blobs,
  * mismatched or malformed payloads) is returned unchanged, so a payload the
- * request builders would reject is never laundered into a valid one.
+ * request builders would reject is never laundered into a valid one, and every
+ * stored blob hydrates back to the exact URL it replaced.
  */
 export function externalize<T extends { mime: string; url: string }>(file: T, root = ROOT): T {
   const match = file.url.match(DATA_URL)
   if (!match) return file
-  if (match[1]!.toLowerCase() !== file.mime.toLowerCase()) return file
+  if (match[1] !== file.mime) return file
   const payload = file.url.slice(match[0].length)
   if (payload.length % 4 !== 0 || !BASE64.test(payload)) return file
-  return { ...file, url: put(Buffer.from(payload, "base64"), file.mime, root) }
+  const bytes = Buffer.from(payload, "base64")
+  // Only canonical payloads move, so `hydrate` restores the exact URL and stored
+  // rows compare equal to what was written (e.g. idempotent re-import).
+  if (bytes.toString("base64") !== payload) return file
+  return { ...file, url: put(bytes, file.mime, root) }
 }
 
 /**

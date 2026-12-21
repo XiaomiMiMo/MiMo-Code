@@ -1,5 +1,6 @@
 import { indexImportedParts } from "../history/import"
 import { MessageV2 } from "./message-v2"
+import { AttachmentBlob } from "./attachment-blob"
 import { existsSync } from "fs"
 import { Log } from "../util"
 import { Database, eq, and, inArray } from "../storage"
@@ -311,7 +312,9 @@ export async function run(opts?: { force?: boolean; dbPath?: string }): Promise<
           }
 
           for (const p of importedParts) {
-            const data = p.data
+            // Written straight to the table, so externalize inline media here as the
+            // PartUpdated projector would (session/attachment-blob.ts).
+            const data = AttachmentBlob.mapFiles(p.data, AttachmentBlob.externalize)
             tx.insert(PartTable)
               .values({
                 id: p.id as PartID,
