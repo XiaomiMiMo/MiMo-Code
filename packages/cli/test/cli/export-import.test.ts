@@ -74,25 +74,40 @@ describe("CLI session transport", () => {
     expect(yield* Effect.sync(() => captureExportData(session.id))).toEqual(data)
   })))
 
-  it.live("sessions with stored media export inline and re-import idempotently", provideTmpdirInstance(() => Effect.gen(function* () {
+  it.live("sessions with stored tool media export inline and re-import idempotently", provideTmpdirInstance(() => Effect.gen(function* () {
     const { sessions, session } = yield* fixture()
     const main = (yield* Effect.sync(() => captureExportData(session.id))).messages[0].info
     const png = "data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8z8BQDwAEhQGAhKmMIQAAAABJRU5ErkJggg=="
-    yield* sessions.updatePart({
-      id: PartID.ascending(), sessionID: session.id, messageID: main.id, type: "file", mime: "image/png", filename: "a.png", url: png,
+    const answer = yield* sessions.updateMessage({
+      id: MessageID.ascending(), sessionID: session.id, agentID: "main", role: "assistant",
+      parentID: main.id, time: { created: Date.now(), completed: Date.now() },
+      modelID: ModelID.make("test"), providerID: ProviderID.make("test"), mode: "build", agent: "build",
+      path: { cwd: "/tmp/example", root: "/tmp/example" }, cost: 0,
+      tokens: { input: 1, output: 1, reasoning: 0, cache: { read: 0, write: 0 } }, finish: "tool-calls",
     })
+    yield* sessions.updatePart({
+      id: PartID.ascending(), sessionID: session.id, messageID: answer.id, type: "tool", callID: "call-image", tool: "read_image",
+      state: {
+        status: "completed", input: {}, output: "Image read", title: "a.png", metadata: {}, time: { start: 1, end: 2 },
+        attachments: [{ id: PartID.ascending(), sessionID: session.id, messageID: answer.id, type: "file", mime: "image/png", url: png }],
+      },
+    })
+    const storedRows = () => JSON.stringify(Database.use((db) => db.select({ data: PartTable.data }).from(PartTable).where(eq(PartTable.session_id, session.id)).all()))
+    expect(storedRows()).toContain("mimo-blob://")
+    expect(storedRows()).not.toContain(";base64,")
+
     const data = yield* Effect.sync(() => captureExportData(session.id))
     expect(JSON.stringify(data.messages)).toContain(png)
-    expect(JSON.stringify(data.messages)).not.toContain("file://")
-    // Same database: the stored blob reference must compare equal to the inline export.
+    expect(JSON.stringify(data.messages)).not.toContain("mimo-blob:")
+    // Same database: the stored reference must compare equal to the inline export.
     yield* Effect.sync(() => storeImportedSession(data.info, data.messages, data.queue))
     yield* Effect.sync(() => storeImportedSession(data.info, data.messages, data.queue))
     expect(yield* Effect.sync(() => captureExportData(session.id))).toEqual(data)
-    // Fresh import exports back unchanged; the user attachment stays inline.
+    // Fresh import: the tool media are externalized on the way in and export back unchanged.
     yield* sessions.remove(session.id)
     yield* Effect.sync(() => storeImportedSession(data.info, data.messages, data.queue))
-    const stored = Database.use((db) => db.select({ data: PartTable.data }).from(PartTable).where(eq(PartTable.session_id, session.id)).all())
-    expect(JSON.stringify(stored)).toContain(png)
+    expect(storedRows()).toContain("mimo-blob://")
+    expect(storedRows()).not.toContain(";base64,")
     expect(yield* Effect.sync(() => captureExportData(session.id))).toEqual(data)
   })))
 

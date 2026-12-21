@@ -5,6 +5,7 @@ import os from "node:os"
 import path from "node:path"
 import { pathToFileURL } from "node:url"
 import { Effect, Layer } from "effect"
+import { GlobalBus, type GlobalEvent } from "../../src/bus/global"
 import z from "zod"
 import { Instance } from "../../src/project/instance"
 import type { Provider } from "../../src/provider"
@@ -369,6 +370,28 @@ describe("tool-result media leave part rows; user attachments stay inline", () =
         const exported = JSON.stringify(captureExportData(info.id).messages)
         expect(exported).not.toContain(AttachmentBlob.ROOT)
         expect(exported.split(PNG.toString("base64")).length - 1).toBe(2)
+      }),
+    ),
+  )
+
+  it.live(
+    "the live sync event for remote workspaces carries stored tool media inline",
+    provideTmpdirInstance(() =>
+      Effect.gen(function* () {
+        const seen: unknown[] = []
+        const listener = (event: GlobalEvent) => {
+          const sync = event.payload.syncEvent as { type?: string; data?: unknown } | undefined
+          if (sync?.type === "message.part.updated.1") seen.push(sync.data)
+        }
+        GlobalBus.on("event", listener)
+        try {
+          yield* seed
+        } finally {
+          GlobalBus.off("event", listener)
+        }
+        const body = JSON.stringify(seen)
+        expect(body).toContain(PNG_URL)
+        expect(body).not.toContain("mimo-blob:")
       }),
     ),
   )

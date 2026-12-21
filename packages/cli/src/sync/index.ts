@@ -9,6 +9,7 @@ import { EventSequenceTable, EventTable } from "./event.sql"
 import { WorkspaceContext } from "@/control-plane/workspace-context"
 import { EventID } from "./schema"
 import { Flag } from "@/flag/flag"
+import { AttachmentBlob } from "../session/attachment-blob"
 
 export type Definition = {
   type: string
@@ -155,9 +156,14 @@ function process<Def extends Definition>(def: Def, event: Event<Def>, options: {
           workspace: WorkspaceContext.workspaceID,
           payload: {
             type: "sync",
+            // Remote workspaces replay this into their own database and cannot
+            // resolve this machine's stored media, so it carries them inline as the
+            // history export does (session/attachment-blob.ts). Local subscribers
+            // read the ProjectBus publication above, which keeps the reference.
             syncEvent: {
               type: versionedType(def.type, def.version),
               ...event,
+              data: AttachmentBlob.portableEvent(event.data),
             },
           },
         })
