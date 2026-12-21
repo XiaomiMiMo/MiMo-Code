@@ -120,6 +120,12 @@ export const PartTable = sqliteTable(
   ],
 )
 
+/** Pending state of the inline-media move (session/attachment-blob-migration.ts); the row is deleted when done. */
+export const AttachmentBlobMigrationTable = sqliteTable("attachment_blob_migration", {
+  version: integer().primaryKey(),
+  cursor: integer().notNull().default(0),
+})
+
 export const TodoTable = sqliteTable(
   "todo",
   {

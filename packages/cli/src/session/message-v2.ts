@@ -1062,8 +1062,13 @@ export function assertResumeModelBoundary(messages: ModelMessage[]) {
  * Read stored media back into base64 data URLs for one provider request. Parts
  * whose media the request drops anyway (compacted tool results, stripMedia)
  * stay as references so their bytes are never read.
+ *
+ * Request builders call this before `experimental.chat.messages.transform`, so
+ * plugins keep seeing the data URLs they saw before media moved out of part
+ * rows (session/attachment-blob.ts); `toModelMessagesEffect` repeats it for
+ * callers without a transform step, which is a no-op on data URLs.
  */
-function hydrateMedia(input: WithParts[], stripMedia?: boolean): WithParts[] {
+export function hydrateMedia(input: WithParts[], stripMedia?: boolean): WithParts[] {
   return input.map((message) => ({
     ...message,
     parts: message.parts.map((part) => {
@@ -1190,13 +1195,21 @@ export const toModelMessagesEffect = Effect.fnUntraced(function* (
         }
         // text/plain and directory files are converted into text parts, ignore them
         if (part.type === "file" && part.mime !== "text/plain" && part.mime !== "application/x-directory") {
-          if (part.url.startsWith("file:") && part.mime !== "application/pdf" && !/^(?:image|audio|video)\//.test(part.mime)) {
-            userMessage.parts.push({ type: "text", text: `[Attached local file: ${fileURLToPath(part.url)}]` })
-          } else if (options?.stripMedia && isMedia(part.mime)) {
+          if (options?.stripMedia && isMedia(part.mime)) {
             userMessage.parts.push({
               type: "text",
               text: `[Attached ${part.mime}: ${part.filename ?? "file"}]`,
             })
+          } else if (AttachmentBlob.isBlobUrl(part.url)) {
+            // Still a reference after hydrateMedia: the stored bytes are gone. Never
+            // hand the internal blob URL to the SDK (it would try to download it) or
+            // to the model as a "local file".
+            userMessage.parts.push({
+              type: "text",
+              text: `[Attached ${part.mime}: ${part.filename ?? "file"} (stored content is no longer available)]`,
+            })
+          } else if (part.url.startsWith("file:") && part.mime !== "application/pdf" && !/^(?:image|audio|video)\//.test(part.mime)) {
+            userMessage.parts.push({ type: "text", text: `[Attached local file: ${fileURLToPath(part.url)}]` })
           } else {
             userMessage.parts.push({
               type: "file",

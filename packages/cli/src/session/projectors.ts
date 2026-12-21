@@ -173,11 +173,8 @@ export default [
     MessageV2.Event.PartUpdated.schema.parse(data)
     if (data.part.sessionID !== data.sessionID) throw new SyncEvent.ReplayValidationError("Part belongs to another session")
     assertPartOwner(db, data.sessionID, data.part.messageID, data.part.id)
-    // Single writer of part rows and of the published event: inline base64 media
-    // leaves here as a blob reference, so neither the row nor any subscriber
-    // carries the bytes (session/attachment-blob.ts).
-    data.part = AttachmentBlob.mapFiles(data.part, AttachmentBlob.externalize)
-    const { id, messageID, sessionID, ...rest } = data.part
+    const { id, messageID, sessionID, ...incoming } = data.part
+    let rest = incoming
     const current = db.select().from(PartTable).where(eq(PartTable.id, id)).get()
     if (current?.data.type === "tool" && rest.type !== "tool") throw new Error("Tool part type changed")
     if (rest.type === "tool") {
@@ -192,8 +189,14 @@ export default [
           (source.replay || rest.state.status !== tool.state.status)) rest.state = tool.state
         if (tool.metadata?.providerExecuted) rest.metadata = { ...rest.metadata, providerExecuted: true }
       }
-      data.part = { ...rest, id, messageID, sessionID }
     }
+    // Single writer of part rows and of the published event: once the update is
+    // known to land, inline base64 media leave as a blob reference, so neither
+    // the row nor any subscriber carries the bytes (session/attachment-blob.ts).
+    // Writing the blob here replaces writing the same bytes into the row as
+    // base64, so the write lock is held no longer than before.
+    rest = AttachmentBlob.mapFiles(rest, AttachmentBlob.externalize)
+    data.part = { ...rest, id, messageID, sessionID }
 
     try {
       db.insert(PartTable)

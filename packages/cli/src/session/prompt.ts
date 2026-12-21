@@ -5,6 +5,7 @@ import os from "os"
 import z from "zod"
 import { SessionID, MessageID, PartID } from "./schema"
 import { MessageV2, COMPOSE_REMINDER_MARKER } from "./message-v2"
+import { AttachmentBlob } from "./attachment-blob"
 import { memoryPath, metaDir } from "./checkpoint-paths"
 export { COMPOSE_REMINDER_MARKER }
 import {
@@ -406,7 +407,9 @@ function localAttachmentPath(part: { url?: string; source?: unknown }) {
   const source = part.source
   if (source && typeof source === "object" && "type" in source && source.type === "resource") return
   const original = source && typeof source === "object" && "type" in source && source.type === "file" && "path" in source && typeof source.path === "string" ? source.path : undefined
-  if (part.url?.startsWith("file:")) {
+  // A stored blob (session/attachment-blob.ts) is engine storage, not the user's
+  // file: like a data URL it names nothing, so only `source.path` counts.
+  if (part.url?.startsWith("file:") && !AttachmentBlob.isBlobUrl(part.url)) {
     try {
       const resolved = fileURLToPath(part.url)
       if (original && path.normalize(original) !== path.normalize(resolved)) return
@@ -5918,6 +5921,7 @@ NOTE: At any point in time through this workflow you should feel free to ask the
                 if (step === 1)
                   yield* summary.summarize({ sessionID, messageID: lastUser.id }).pipe(Effect.ignore, Effect.forkIn(scope))
 
+                msgs = MessageV2.hydrateMedia(msgs)
                 yield* plugin.trigger("experimental.chat.messages.transform", {}, { messages: msgs })
 
                 const format = lastUser.format ?? { type: "text" as const }

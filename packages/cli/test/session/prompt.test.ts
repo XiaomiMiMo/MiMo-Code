@@ -11,6 +11,7 @@ import { Instance } from "../../src/project/instance"
 import { ModelID, ProviderID } from "../../src/provider/schema"
 import { Session } from "../../src/session"
 import { MessageV2 } from "../../src/session/message-v2"
+import { AttachmentBlob } from "../../src/session/attachment-blob"
 import {
   SessionPrompt,
   isUserAttachmentImagePart,
@@ -766,7 +767,7 @@ describe("session.prompt missing file", () => {
             const imageText = image.flatMap((part) => (part.type === "text" ? [part.text] : [])).join("\n")
             expect(imageText).toContain("Called the `read_image` tool")
             expect(imageText).not.toContain("Cannot read binary file")
-            expect(image.some((part) => part.type === "file" && part.mime === "image/png" && part.url.startsWith("data:"))).toBe(true)
+            expect(image.some((part) => part.type === "file" && part.mime === "image/png" && AttachmentBlob.hydrate(part).url.startsWith("data:"))).toBe(true)
 
             const audio = yield* resolve("clip.wav")
             const audioText = audio.flatMap((part) => (part.type === "text" ? [part.text] : [])).join("\n")
@@ -785,7 +786,7 @@ describe("session.prompt missing file", () => {
             const pdfText = pdf.flatMap((part) => (part.type === "text" ? [part.text] : [])).join("\n")
             expect(pdfText).toContain("Called the `read` tool")
             expect(pdfText).not.toContain("Cannot read binary file")
-            expect(pdf.some((part) => part.type === "file" && part.mime === "application/pdf" && part.url.startsWith("data:"))).toBe(true)
+            expect(pdf.some((part) => part.type === "file" && part.mime === "application/pdf" && AttachmentBlob.hydrate(part).url.startsWith("data:"))).toBe(true)
 
             yield* sessions.remove(session.id)
           }),
@@ -1005,7 +1006,7 @@ describe("session.prompt user image attachment envelope", () => {
             if (storedFile?.source?.type !== "file") throw new Error("expected local image source")
             const localImagePath = storedFile.source.path
             expect(yield* Effect.promise(() => Bun.file(localImagePath).bytes())).toEqual(
-              new Uint8Array(Buffer.from(storedFile.url.split(",")[1]!, "base64")),
+              new Uint8Array(Buffer.from(AttachmentBlob.hydrate(storedFile).url.split(",")[1]!, "base64")),
             )
             const userText = texts.find((p) => p.text === "这些才是我们团队成员名单")
             expect(userText).toBeDefined()
@@ -1063,7 +1064,7 @@ describe("session.prompt user image attachment envelope", () => {
             )
             const files = stored.parts.filter((p) => p.type === "file") as Extract<MessageV2.Part, { type: "file" }>[]
             expect(files).toHaveLength(2)
-            expect(files.every((f) => f.url.startsWith("data:image/png;base64,"))).toBe(true)
+            expect(files.every((f) => AttachmentBlob.isBlobUrl(f.url) && AttachmentBlob.hydrate(f).url.startsWith("data:image/png;base64,"))).toBe(true)
             expect(stored.parts.at(-1)?.id).toBe(env!.id)
             yield* sessions.remove(session.id)
           }),
@@ -1107,7 +1108,7 @@ describe("session.prompt user image attachment envelope", () => {
             expect(env!.text).toContain(`- only.png (image/png): ${onlyPath}`)
             const files = stored.parts.filter((p) => p.type === "file") as Extract<MessageV2.Part, { type: "file" }>[]
             expect(files).toHaveLength(1)
-            expect(files[0]!.url.startsWith("data:image/png;base64,")).toBe(true)
+            expect(AttachmentBlob.isBlobUrl(files[0]!.url) && AttachmentBlob.hydrate(files[0]!).url.startsWith("data:image/png;base64,")).toBe(true)
             yield* sessions.remove(session.id)
           }),
         ),

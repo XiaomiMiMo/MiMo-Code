@@ -144,6 +144,8 @@ export const HistoryTool = Tool.define(
               // Engine-stored media (session/attachment-blob.ts) is readable here;
               // any other file:// URL is a user path and keeps its own permissions.
               const media = AttachmentBlob.hydrate(attachment)
+              if (AttachmentBlob.isBlobUrl(media.url))
+                return reply("The stored copy of this attachment is no longer available; no file was read.")
               if (/^file:/i.test(media.url))
                 return reply(
                   "Cannot display historical file:// media. Use read with normal path permissions; no file was read.",

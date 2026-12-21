@@ -1,4 +1,4 @@
-import { createHash } from "node:crypto"
+import { createHash, randomBytes } from "node:crypto"
 import fs from "node:fs"
 import path from "node:path"
 import { fileURLToPath, pathToFileURL } from "node:url"
@@ -54,9 +54,15 @@ export function blobPath(sha256: string, mime: string, root = ROOT) {
   return path.join(root, sha256.slice(0, 2), `${sha256}.${extension(mime)}`)
 }
 
-/** True when `url` is a `file:` URL that points inside the blob store. */
+const BLOB_RELATIVE = /^[0-9a-f]{2}[\\/]([0-9a-f]{64})\.[a-z0-9]+$/
+
+/**
+ * True when `url` is a `file:` URL naming a blob of the store: exactly
+ * `<root>/<sha[0:2]>/<sha256>.<ext>`, so store bookkeeping (markers, temp files)
+ * and arbitrary paths under the root never count as stored media.
+ */
 export function isBlobUrl(url: string, root = ROOT) {
-  if (!url.startsWith("file:")) return false
+  if (!/^file:/i.test(url)) return false
   let file: string
   try {
     file = fileURLToPath(url)
@@ -64,36 +70,50 @@ export function isBlobUrl(url: string, root = ROOT) {
     return false
   }
   const relative = path.relative(root, file)
-  return relative !== "" && !relative.startsWith("..") && !path.isAbsolute(relative)
+  const match = BLOB_RELATIVE.exec(relative)
+  return !!match && match[1]!.startsWith(relative.slice(0, 2))
 }
 
 /** Write `bytes` once under their sha256 and return the blob's `file:` URL. */
 export function put(bytes: Uint8Array, mime: string, root = ROOT) {
   const sha256 = createHash("sha256").update(bytes).digest("hex")
   const file = blobPath(sha256, mime, root)
-  if (!fs.existsSync(file)) {
-    fs.mkdirSync(path.dirname(file), { recursive: true })
-    const temp = `${file}.${process.pid}.${Date.now()}.tmp`
+  if (fs.existsSync(file)) return pathToFileURL(file).href
+  fs.mkdirSync(path.dirname(file), { recursive: true })
+  const temp = `${file}.${process.pid}.${randomBytes(6).toString("hex")}.tmp`
+  try {
     fs.writeFileSync(temp, bytes)
     fs.renameSync(temp, file)
+  } catch (error) {
+    fs.rmSync(temp, { force: true })
+    // Blobs are immutable and content-addressed: another writer that got there
+    // first (Windows reports EPERM/EEXIST while it holds the target) produced the
+    // same bytes, so its file is ours too.
+    if (!fs.existsSync(file)) throw error
   }
   return pathToFileURL(file).href
 }
 
+const BASE64 = /^[a-z0-9+/]*={0,2}$/i
+
 /**
- * Move an inline base64 `url` into the store. Anything that is not a base64
- * data URL (paths, http, already-stored blobs) is returned unchanged.
+ * Move an inline base64 `url` into the store. Anything that is not a well-formed
+ * base64 data URL whose media type matches `mime` (paths, http, stored blobs,
+ * mismatched or malformed payloads) is returned unchanged, so a payload the
+ * request builders would reject is never laundered into a valid one.
  */
 export function externalize<T extends { mime: string; url: string }>(file: T, root = ROOT): T {
   const match = file.url.match(DATA_URL)
   if (!match) return file
-  const bytes = Buffer.from(file.url.slice(match[0].length), "base64")
-  return { ...file, url: put(bytes, file.mime, root) }
+  if (match[1]!.toLowerCase() !== file.mime.toLowerCase()) return file
+  const payload = file.url.slice(match[0].length)
+  if (payload.length % 4 !== 0 || !BASE64.test(payload)) return file
+  return { ...file, url: put(Buffer.from(payload, "base64"), file.mime, root) }
 }
 
 /**
  * Inverse of `externalize` at request time. A blob whose file is gone keeps its
- * `file:` URL, which the request builders already treat as not inlinable.
+ * `file:` URL; callers check `isBlobUrl` on the result to tell it apart.
  */
 export function hydrate<T extends { mime: string; url: string }>(file: T, root = ROOT): T {
   if (!isBlobUrl(file.url, root)) return file
@@ -108,12 +128,19 @@ export function hydrate<T extends { mime: string; url: string }>(file: T, root =
 
 type Media = { mime: string; url: string }
 type MediaFn = <F extends Media>(file: F) => F
-type PartShape = { type?: unknown; mime?: unknown; url?: unknown; state?: { status?: unknown; attachments?: Media[] } }
+type PartShape = { type?: unknown; mime?: unknown; url?: unknown; state?: { status?: unknown; attachments?: unknown } }
+
+function isMedia(value: unknown): value is Media {
+  if (!value || typeof value !== "object") return false
+  const item: { mime?: unknown; url?: unknown } = value
+  return typeof item.mime === "string" && typeof item.url === "string"
+}
 
 /**
  * Apply `fn` to every media-bearing file of a part — a file part itself, or a
  * finished tool result's attachments. Structural so it serves both live parts
- * and raw `part.data` rows (the background migration) without importing MessageV2.
+ * and raw `part.data` rows (the background migration) without importing
+ * MessageV2; malformed entries in old rows are passed through untouched.
  */
 export function mapFiles<P extends object>(part: P, fn: MediaFn): P {
   const value: PartShape = part
@@ -123,8 +150,9 @@ export function mapFiles<P extends object>(part: P, fn: MediaFn): P {
   }
   const state = value.state
   if (value.type !== "tool" || !state || (state.status !== "completed" && state.status !== "error")) return part
-  if (!state.attachments?.length) return part
-  return { ...part, state: { ...state, attachments: state.attachments.map((file) => fn(file)) } }
+  if (!Array.isArray(state.attachments) || state.attachments.length === 0) return part
+  const attachments: unknown[] = state.attachments
+  return { ...part, state: { ...state, attachments: attachments.map((item) => (isMedia(item) ? fn(item) : item)) } }
 }
 
 export * as AttachmentBlob from "./attachment-blob"

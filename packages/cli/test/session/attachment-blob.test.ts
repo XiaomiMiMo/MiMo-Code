@@ -4,6 +4,7 @@ import os from "node:os"
 import path from "node:path"
 import { pathToFileURL } from "node:url"
 import { Effect, Layer } from "effect"
+import z from "zod"
 import { Instance } from "../../src/project/instance"
 import type { Provider } from "../../src/provider"
 import { ModelID, ProviderID } from "../../src/provider/schema"
@@ -11,7 +12,7 @@ import { Session as SessionNs } from "../../src/session"
 import { MessageV2 } from "../../src/session/message-v2"
 import { AttachmentBlob } from "../../src/session/attachment-blob"
 import { migrateBatch } from "../../src/session/attachment-blob-migration"
-import { PartTable } from "../../src/session/session.sql"
+import { AttachmentBlobMigrationTable, PartTable } from "../../src/session/session.sql"
 import { MessageID, PartID } from "../../src/session/schema"
 import { Database, eq } from "../../src/storage"
 import * as CrossSpawnSpawner from "../../src/effect/cross-spawn-spawner"
@@ -21,8 +22,11 @@ import { Log } from "../../src/util"
 
 void Log.init({ print: false })
 
+const roots: string[] = []
+
 afterEach(async () => {
   await Instance.disposeAll()
+  for (const root of roots.splice(0)) fs.rmSync(root, { recursive: true, force: true })
 })
 
 const PNG = Buffer.from(
@@ -32,7 +36,9 @@ const PNG = Buffer.from(
 const PNG_URL = `data:image/png;base64,${PNG.toString("base64")}`
 
 function tmpRoot() {
-  return fs.mkdtempSync(path.join(os.tmpdir(), "attachment-blob-"))
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), "attachment-blob-"))
+  roots.push(root)
+  return root
 }
 
 describe("AttachmentBlob store", () => {
@@ -62,6 +68,32 @@ describe("AttachmentBlob store", () => {
     expect(AttachmentBlob.externalize(remote, root)).toBe(remote)
   })
 
+  test("payloads the request builders would reject are not laundered into blobs", () => {
+    const root = tmpRoot()
+    const mismatch = { mime: "image/jpeg", url: PNG_URL }
+    expect(AttachmentBlob.externalize(mismatch, root)).toBe(mismatch)
+    const malformed = { mime: "image/png", url: "data:image/png;base64,ab$cd===" }
+    expect(AttachmentBlob.externalize(malformed, root)).toBe(malformed)
+  })
+
+  test("only <root>/<sha[0:2]>/<sha256>.<ext> counts as a stored blob", () => {
+    const root = tmpRoot()
+    const stored = AttachmentBlob.externalize({ mime: "image/png", url: PNG_URL }, root)
+    expect(AttachmentBlob.isBlobUrl(stored.url.replace(/^file:/, "FILE:"), root)).toBe(true)
+    expect(AttachmentBlob.isBlobUrl(pathToFileURL(path.join(root, ".migrated-v1")).href, root)).toBe(false)
+    const sha = path.basename(new URL(stored.url).pathname, ".png")
+    expect(AttachmentBlob.isBlobUrl(pathToFileURL(path.join(root, "ff", `${sha}.png`)).href, root)).toBe(false)
+    expect(AttachmentBlob.isBlobUrl(pathToFileURL(path.join(root, sha.slice(0, 2), "x", `${sha}.png`)).href, root)).toBe(false)
+  })
+
+  test("a concurrent writer that already produced the blob wins without leaving temp files", () => {
+    const root = tmpRoot()
+    const first = AttachmentBlob.put(PNG, "image/png", root)
+    expect(AttachmentBlob.put(PNG, "image/png", root)).toBe(first)
+    const leftovers = fs.readdirSync(root, { recursive: true }).filter((name) => String(name).endsWith(".tmp"))
+    expect(leftovers).toHaveLength(0)
+  })
+
   test("a blob whose file is gone keeps its reference instead of throwing", () => {
     const root = tmpRoot()
     const stored = AttachmentBlob.externalize({ mime: "video/mp4", url: "data:video/mp4;base64,AAAA" }, root)
@@ -77,6 +109,8 @@ describe("AttachmentBlob store", () => {
       state: { status: "completed", attachments: [{ mime: "image/png", url: PNG_URL }] },
     }
     expect(AttachmentBlob.mapFiles(tool, fn).state.attachments[0].url).toBe("mapped")
+    const malformed = { type: "tool", state: { status: "completed", attachments: [null, { mime: 1 }] } }
+    expect(AttachmentBlob.mapFiles(malformed, fn).state.attachments).toEqual([null, { mime: 1 }])
     const running = { type: "tool", state: { status: "running" } }
     expect(AttachmentBlob.mapFiles(running, fn)).toBe(running)
     const text = { type: "text", text: PNG_URL }
@@ -182,6 +216,10 @@ function storedData(id: string) {
     ?.data
 }
 
+function storedFile(id: string) {
+  return z.object({ mime: z.string(), url: z.string() }).parse(storedData(id))
+}
+
 describe("inline media leaves part rows", () => {
   it.live(
     "parts are stored as blob references and rebuilt into base64 only for the model request",
@@ -201,6 +239,42 @@ describe("inline media leaves part rows", () => {
         const body = JSON.stringify(rendered)
         const encoded = PNG.toString("base64")
         expect(body.split(encoded).length - 1).toBe(2)
+      }),
+    ),
+  )
+
+  it.live(
+    "a user attachment whose blob is gone becomes a text placeholder, never a file URL",
+    provideTmpdirInstance(() =>
+      Effect.gen(function* () {
+        const sessions = yield* SessionNs.Service
+        const { info, userFile } = yield* seed
+        const stored = storedFile(userFile.id)
+        fs.rmSync(new URL(stored.url), { force: true })
+        const messages = yield* sessions.messages({ sessionID: info.id })
+        const rendered = yield* Effect.promise(() => MessageV2.toModelMessages(messages, model))
+        const body = JSON.stringify(rendered)
+        expect(body).toContain("pasted.png (stored content is no longer available)")
+        expect(body).not.toContain(stored.url)
+      }),
+    ),
+  )
+
+  it.live(
+    "hydrateMedia gives plugin transforms the data URLs they saw before",
+    provideTmpdirInstance(() =>
+      Effect.gen(function* () {
+        const sessions = yield* SessionNs.Service
+        const { info } = yield* seed
+        const hydrated = MessageV2.hydrateMedia(yield* sessions.messages({ sessionID: info.id }))
+        const urls = hydrated.flatMap((message) =>
+          message.parts.flatMap((part) => {
+            if (part.type === "file") return [part.url]
+            if (part.type === "tool" && part.state.status === "completed") return (part.state.attachments ?? []).map((file) => file.url)
+            return []
+          }),
+        )
+        expect(urls).toEqual([PNG_URL, PNG_URL])
       }),
     ),
   )
@@ -234,15 +308,17 @@ describe("inline media leaves part rows", () => {
         legacy(tool.id)
         expect(JSON.stringify(storedData(tool.id))).toContain(";base64,")
 
-        const state = { cursor: 0, moved: 0 }
-        while (migrateBatch(Database.Client(), state, { budgetMs: 1000 })) {}
-        expect(state.moved).toBe(2)
+        Database.use((db) => db.insert(AttachmentBlobMigrationTable).values({ version: 1 }).onConflictDoUpdate({ target: AttachmentBlobMigrationTable.version, set: { cursor: 0 } }).run())
+
+        // A zero budget makes no progress but keeps the pending state.
+        expect(migrateBatch(Database.Client(), { budgetMs: 0 })).toBe(true)
+        while (migrateBatch(Database.Client(), { budgetMs: 1000 })) {}
         expect(JSON.stringify(storedData(userFile.id))).not.toContain(";base64,")
         expect(JSON.stringify(storedData(tool.id))).not.toContain(";base64,")
-
-        const again = { cursor: 0, moved: 0 }
-        while (migrateBatch(Database.Client(), again, { budgetMs: 1000 })) {}
-        expect(again.moved).toBe(0)
+        expect(AttachmentBlob.hydrate(storedFile(userFile.id)).url).toBe(PNG_URL)
+        // Done is recorded in this database, not in a file shared by every database.
+        expect(Database.use((db) => db.select().from(AttachmentBlobMigrationTable).all())).toEqual([])
+        expect(migrateBatch(Database.Client(), { budgetMs: 1000 })).toBe(false)
       }),
     ),
   )
