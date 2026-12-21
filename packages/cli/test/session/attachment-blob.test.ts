@@ -12,9 +12,11 @@ import { Session as SessionNs } from "../../src/session"
 import { MessageV2 } from "../../src/session/message-v2"
 import { AttachmentBlob } from "../../src/session/attachment-blob"
 import { migrateBatch, SCAN_WINDOW } from "../../src/session/attachment-blob-migration"
+import { serializePart } from "../../src/session/trajectory"
 import { AttachmentBlobMigrationTable, PartTable } from "../../src/session/session.sql"
 import { MessageID, PartID } from "../../src/session/schema"
 import { Database, eq } from "../../src/storage"
+import { captureExportData } from "../../src/cli/cmd/export"
 import * as CrossSpawnSpawner from "../../src/effect/cross-spawn-spawner"
 import { provideTmpdirInstance } from "../fixture/fixture"
 import { testEffect } from "../lib/effect"
@@ -117,6 +119,24 @@ describe("AttachmentBlob store", () => {
     expect(AttachmentBlob.mapFiles(running, fn)).toBe(running)
     const text = { type: "text", text: PNG_URL }
     expect(AttachmentBlob.mapFiles(text, fn)).toBe(text)
+  })
+})
+
+describe("stored media stay off machine-specific surfaces", () => {
+  test("trajectory summarizes a stored blob like the data URL it replaced", () => {
+    const root = AttachmentBlob.ROOT
+    const stored = AttachmentBlob.externalize({ mime: "image/png", url: PNG_URL }, root)
+    const part = serializePart({
+      id: PartID.ascending(),
+      sessionID: "ses_example" as never,
+      messageID: "msg_example" as never,
+      type: "file",
+      mime: "image/png",
+      filename: "a.png",
+      url: stored.url,
+    })
+    expect(JSON.stringify(part)).toContain("[data-url:image/png:a.png]")
+    expect(JSON.stringify(part)).not.toContain("file:")
   })
 })
 
@@ -277,6 +297,18 @@ describe("inline media leaves part rows", () => {
           }),
         )
         expect(urls).toEqual([PNG_URL, PNG_URL])
+      }),
+    ),
+  )
+
+  it.live(
+    "exports carry stored media inline, not local blob paths",
+    provideTmpdirInstance(() =>
+      Effect.gen(function* () {
+        const { info } = yield* seed
+        const exported = JSON.stringify(captureExportData(info.id).messages)
+        expect(exported).not.toContain(AttachmentBlob.ROOT)
+        expect(exported.split(PNG.toString("base64")).length - 1).toBe(2)
       }),
     ),
   )

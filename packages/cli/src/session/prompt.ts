@@ -477,7 +477,7 @@ function envelopeLocalPath(item: {
 }): string | undefined {
   const sourcePath = item.source?.type === "file" ? item.source.path : undefined
   if (sourcePath && path.isAbsolute(sourcePath)) return sourcePath
-  if (item.url?.startsWith("file:")) {
+  if (item.url?.startsWith("file:") && !AttachmentBlob.isBlobUrl(item.url)) {
     try {
       const resolved = fileURLToPath(item.url)
       if (path.isAbsolute(resolved)) return resolved
@@ -3091,6 +3091,23 @@ NOTE: At any point in time through this workflow you should feel free to ask the
               })
             }
             return pieces
+          }
+          // A resubmitted stored part (TUI revert/fork refills the composer from
+          // history) carries an engine blob reference (session/attachment-blob.ts).
+          // It is our own copy of inline bytes, not the user's file: read it back
+          // and take the data: path, keeping the original `source`.
+          if (AttachmentBlob.isBlobUrl(part.url)) {
+            const hydrated = AttachmentBlob.hydrate(part)
+            if (!AttachmentBlob.isBlobUrl(hydrated.url)) return yield* resolvePart(hydrated)
+            return [
+              {
+                messageID: info.id,
+                sessionID: input.sessionID,
+                type: "text",
+                synthetic: true,
+                text: `[Attached ${part.mime}: ${part.filename ?? "file"} (stored content is no longer available)]`,
+              },
+            ]
           }
           const url = new URL(part.url)
           switch (url.protocol) {

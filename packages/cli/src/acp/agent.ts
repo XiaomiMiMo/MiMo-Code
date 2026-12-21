@@ -47,6 +47,7 @@ import { ConfigMCP } from "@/config/mcp"
 import { z } from "zod"
 import type { AssistantMessage, Event, OpencodeClient, SessionMessageResponse, ToolPart } from "@mimo-ai/sdk/v2"
 import { applyPatch } from "diff"
+import { AttachmentBlob } from "@/session/attachment-blob"
 import { InstallationVersion } from "@/installation/version"
 
 type ModeOption = { id: string; name: string; description?: string }
@@ -938,9 +939,13 @@ export class Agent implements ACPAgent {
         // - data: URLs with image/* → image block
         // - data: URLs with text/* or application/json → resource with text
         // - data: URLs with other types → resource with blob
-        const url = part.url
         const filename = part.filename ?? "file"
         const mime = part.mime || "application/octet-stream"
+        // Engine-stored media (session/attachment-blob.ts) replay as the inline
+        // content they were; a blob whose bytes are gone is skipped rather than
+        // sent as an internal storage path.
+        const stored = AttachmentBlob.hydrate({ mime, url: part.url })
+        const url = AttachmentBlob.isBlobUrl(stored.url) ? "" : stored.url
         const messageChunk = message.info.role === "user" ? "user_message_chunk" : "agent_message_chunk"
 
         if (url.startsWith("file://")) {
