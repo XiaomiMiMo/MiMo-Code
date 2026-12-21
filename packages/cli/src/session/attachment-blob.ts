@@ -65,15 +65,26 @@ function verifiedBytes(sha: string, bytes: Buffer, stat: fs.Stats, file: string)
   return bytes
 }
 
+/** Best-effort: a read-only file must be made writable before Windows lets it be replaced or removed. */
+function makeWritable(file: string) {
+  try {
+    fs.chmodSync(file, 0o644)
+  } catch {
+    // Already gone or not ours to change; the caller's next step reports what matters.
+  }
+}
+
 /** Write `bytes` once under their sha256 and return the `mimo-blob://` reference. */
 export function put(bytes: Uint8Array, root = ROOT) {
   const sha = sha256Of(bytes)
+  const reference = `${SCHEME}//${sha}`
   const file = blobPath(sha, root)
   const existing = fs.statSync(file, { throwIfNoEntry: false })
   // A same-size file is trusted here; reads verify the hash and treat a bad file as missing.
-  if (existing?.size === bytes.byteLength) return `${SCHEME}//${sha}`
+  if (existing?.size === bytes.byteLength) return reference
   prepareRoot(root)
   fs.mkdirSync(path.dirname(file), { recursive: true, mode: 0o700 })
+  // The temp file stays writable until it is in place, so a failed rename can always clean it up.
   const temp = `${file}.${process.pid}.${randomBytes(6).toString("hex")}.tmp`
   try {
     const fd = fs.openSync(temp, "w", 0o600)
@@ -83,12 +94,10 @@ export function put(bytes: Uint8Array, root = ROOT) {
     } finally {
       fs.closeSync(fd)
     }
-    fs.chmodSync(temp, 0o444)
-    if (existing) {
-      // Truncated or corrupt leftover: replace it.
-      fs.chmodSync(file, 0o644)
-      fs.rmSync(file, { force: true })
-    }
+    // Replace a truncated or corrupt leftover in one rename; never delete the target first, so a
+    // concurrent writer's good copy is never removed. POSIX renames over a read-only file; Windows
+    // needs the target writable.
+    if (existing) makeWritable(file)
     fs.renameSync(temp, file)
   } catch (error) {
     fs.rmSync(temp, { force: true })
@@ -96,8 +105,14 @@ export function put(bytes: Uint8Array, root = ROOT) {
     // first (Windows reports EPERM/EEXIST while it holds the target) produced the
     // same bytes, so its file is ours too.
     if (fs.statSync(file, { throwIfNoEntry: false })?.size !== bytes.byteLength) throw error
+    return reference
   }
-  return `${SCHEME}//${sha}`
+  try {
+    fs.chmodSync(file, 0o444)
+  } catch {
+    // Read-only is protection, not correctness: reads verify the hash either way.
+  }
+  return reference
 }
 
 /**

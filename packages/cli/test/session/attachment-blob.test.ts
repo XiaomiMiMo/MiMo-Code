@@ -29,7 +29,7 @@ const roots: string[] = []
 
 afterEach(async () => {
   await Instance.disposeAll()
-  for (const root of roots.splice(0)) fs.rmSync(root, { recursive: true, force: true })
+  for (const root of roots.splice(0)) removeTree(root)
 })
 
 const PNG = Buffer.from(
@@ -37,6 +37,13 @@ const PNG = Buffer.from(
   "base64",
 )
 const PNG_URL = `data:image/png;base64,${PNG.toString("base64")}`
+
+/** Blobs are read-only; Windows refuses to delete them until they are writable again. */
+function removeTree(root: string) {
+  if (!fs.existsSync(root)) return
+  for (const name of fs.readdirSync(root, { recursive: true })) fs.chmodSync(path.join(root, String(name)), 0o755)
+  fs.rmSync(root, { recursive: true, force: true })
+}
 
 function tmpRoot() {
   const root = fs.mkdtempSync(path.join(os.tmpdir(), "attachment-blob-"))
@@ -70,7 +77,7 @@ describe("AttachmentBlob store", () => {
     const stored = AttachmentBlob.externalize({ mime: "image/png", url: PNG_URL }, root)
     const moved = tmpRoot()
     fs.cpSync(root, moved, { recursive: true })
-    fs.rmSync(root, { recursive: true, force: true })
+    removeTree(root)
     expect(AttachmentBlob.hydrate(stored, moved).url).toBe(PNG_URL)
   })
 
@@ -92,8 +99,12 @@ describe("AttachmentBlob store", () => {
     fs.chmodSync(file, 0o644)
     fs.writeFileSync(file, PNG.subarray(0, 10))
     expect(AttachmentBlob.hydrate(stored, root)).toEqual(stored)
+    fs.chmodSync(file, 0o444)
     AttachmentBlob.put(PNG, root)
     expect(AttachmentBlob.hydrate(stored, root).url).toBe(PNG_URL)
+    // Replaced in place: read-only again, and no temp file left behind.
+    expect(fs.statSync(file).mode & 0o222).toBe(0)
+    expect(fs.readdirSync(path.dirname(file))).toEqual([path.basename(file)])
   })
 
   test("payloads the request builders would reject are not laundered into blobs", () => {
@@ -122,7 +133,7 @@ describe("AttachmentBlob store", () => {
   test("a blob whose file is gone keeps its reference instead of throwing", () => {
     const root = tmpRoot()
     const stored = AttachmentBlob.externalize({ mime: "video/mp4", url: "data:video/mp4;base64,AAAA" }, root)
-    fs.rmSync(root, { recursive: true, force: true })
+    removeTree(root)
     expect(AttachmentBlob.hydrate(stored, root)).toEqual(stored)
   })
 
@@ -293,7 +304,9 @@ describe("inline media leaves part rows", () => {
         const sessions = yield* SessionNs.Service
         const { info, userFile } = yield* seed
         const stored = storedFile(userFile.id)
-        fs.rmSync(AttachmentBlob.blobPath(AttachmentBlob.referenceOf(stored.url)!), { force: true })
+        const file = AttachmentBlob.blobPath(AttachmentBlob.referenceOf(stored.url)!)
+        fs.chmodSync(file, 0o644)
+        fs.rmSync(file, { force: true })
         const messages = yield* sessions.messages({ sessionID: info.id })
         const rendered = yield* Effect.promise(() => MessageV2.toModelMessages(messages, model))
         const body = JSON.stringify(rendered)

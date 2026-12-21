@@ -1128,7 +1128,9 @@ describe("session.prompt user image attachment envelope", () => {
             expect(reminder).not.toContain(AttachmentBlob.ROOT)
             expect(reminder).not.toContain("Called the `read")
 
-            fs.rmSync(AttachmentBlob.blobPath(AttachmentBlob.referenceOf(original.url)!))
+            const blob = AttachmentBlob.blobPath(AttachmentBlob.referenceOf(original.url)!)
+            fs.chmodSync(blob, 0o644) // read-only blobs cannot be deleted on Windows otherwise
+            fs.rmSync(blob)
             const missing = yield* resubmit(original.url)
             const missingParts = MessageV2.get({ sessionID: session.id, messageID: missing.info.id }).parts
             expect(missingParts.some((p) => p.type === "file")).toBe(false)
