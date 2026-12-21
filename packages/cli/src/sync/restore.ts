@@ -6,6 +6,7 @@ import { MessageTable, PartTable, SessionTable } from "@/session/session.sql"
 import { EventSequenceTable, EventTable } from "./event.sql"
 import { SyncEvent } from "."
 import * as QueueSync from "@/inbox/sync"
+import { AttachmentBlob } from "../session/attachment-blob"
 
 export const ReplayEventSchema = z.object({
   id: z.string(),
@@ -58,7 +59,7 @@ export function installRestore(input: {
       const identical = stored.length === events.length && stored.every((event, index) => {
         const incoming = events[index]
         return event.id === incoming.id && event.seq === incoming.seq && event.type === incoming.type &&
-          isDeepStrictEqual(event.data, incoming.data)
+          isDeepStrictEqual(AttachmentBlob.portableEvent(event.data), incoming.data)
       })
       if (sequence?.seq === input.finalSeq && identical && existing?.workspace_id === input.workspaceID &&
           isDeepStrictEqual(normalizeSnapshot(QueueSync.capture(sessionID, db)), snapshot)) return sessionID

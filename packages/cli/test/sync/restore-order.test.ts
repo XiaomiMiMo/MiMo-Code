@@ -5,7 +5,7 @@ import { WorkspaceID } from "../../src/control-plane/schema"
 import * as CrossSpawnSpawner from "../../src/effect/cross-spawn-spawner"
 import { Instance } from "../../src/project/instance"
 import { Session } from "../../src/session"
-import { MessageID, SessionID } from "../../src/session/schema"
+import { MessageID, PartID, SessionID } from "../../src/session/schema"
 import { Database, eq, sql } from "../../src/storage"
 import { SyncEvent } from "../../src/sync"
 import { EventTable } from "../../src/sync/event.sql"
@@ -95,6 +95,33 @@ describe("restore snapshot ordering", () => {
       }
     })), 30000)
   }
+
+  it.live("restoring a history with inline media twice is idempotent while the log stores references", provideTmpdirInstance(() => Effect.gen(function* () {
+    const template = yield* (yield* Session.Service).create({})
+    const input = envelope(template, false)
+    const sessionID = input.queueSnapshot.sessionID
+    const messageID = MessageID.ascending()
+    const png = "data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8z8BQDwAEhQGAhKmMIQAAAABJRU5ErkJggg=="
+    input.events.push(
+      { id: `${sessionID}-event-1`, aggregateID: sessionID, seq: 1, type: "message.updated.1", data: { sessionID, info: {
+        id: messageID, sessionID, role: "assistant", parentID: MessageID.ascending(), providerID: "test", modelID: "test",
+        mode: "build", agent: "build", path: { cwd: "/tmp/example", root: "/tmp/example" }, cost: 0,
+        tokens: { input: 0, output: 0, reasoning: 0, cache: { read: 0, write: 0 } }, time: { created: 1, completed: 2 }, finish: "tool-calls",
+      } } },
+      { id: `${sessionID}-event-2`, aggregateID: sessionID, seq: 2, type: "message.part.updated.1", data: { sessionID, time: 2, part: {
+        id: PartID.ascending(), sessionID, messageID, type: "tool", callID: "call-image", tool: "read_image",
+        state: { status: "completed", input: {}, output: "Image read", title: "a.png", metadata: {}, time: { start: 1, end: 2 },
+          attachments: [{ id: PartID.ascending(), sessionID, messageID, type: "file", mime: "image/png", url: png }] },
+      } } },
+    )
+    input.finalSeq = 2
+    const incoming = structuredClone(input.events)
+    expect(yield* Effect.sync(() => installRestore(input))).toBe(sessionID)
+    const log = JSON.stringify(Database.use((db) => db.select().from(EventTable).where(eq(EventTable.aggregate_id, sessionID)).all()))
+    expect(log).not.toContain(";base64,")
+    expect(log).toContain("mimo-blob://")
+    expect(yield* Effect.sync(() => installRestore({ ...input, events: structuredClone(incoming) }))).toBe(sessionID)
+  })), 30000)
 
   it.live("order-independent comparison still rejects changes to receipt, lane, and epoch fields", provideTmpdirInstance(() => Effect.gen(function* () {
     const template = yield* (yield* Session.Service).create({})

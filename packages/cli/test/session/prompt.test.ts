@@ -768,7 +768,7 @@ describe("session.prompt missing file", () => {
             const imageText = image.flatMap((part) => (part.type === "text" ? [part.text] : [])).join("\n")
             expect(imageText).toContain("Called the `read_image` tool")
             expect(imageText).not.toContain("Cannot read binary file")
-            expect(image.some((part) => part.type === "file" && part.mime === "image/png" && AttachmentBlob.hydrate(part).url.startsWith("data:"))).toBe(true)
+            expect(image.some((part) => part.type === "file" && part.mime === "image/png" && part.url.startsWith("data:"))).toBe(true)
 
             const audio = yield* resolve("clip.wav")
             const audioText = audio.flatMap((part) => (part.type === "text" ? [part.text] : [])).join("\n")
@@ -787,7 +787,7 @@ describe("session.prompt missing file", () => {
             const pdfText = pdf.flatMap((part) => (part.type === "text" ? [part.text] : [])).join("\n")
             expect(pdfText).toContain("Called the `read` tool")
             expect(pdfText).not.toContain("Cannot read binary file")
-            expect(pdf.some((part) => part.type === "file" && part.mime === "application/pdf" && AttachmentBlob.hydrate(part).url.startsWith("data:"))).toBe(true)
+            expect(pdf.some((part) => part.type === "file" && part.mime === "application/pdf" && part.url.startsWith("data:"))).toBe(true)
 
             yield* sessions.remove(session.id)
           }),
@@ -1007,7 +1007,7 @@ describe("session.prompt user image attachment envelope", () => {
             if (storedFile?.source?.type !== "file") throw new Error("expected local image source")
             const localImagePath = storedFile.source.path
             expect(yield* Effect.promise(() => Bun.file(localImagePath).bytes())).toEqual(
-              new Uint8Array(Buffer.from(AttachmentBlob.hydrate(storedFile).url.split(",")[1]!, "base64")),
+              new Uint8Array(Buffer.from(storedFile.url.split(",")[1]!, "base64")),
             )
             const userText = texts.find((p) => p.text === "这些才是我们团队成员名单")
             expect(userText).toBeDefined()
@@ -1065,7 +1065,7 @@ describe("session.prompt user image attachment envelope", () => {
             )
             const files = stored.parts.filter((p) => p.type === "file") as Extract<MessageV2.Part, { type: "file" }>[]
             expect(files).toHaveLength(2)
-            expect(files.every((f) => AttachmentBlob.isBlobUrl(f.url) && AttachmentBlob.hydrate(f).url.startsWith("data:image/png;base64,"))).toBe(true)
+            expect(files.every((f) => f.url.startsWith("data:image/png;base64,"))).toBe(true)
             expect(stored.parts.at(-1)?.id).toBe(env!.id)
             yield* sessions.remove(session.id)
           }),
@@ -1073,7 +1073,7 @@ describe("session.prompt user image attachment envelope", () => {
     })
   })
 
-  test("resubmitting stored image parts (revert/fork) keeps the user's source and never exposes blob paths", async () => {
+  test("user attachments stay inline; a submitted blob reference is read back or reported unavailable", async () => {
     await using tmp = await tmpdir({
       git: true,
       config: { agent: { build: { model: "openai/gpt-5.2" } } },
@@ -1104,34 +1104,35 @@ describe("session.prompt user image attachment envelope", () => {
             const original = MessageV2.get({ sessionID: session.id, messageID: first.info.id }).parts.find(
               (p): p is MessageV2.FilePart => p.type === "file",
             )!
-            expect(AttachmentBlob.isBlobUrl(original.url)).toBe(true)
+            // Stays inline so an older engine can still send it after a rollback.
+            expect(original.url.startsWith("data:image/png;base64,")).toBe(true)
 
-            // The TUI refills the composer with the stored part and submits it again.
-            const resubmit = (url: string) =>
+            // A client may hand back a stored reference (e.g. a tool screenshot it re-attaches).
+            const reference = AttachmentBlob.put(Buffer.from(original.url.split(",")[1]!, "base64"))
+            const submit = () =>
               prompt.prompt({
                 sessionID: session.id,
                 agent: "build",
                 noReply: true,
                 parts: [
                   { type: "text", text: "再看一次" },
-                  { type: "file", mime: original.mime, url, filename: original.filename, source: original.source },
+                  { type: "file", mime: original.mime, url: reference, filename: "a.png", source: original.source },
                 ],
               })
-            const again = yield* resubmit(original.url)
+            const again = yield* submit()
             const parts = MessageV2.get({ sessionID: session.id, messageID: again.info.id }).parts
             const file = parts.find((p): p is MessageV2.FilePart => p.type === "file")!
+            expect(file.url).toBe(original.url)
             expect(file.source).toEqual(original.source)
-            expect(AttachmentBlob.hydrate(file).url).toBe(AttachmentBlob.hydrate(original).url)
-            const reminder = parts.flatMap((p) => (p.type === "text" ? [p.text] : [])).join("\n")
-            expect(reminder).toContain(aPath)
-            expect(reminder).not.toContain("mimo-blob:")
-            expect(reminder).not.toContain(AttachmentBlob.ROOT)
-            expect(reminder).not.toContain("Called the `read")
+            const text = parts.flatMap((p) => (p.type === "text" ? [p.text] : [])).join("\n")
+            expect(text).not.toContain("mimo-blob:")
+            expect(text).not.toContain(AttachmentBlob.ROOT)
+            expect(text).not.toContain("Called the `read")
 
-            const blob = AttachmentBlob.blobPath(AttachmentBlob.referenceOf(original.url)!)
+            const blob = AttachmentBlob.blobPath(AttachmentBlob.referenceOf(reference)!)
             fs.chmodSync(blob, 0o644) // read-only blobs cannot be deleted on Windows otherwise
             fs.rmSync(blob)
-            const missing = yield* resubmit(original.url)
+            const missing = yield* submit()
             const missingParts = MessageV2.get({ sessionID: session.id, messageID: missing.info.id }).parts
             expect(missingParts.some((p) => p.type === "file")).toBe(false)
             const missingText = missingParts.flatMap((p) => (p.type === "text" ? [p.text] : [])).join("\n")
@@ -1179,7 +1180,7 @@ describe("session.prompt user image attachment envelope", () => {
             expect(env!.text).toContain(`- only.png (image/png): ${onlyPath}`)
             const files = stored.parts.filter((p) => p.type === "file") as Extract<MessageV2.Part, { type: "file" }>[]
             expect(files).toHaveLength(1)
-            expect(AttachmentBlob.isBlobUrl(files[0]!.url) && AttachmentBlob.hydrate(files[0]!).url.startsWith("data:image/png;base64,")).toBe(true)
+            expect(files[0]!.url.startsWith("data:image/png;base64,")).toBe(true)
             yield* sessions.remove(session.id)
           }),
         ),

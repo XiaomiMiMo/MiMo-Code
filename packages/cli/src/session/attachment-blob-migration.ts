@@ -5,8 +5,8 @@ import { AttachmentBlob } from "./attachment-blob"
 import { Log } from "../util"
 
 /**
- * Background move of inline base64 media in existing `part` rows into the blob
- * store (session/attachment-blob.ts). New rows are externalized by the
+ * Background move of inline base64 tool-result media in existing `part` rows
+ * into the blob store (session/attachment-blob.ts; user file parts stay inline). New rows are externalized by the
  * PartUpdated projector; this only catches rows written before it existed.
  *
  * Progress lives in the database it migrates (`attachment_blob_migration`: the
@@ -36,13 +36,8 @@ function externalizeRow(raw: string, root?: string) {
   } catch {
     return
   }
-  let changed = false
-  const next = AttachmentBlob.mapFiles(data, (file) => {
-    const moved = AttachmentBlob.externalize(file, root)
-    if (moved !== file) changed = true
-    return moved
-  })
-  return changed ? next : undefined
+  const next = AttachmentBlob.externalizePart(data, root)
+  return next === data ? undefined : next
 }
 
 /**

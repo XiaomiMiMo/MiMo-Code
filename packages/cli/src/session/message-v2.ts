@@ -1058,6 +1058,9 @@ export function assertResumeModelBoundary(messages: ModelMessage[]) {
   // must hold when there is model input.
 }
 
+/** Stored media read at most this many parts at a time, so a media-heavy history does not open every file at once. */
+const HYDRATE_CONCURRENCY = 4
+
 /**
  * Read stored media back into base64 data URLs for one provider request. Parts
  * whose media the request drops anyway (compacted tool results, stripMedia)
@@ -1069,19 +1072,23 @@ export function assertResumeModelBoundary(messages: ModelMessage[]) {
  * callers without a transform step, which is a no-op on data URLs.
  */
 export async function hydrateMedia(input: WithParts[], stripMedia?: boolean): Promise<WithParts[]> {
-  return Promise.all(
-    input.map(async (message) => ({
-      ...message,
-      parts: await Promise.all(
-        message.parts.map((part) => {
-          if (part.type === "tool" && (stripMedia || (part.state.status === "completed" && part.state.time.compacted)))
-            return part
-          if (part.type === "file" && stripMedia && isMedia(part.mime)) return part
-          return AttachmentBlob.hydrateFilesAsync(part)
-        }),
-      ),
-    })),
+  const output = input.map((message) => ({ ...message, parts: [...message.parts] }))
+  const pending = output.flatMap((message) =>
+    message.parts.flatMap((part, index) => {
+      if (part.type === "tool" && (stripMedia || (part.state.status === "completed" && part.state.time.compacted))) return []
+      if (part.type === "file" && stripMedia && isMedia(part.mime)) return []
+      return [{ parts: message.parts, index }]
+    }),
   )
+  let next = 0
+  const worker = async () => {
+    while (next < pending.length) {
+      const item = pending[next++]!
+      item.parts[item.index] = await AttachmentBlob.hydrateFilesAsync(item.parts[item.index]!)
+    }
+  }
+  await Promise.all(Array.from({ length: Math.min(HYDRATE_CONCURRENCY, pending.length) }, worker))
+  return output
 }
 
 export const toModelMessagesEffect = Effect.fnUntraced(function* (

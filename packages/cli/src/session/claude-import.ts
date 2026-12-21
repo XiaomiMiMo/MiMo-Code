@@ -344,7 +344,7 @@ export async function run(opts?: { force?: boolean }) {
             const { id: pid, sessionID: _ps, messageID: _pm, ...part } = p.part
             // Written straight to the table, so externalize inline media here as the
             // PartUpdated projector would (session/attachment-blob.ts).
-            const pdata = AttachmentBlob.mapFiles(part, AttachmentBlob.externalize)
+            const pdata = AttachmentBlob.externalizePart(part)
             tx.insert(PartTable)
               .values({ id: pid, message_id: m.info.id, session_id: sessionId, time_created: p.time, data: pdata })
               .onConflictDoUpdate({ target: PartTable.id, set: { data: pdata } })

@@ -74,7 +74,7 @@ export function storeImportedSession(
         const { id: partId, sessionID: _s, messageID, ...stored } = partInfo
         // Written straight to the table, so externalize inline media here as the
         // PartUpdated projector would (session/attachment-blob.ts).
-        const partData = AttachmentBlob.mapFiles(stored, AttachmentBlob.externalize)
+        const partData = AttachmentBlob.externalizePart(stored)
         const current = tx.select().from(PartTable).where(eq(PartTable.id, partId)).get()
         if (current && (current.data.type === "tool" || partInfo.type === "tool")) {
           if (current.session_id !== row.id || current.message_id !== messageID ||

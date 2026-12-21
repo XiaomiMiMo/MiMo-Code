@@ -18,6 +18,7 @@ import { SessionID } from "@/session/schema"
 import { WorkspaceID } from "@/control-plane/schema"
 import { QueueValidationError, SnapshotSchema } from "@/inbox/sync"
 import { ReplayEventSchema, installRestore, RestoreConflict, RestorePayloadError } from "@/sync/restore"
+import { AttachmentBlob } from "@/session/attachment-blob"
 
 const ReplayEvent = ReplayEventSchema
 
@@ -181,7 +182,7 @@ export const SyncRoutes = lazy(() =>
             ? not(or(...exclude.map(([id, seq]) => and(eq(EventTable.aggregate_id, id), lte(EventTable.seq, seq))))!)
             : undefined
         const rows = Database.use((db) => db.select().from(EventTable).where(where).orderBy(asc(EventTable.seq)).all())
-        return c.json(rows)
+        return c.json(rows.map((row) => ({ ...row, data: AttachmentBlob.portableEvent(row.data) })))
       },
     ),
 )

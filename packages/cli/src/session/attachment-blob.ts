@@ -4,8 +4,9 @@ import path from "node:path"
 import { Global } from "../global"
 
 /**
- * Content-addressed store for media bytes that used to sit inline in `part.data`
- * as `data:<mime>;base64,…`. A stored file part carries the logical reference
+ * Content-addressed store for tool-result media that used to sit inline in
+ * `part.data` as `data:<mime>;base64,…` (see `externalizePart` for why user file
+ * parts stay inline). A stored attachment carries the logical reference
  * `mimo-blob://<sha256>` instead, so reading history never parses the bytes;
  * they are read back and base64-encoded only when a provider request is built
  * (`hydrate` / `hydrateAsync`).
@@ -57,6 +58,15 @@ function stamp(stat: fs.Stats) {
   return `${stat.size}:${stat.mtimeMs}`
 }
 
+function intact(sha: string, file: string, stat: fs.Stats) {
+  if (verified.get(file) === stamp(stat)) return true
+  try {
+    return verifiedBytes(sha, fs.readFileSync(file), stat, file) !== undefined
+  } catch {
+    return false
+  }
+}
+
 /** Bytes of a stored blob, or undefined when they no longer match its hash. */
 function verifiedBytes(sha: string, bytes: Buffer, stat: fs.Stats, file: string) {
   if (verified.get(file) === stamp(stat)) return bytes
@@ -80,8 +90,9 @@ export function put(bytes: Uint8Array, root = ROOT) {
   const reference = `${SCHEME}//${sha}`
   const file = blobPath(sha, root)
   const existing = fs.statSync(file, { throwIfNoEntry: false })
-  // A same-size file is trusted here; reads verify the hash and treat a bad file as missing.
-  if (existing?.size === bytes.byteLength) return reference
+  // Dedup hit only for an intact file: a same-size file is hashed once per process, so equal-length
+  // corruption is replaced here rather than surviving until every read reports it missing.
+  if (existing?.size === bytes.byteLength && intact(sha, file, existing)) return reference
   prepareRoot(root)
   fs.mkdirSync(path.dirname(file), { recursive: true, mode: 0o700 })
   // The temp file stays writable until it is in place, so a failed rename can always clean it up.
@@ -203,6 +214,27 @@ export function mapFiles<P extends object>(part: P, fn: MediaFn): P {
   return { ...part, state: { ...value.state, attachments: attachments.map((item) => (isMedia(item) ? fn(item) : item)) } }
 }
 
+/**
+ * Move a part's inline tool-result media into the store. Only tool attachments
+ * leave the row: they carry nearly all inline bytes (screenshots, read_image /
+ * read_video results), and an engine without this store degrades them to the
+ * placeholder it already uses for any attachment it cannot inline. User file
+ * parts stay inline, so rolling back never hands an older engine a reference
+ * it would send to the provider SDK as a URL.
+ */
+export function externalizePart<P extends object>(part: P, root = ROOT): P {
+  const value: PartShape = part
+  if (value.type !== "tool") return part
+  let changed = false
+  const next = mapFiles(part, (file) => {
+    const moved = externalize(file, root)
+    if (moved !== file) changed = true
+    return moved
+  })
+  // Unchanged parts keep their identity, so callers can tell "nothing to move" cheaply.
+  return changed ? next : part
+}
+
 /** `mapFiles(part, hydrate)` with every stored reference read concurrently and off the event loop. */
 export async function hydrateFilesAsync<P extends object>(part: P, root = ROOT): Promise<P> {
   const files = filesOf(part).filter((file) => isBlobUrl(file.url))
@@ -212,6 +244,16 @@ export async function hydrateFilesAsync<P extends object>(part: P, root = ROOT):
     const next = loaded.get(file)
     return next ? { ...file, url: next.url } : file
   })
+}
+
+/**
+ * Event payloads leaving this machine (sync export, workspace transfer) or compared against
+ * incoming ones (restore) carry stored media inline, as they did before media left part rows.
+ */
+export function portableEvent<D>(data: D): D {
+  const value: { part?: unknown } | null = data && typeof data === "object" ? data : null
+  if (!value?.part || typeof value.part !== "object") return data
+  return { ...data, part: mapFiles(value.part, hydrate) }
 }
 
 export * as AttachmentBlob from "./attachment-blob"

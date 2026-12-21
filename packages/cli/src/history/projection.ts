@@ -18,7 +18,7 @@ export function projection(preview = false) {
       'text', ${field("$.text")},
       'filename', json_extract(${PartTable.data}, '$.filename'),
       'mime', json_extract(${PartTable.data}, '$.mime'),
-      'url', CASE WHEN lower(substr(json_extract(${PartTable.data}, '$.url'), 1, 5)) != 'data:' THEN ${field("$.url")} END,
+      'url', CASE WHEN lower(substr(json_extract(${PartTable.data}, '$.url'), 1, 5)) != 'data:' AND lower(substr(json_extract(${PartTable.data}, '$.url'), 1, 10)) != 'mimo-blob:' THEN ${field("$.url")} END,
       'source', ${field("$.source")},
       'prompt', ${field("$.prompt")},
       'description', ${field("$.description")},
@@ -41,7 +41,7 @@ export function projection(preview = false) {
         'input', ${field("$.state.input")},
         'output', ${field("$.state.output")},
         'error', ${field("$.state.error")},
-        'attachments', json((SELECT json_group_array(json_object('filename', json_extract(value, '$.filename'), 'mime', json_extract(value, '$.mime'), 'source', json_extract(value, '$.source'), 'url', CASE WHEN lower(substr(json_extract(value, '$.url'), 1, 5)) != 'data:' THEN json_extract(value, '$.url') END)) FROM json_each(${PartTable.data}, '$.state.attachments')))
+        'attachments', json((SELECT json_group_array(json_object('filename', json_extract(value, '$.filename'), 'mime', json_extract(value, '$.mime'), 'source', json_extract(value, '$.source'), 'url', CASE WHEN lower(substr(json_extract(value, '$.url'), 1, 5)) != 'data:' AND lower(substr(json_extract(value, '$.url'), 1, 10)) != 'mimo-blob:' THEN json_extract(value, '$.url') END)) FROM json_each(${PartTable.data}, '$.state.attachments')))
       ))`.mapWith((value: string) => JSON.parse(value) as typeof PartTable.$inferSelect.data),
   }
 }

@@ -81,6 +81,25 @@ describe("AttachmentBlob store", () => {
     expect(AttachmentBlob.hydrate(stored, moved).url).toBe(PNG_URL)
   })
 
+  test("equal-length corruption is detected and replaced on the next write", () => {
+    const root = tmpRoot()
+    const stored = AttachmentBlob.externalize({ mime: "image/png", url: PNG_URL }, root)
+    const file = AttachmentBlob.blobPath(AttachmentBlob.referenceOf(stored.url)!, root)
+    fs.chmodSync(file, 0o644)
+    fs.writeFileSync(file, Buffer.alloc(PNG.byteLength, 7))
+    expect(AttachmentBlob.hydrate(stored, root)).toEqual(stored)
+    AttachmentBlob.put(PNG, root)
+    expect(AttachmentBlob.hydrate(stored, root).url).toBe(PNG_URL)
+  })
+
+  test("portable events carry stored media inline", () => {
+    const stored = AttachmentBlob.externalize({ mime: "image/png", url: PNG_URL })
+    const event = { sessionID: "ses_example", part: { type: "file", mime: "image/png", url: stored.url } }
+    expect(AttachmentBlob.portableEvent(event).part.url).toBe(PNG_URL)
+    const other = { sessionID: "ses_example", info: { id: "msg_example" } }
+    expect(AttachmentBlob.portableEvent(other)).toBe(other)
+  })
+
   test("leaves non-inline URLs untouched and never treats a file:// URL as stored media", () => {
     const root = tmpRoot()
     const user = { mime: "image/png", url: pathToFileURL("/tmp/example/a.png").href }
@@ -274,9 +293,9 @@ function storedFile(id: string) {
   return z.object({ mime: z.string(), url: z.string() }).parse(storedData(id))
 }
 
-describe("inline media leaves part rows", () => {
+describe("tool-result media leave part rows; user attachments stay inline", () => {
   it.live(
-    "parts are stored as blob references and rebuilt into base64 only for the model request",
+    "tool attachments are stored as references and rebuilt only for the model request; user files stay inline",
     provideTmpdirInstance(() =>
       Effect.gen(function* () {
         const sessions = yield* SessionNs.Service
@@ -284,9 +303,10 @@ describe("inline media leaves part rows", () => {
 
         const fileRow = JSON.stringify(storedData(userFile.id))
         const toolRow = JSON.stringify(storedData(tool.id))
-        expect(fileRow).not.toContain(";base64,")
+        // User files stay inline so an engine rolled back to a version without the store can still send them.
+        expect(fileRow).toContain(";base64,")
         expect(toolRow).not.toContain(";base64,")
-        expect(fileRow).toContain("mimo-blob://")
+        expect(toolRow).toContain("mimo-blob://")
 
         const stored = yield* sessions.messages({ sessionID: info.id })
         const rendered = yield* Effect.promise(() => MessageV2.toModelMessages(stored, model))
@@ -298,20 +318,25 @@ describe("inline media leaves part rows", () => {
   )
 
   it.live(
-    "a user attachment whose blob is gone becomes a text placeholder, never a file URL",
+    "a reference whose blob is gone never reaches the request: placeholder for tools, a note for user files",
     provideTmpdirInstance(() =>
       Effect.gen(function* () {
         const sessions = yield* SessionNs.Service
-        const { info, userFile } = yield* seed
-        const stored = storedFile(userFile.id)
-        const file = AttachmentBlob.blobPath(AttachmentBlob.referenceOf(stored.url)!)
-        fs.chmodSync(file, 0o644)
-        fs.rmSync(file, { force: true })
+        const { info, userFile, tool } = yield* seed
+        const reference = `mimo-blob://${"0".repeat(64)}`
+        // A user file can still carry a reference (handed back by a client); point both at a missing blob.
+        Database.use((db) =>
+          db.update(PartTable).set({ data: { ...storedFile(userFile.id), type: "file", filename: "pasted.png", url: reference } as never })
+            .where(eq(PartTable.id, userFile.id as PartID)).run(),
+        )
+        const toolData = JSON.parse(JSON.stringify(storedData(tool.id)))
+        toolData.state.attachments[0].url = reference
+        Database.use((db) => db.update(PartTable).set({ data: toolData }).where(eq(PartTable.id, tool.id as PartID)).run())
         const messages = yield* sessions.messages({ sessionID: info.id })
         const rendered = yield* Effect.promise(() => MessageV2.toModelMessages(messages, model))
         const body = JSON.stringify(rendered)
         expect(body).toContain("pasted.png (stored content is no longer available)")
-        expect(body).not.toContain(stored.url)
+        expect(body).not.toContain(reference)
       }),
     ),
   )
@@ -373,16 +398,17 @@ describe("inline media leaves part rows", () => {
           const inline = AttachmentBlob.mapFiles(data, (file) => AttachmentBlob.hydrate(file))
           Database.use((db) => db.update(PartTable).set({ data: inline }).where(eq(PartTable.id, id as PartID)).run())
         }
-        legacy(userFile.id)
         legacy(tool.id)
         expect(JSON.stringify(storedData(tool.id))).toContain(";base64,")
 
         Database.use((db) => db.insert(AttachmentBlobMigrationTable).values({ version: 1 }).onConflictDoUpdate({ target: AttachmentBlobMigrationTable.version, set: { cursor: 0 } }).run())
 
         while (migrateBatch(Database.Client(), { budgetMs: 1000 })) {}
-        expect(JSON.stringify(storedData(userFile.id))).not.toContain(";base64,")
+        expect(JSON.stringify(storedData(userFile.id))).toContain(";base64,")
         expect(JSON.stringify(storedData(tool.id))).not.toContain(";base64,")
-        expect(AttachmentBlob.hydrate(storedFile(userFile.id)).url).toBe(PNG_URL)
+        expect(AttachmentBlob.mapFiles(storedData(tool.id)!, (file) => AttachmentBlob.hydrate(file))).toEqual(
+          AttachmentBlob.mapFiles(storedData(tool.id)!, (file) => ({ ...file, url: PNG_URL })),
+        )
         // Done is recorded in this database, not in a file shared by every database.
         expect(Database.use((db) => db.select().from(AttachmentBlobMigrationTable).all())).toEqual([])
         expect(migrateBatch(Database.Client(), { budgetMs: 1000 })).toBe(false)
@@ -391,9 +417,10 @@ describe("inline media leaves part rows", () => {
         // every batch still moves forward and the scan finishes.
         const extra = Array.from({ length: SCAN_WINDOW * 2 + 5 }, () => PartID.ascending())
         Database.use((db) => {
-          const owner = db.select({ message_id: PartTable.message_id, session_id: PartTable.session_id }).from(PartTable).where(eq(PartTable.id, userFile.id)).get()!
+          const owner = db.select({ message_id: PartTable.message_id, session_id: PartTable.session_id }).from(PartTable).where(eq(PartTable.id, tool.id)).get()!
+          const data = AttachmentBlob.mapFiles(storedData(tool.id)!, (file) => ({ ...file, url: PNG_URL }))
           for (const id of extra)
-            db.insert(PartTable).values({ id, message_id: owner.message_id, session_id: owner.session_id, time_created: 0, data: { type: "file", mime: "image/png", url: PNG_URL } as never }).run()
+            db.insert(PartTable).values({ id, message_id: owner.message_id, session_id: owner.session_id, time_created: 0, data }).run()
           db.insert(AttachmentBlobMigrationTable).values({ version: 1 }).run()
         })
         let batches = 0

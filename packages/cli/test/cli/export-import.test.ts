@@ -88,11 +88,11 @@ describe("CLI session transport", () => {
     yield* Effect.sync(() => storeImportedSession(data.info, data.messages, data.queue))
     yield* Effect.sync(() => storeImportedSession(data.info, data.messages, data.queue))
     expect(yield* Effect.sync(() => captureExportData(session.id))).toEqual(data)
-    // Fresh import: media are externalized on the way in and export back unchanged.
+    // Fresh import exports back unchanged; the user attachment stays inline.
     yield* sessions.remove(session.id)
     yield* Effect.sync(() => storeImportedSession(data.info, data.messages, data.queue))
     const stored = Database.use((db) => db.select({ data: PartTable.data }).from(PartTable).where(eq(PartTable.session_id, session.id)).all())
-    expect(JSON.stringify(stored)).not.toContain(";base64,")
+    expect(JSON.stringify(stored)).toContain(png)
     expect(yield* Effect.sync(() => captureExportData(session.id))).toEqual(data)
   })))
 
