@@ -17,6 +17,7 @@ import { Database, eq } from "../../src/storage"
 import { Bus } from "../../src/bus"
 import { Question } from "../../src/question"
 import { MessageV2 } from "../../src/session/message-v2"
+import { AttachmentBlob } from "../../src/session/attachment-blob"
 import { ToolGate } from "../../src/tool/gate"
 import * as Tool from "../../src/tool/tool"
 import * as CrossSpawnSpawner from "../../src/effect/cross-spawn-spawner"
@@ -384,7 +385,9 @@ export default async () => ({
       expect(result).toMatchObject({ execution: "started", state: { status: isError ? "error" : "completed" } })
       if (result.state.status !== "completed" && result.state.status !== "error") throw new Error("MCP result did not settle")
       expect(result.state.status === "completed" ? result.state.output : result.state.error).toContain("real MCP result")
-      expect(result.state.attachments).toMatchObject([{ type: "file", mime: "image/png", url: "data:image/png;base64,aGVsbG8=" }])
+      // Stored as a blob reference (session/attachment-blob.ts); the bytes round-trip unchanged.
+      expect(result.state.attachments).toMatchObject([{ type: "file", mime: "image/png" }])
+      expect(result.state.attachments?.map((file) => AttachmentBlob.hydrate(file).url)).toEqual(["data:image/png;base64,aGVsbG8="])
       expect(result.state.metadata).toMatchObject({ mcp: { structuredContent: { actual: true } } })
       yield* prompt.resume({ sessionID: session.id, assistantMessageID: result.messageID,
         model: { providerID: "test", modelID: "model" } })

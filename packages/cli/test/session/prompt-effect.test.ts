@@ -26,6 +26,7 @@ import { Session } from "../../src/session"
 import { MCP_REMINDER_METADATA_KEY, type McpReadiness } from "../../src/tool/mcp-tool-search"
 import { LLM } from "../../src/session/llm"
 import { MessageV2 } from "../../src/session/message-v2"
+import { AttachmentBlob } from "../../src/session/attachment-blob"
 import { AppFileSystem } from "@mimo-ai/shared/filesystem"
 import { SessionPrune } from "../../src/session/prune"
 import { SessionSummary } from "../../src/session/summary"
@@ -3491,21 +3492,23 @@ mcpIt.live("MCP isError becomes a tool error without losing standard result fiel
         legacyMetadata: mcpLegacyMetadata,
       })
       expect(tool.state.attachments).toHaveLength(3)
-      expect(tool.state.attachments?.[0]).toMatchObject({
+      // Stored as blob references (session/attachment-blob.ts); compare the bytes they hold.
+      const stored = tool.state.attachments?.map((file) => AttachmentBlob.hydrate(file))
+      expect(stored?.[0]).toMatchObject({
         type: "file",
         mime: "image/png",
         url: mcpErrorImageURL,
         sessionID: session.id,
         messageID: tool.messageID,
       })
-      expect(tool.state.attachments?.[1]).toMatchObject({
+      expect(stored?.[1]).toMatchObject({
         type: "file",
         mime: "audio/wav",
         url: `data:audio/wav;base64,${mcpErrorAudio}`,
         sessionID: session.id,
         messageID: tool.messageID,
       })
-      expect(tool.state.attachments?.[2]).toMatchObject({
+      expect(stored?.[2]).toMatchObject({
         type: "file",
         mime: "application/octet-stream",
         url: `data:application/octet-stream;base64,${mcpErrorBinary}`,

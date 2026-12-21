@@ -5,6 +5,7 @@ import os from "os"
 import z from "zod"
 import { SessionID, MessageID, PartID } from "./schema"
 import { MessageV2, COMPOSE_REMINDER_MARKER } from "./message-v2"
+import { AttachmentBlob } from "./attachment-blob"
 import { memoryPath, metaDir } from "./checkpoint-paths"
 export { COMPOSE_REMINDER_MARKER }
 import {
@@ -3089,6 +3090,23 @@ NOTE: At any point in time through this workflow you should feel free to ask the
             }
             return pieces
           }
+          // A resubmitted stored part (TUI revert/fork refills the composer from
+          // history) carries an engine blob reference (session/attachment-blob.ts).
+          // It is our own copy of inline bytes, not the user's file: read it back
+          // and take the data: path, keeping the original `source`.
+          if (AttachmentBlob.isBlobUrl(part.url)) {
+            const hydrated = yield* Effect.promise(() => AttachmentBlob.hydrateAsync(part))
+            if (!AttachmentBlob.isBlobUrl(hydrated.url)) return yield* resolvePart(hydrated)
+            return [
+              {
+                messageID: info.id,
+                sessionID: input.sessionID,
+                type: "text",
+                synthetic: true,
+                text: `[Attached ${part.mime}: ${part.filename ?? "file"} (stored content is no longer available)]`,
+              },
+            ]
+          }
           const url = new URL(part.url)
           switch (url.protocol) {
             case "data:":
@@ -5918,10 +5936,6 @@ NOTE: At any point in time through this workflow you should feel free to ask the
                 if (step === 1)
                   yield* summary.summarize({ sessionID, messageID: lastUser.id }).pipe(Effect.ignore, Effect.forkIn(scope))
 
-                yield* plugin.trigger("experimental.chat.messages.transform", {}, { messages: msgs })
-
-                const format = lastUser.format ?? { type: "text" as const }
-
                 // Determine if this iteration is for a fork agent (contextMode === "full").
                 // Fork agents use the frozen ForkContext snapshot captured at spawn time
                 // (system + inheritedMessages) rather than recomputing from their own
@@ -5938,6 +5952,23 @@ NOTE: At any point in time through this workflow you should feel free to ask the
                 const isForkAgent =
                   actorRecord?.contextMode === "full" &&
                   (actorRecord.mode === "subagent" || actorRecord.mode === "peer")
+
+                // Read stored media back before plugins see the messages. A fork agent
+                // sends only its own new turns (parents are frozen in its ForkContext),
+                // so the parent's media are never read for it.
+                const current = msgs
+                msgs = yield* Effect.promise(() =>
+                  isForkAgent
+                    ? Promise.all(
+                        current.map(async (message) =>
+                          message.info.agentID === lastUser.agentID ? (await MessageV2.hydrateMedia([message]))[0]! : message,
+                        ),
+                      )
+                    : MessageV2.hydrateMedia(current),
+                )
+                yield* plugin.trigger("experimental.chat.messages.transform", {}, { messages: msgs })
+
+                const format = lastUser.format ?? { type: "text" as const }
 
                 // Fork path: read frozen ForkContext from Actor service (late-bound via
                 // spawnRef to break the Actor → SessionPrompt → Actor layer cycle).

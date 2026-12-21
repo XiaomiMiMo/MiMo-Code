@@ -32,6 +32,7 @@ import { ActorExecution } from "@/actor/execution"
 import { ExecutionOwnership } from "@/session/execution-ownership"
 import * as QueueSync from "@/inbox/sync"
 import { InboxTable } from "@/inbox/inbox.sql"
+import { AttachmentBlob } from "@/session/attachment-blob"
 
 export const Info = WorkspaceInfo.meta({
   ref: "Workspace",
@@ -212,7 +213,11 @@ export const sessionRestore = fn(SessionRestoreInput, async (input) => {
       if (target.type === "remote" &&
           (events[0]?.seq !== 0 || !events.some((event) => event.type.startsWith("session.created."))))
         throw new Error("Remote restoration requires a complete recorded session history")
-      return { events, queueSnapshot, finalSeq: events.at(-1)?.seq ?? -1 }
+      return {
+        events: events.map((event) => ({ ...event, data: AttachmentBlob.portableEvent(event.data) })),
+        queueSnapshot,
+        finalSeq: events.at(-1)?.seq ?? -1,
+      }
     }, { behavior: "immediate" })
     const all = transfer.events
     const total = 1

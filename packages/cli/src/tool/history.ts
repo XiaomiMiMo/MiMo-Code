@@ -3,6 +3,7 @@ import z from "zod"
 import { History } from "@/history"
 import { Provider } from "@/provider"
 import { routeToolAttachment } from "@/session/tool-attachment"
+import { AttachmentBlob } from "@/session/attachment-blob"
 import { cleanDataUrls, page } from "@/history/media"
 import DESCRIPTION from "./history.txt"
 import * as Tool from "./tool"
@@ -140,7 +141,12 @@ export const HistoryTool = Tool.define(
             if (args.attachment) {
               const attachment = result.attachments.find((x) => x.id === args.attachment)
               if (!attachment) return reply("Attachment not found; use get without attachment to list locators.")
-              if (/^file:/i.test(attachment.url))
+              // Engine-stored media (session/attachment-blob.ts) is readable here;
+              // any other file:// URL is a user path and keeps its own permissions.
+              const media = AttachmentBlob.hydrate(attachment)
+              if (AttachmentBlob.isBlobUrl(media.url))
+                return reply("The stored copy of this attachment is no longer available; no file was read.")
+              if (/^file:/i.test(media.url))
                 return reply(
                   "Cannot display historical file:// media. Use read with normal path permissions; no file was read.",
                 )
@@ -155,7 +161,7 @@ export const HistoryTool = Tool.define(
                       .getModel(ref.model.providerID, ref.model.modelID)
                       .pipe(Effect.catchDefect(() => Effect.succeed(undefined)))
                   : undefined)
-              if (!model || routeToolAttachment({ model, attachment, allowNative: true }) === "placeholder")
+              if (!model || routeToolAttachment({ model, attachment: media, allowNative: true }) === "placeholder")
                 return reply(
                   "Cannot display this attachment: current model capability or provider routing does not support it. Its content has not been viewed.",
                 )

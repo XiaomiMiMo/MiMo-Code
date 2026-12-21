@@ -913,14 +913,11 @@ export const layer: Layer.Layer<Service, never, Bus.Service | Storage.Service | 
           }))
           return saved as T
         }
-        yield* Effect.sync(() =>
-          SyncEvent.run(MessageV2.Event.PartUpdated, {
-            sessionID: part.sessionID,
-            part: structuredClone(part),
-            time: Date.now(),
-          }),
-        )
-        return part
+        // The projector rewrites `event.part` into the stored shape (inline media
+        // become blob references), so return that rather than the caller's copy.
+        const event = { sessionID: part.sessionID, part: structuredClone(part), time: Date.now() }
+        yield* Effect.sync(() => SyncEvent.run(MessageV2.Event.PartUpdated, event))
+        return event.part as T
       }).pipe(Effect.withSpan("Session.updatePart"))
 
     const getPart: Interface["getPart"] = Effect.fn("Session.getPart")(function* (input) {

@@ -1,5 +1,6 @@
 import { indexImportedParts } from "../history/import"
 import { MessageV2 } from "./message-v2"
+import { AttachmentBlob } from "./attachment-blob"
 import { existsSync } from "fs"
 import { Log } from "../util"
 import { Database, eq, and, inArray } from "../storage"
@@ -204,8 +205,10 @@ export async function run(opts?: { force?: boolean; dbPath?: string }): Promise<
           if (queue && target) {
             const currentMessages = tx.select({ id: MessageTable.id, agent_id: MessageTable.agent_id, time_created: MessageTable.time_created, time_updated: MessageTable.time_updated, data: MessageTable.data })
               .from(MessageTable).where(eq(MessageTable.session_id, target.id)).orderBy(MessageTable.id).all()
+            // Stored media are references; compare in the inline form the source carries.
             const currentParts = tx.select({ id: PartTable.id, message_id: PartTable.message_id, time_created: PartTable.time_created, time_updated: PartTable.time_updated, data: PartTable.data })
               .from(PartTable).where(eq(PartTable.session_id, target.id)).orderBy(PartTable.id).all()
+              .map((part) => ({ ...part, data: AttachmentBlob.mapFiles(part.data, AttachmentBlob.hydrate) }))
             if (!isDeepStrictEqual(target, nativeRow) || !isDeepStrictEqual(QueueSync.capture(target.id, tx), queue) ||
                 !isDeepStrictEqual(currentMessages, parsedMessages.map(({ id, agent_id, time_created, time_updated, data }) => ({ id, agent_id, time_created, time_updated, data }))) ||
                 !isDeepStrictEqual(currentParts, parsedParts.map(({ id, message_id, time_created, time_updated, data }) => ({ id, message_id, time_created, time_updated, data })).sort((a, b) => a.id.localeCompare(b.id))))
@@ -311,7 +314,9 @@ export async function run(opts?: { force?: boolean; dbPath?: string }): Promise<
           }
 
           for (const p of importedParts) {
-            const data = p.data
+            // Written straight to the table, so externalize inline media here as the
+            // PartUpdated projector would (session/attachment-blob.ts).
+            const data = AttachmentBlob.externalizePart(p.data)
             tx.insert(PartTable)
               .values({
                 id: p.id as PartID,

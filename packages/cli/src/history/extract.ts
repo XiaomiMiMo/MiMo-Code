@@ -1,5 +1,6 @@
 import { boundedJson, INDEX_MAX_BYTES, INDEX_MAX_LINES, previewForIndex, previewToolOutput } from "./index-preview"
 import type { MessageV2 } from "../session/message-v2"
+import { AttachmentBlob } from "../session/attachment-blob"
 
 /**
  * Content classification for `history_fts.kind`.
@@ -175,7 +176,7 @@ function fileText(file: Pick<MessageV2.FilePart, "filename" | "mime" | "source" 
     file.filename,
     file.mime,
     file.source ? boundedJson(file.source) : undefined,
-    file.url && !/^data:/i.test(file.url) ? file.url : undefined,
+    file.url && !/^data:/i.test(file.url) && !AttachmentBlob.isBlobUrl(file.url) ? file.url : undefined,
   ]
     .filter(Boolean)
     .join(" ")

@@ -3,6 +3,7 @@ import type { Argv } from "yargs"
 import type { Session as SDKSession, Message, Part } from "@mimo-ai/sdk/v2"
 import { Session } from "../../session"
 import { MessageV2 } from "../../session/message-v2"
+import { AttachmentBlob } from "../../session/attachment-blob"
 import { cmd } from "./cmd"
 import { UI } from "../ui"
 import { bootstrap } from "../bootstrap"
@@ -42,7 +43,10 @@ export function storeImportedSession(
     if (existing) {
       const current = Array.from(MessageV2.stream(info.id, { agentID: "*" })).map((message) => ({
         info: { ...message.info, agentID: message.info.agentID ?? "main" },
-        parts: message.parts.sort((a, b) => a.id.localeCompare(b.id)),
+        // Exports carry stored media inline (captureExportData); compare in that form.
+        parts: message.parts
+          .map((part) => AttachmentBlob.mapFiles(part, AttachmentBlob.hydrate))
+          .sort((a, b) => a.id.localeCompare(b.id)),
       })).sort((a, b) => a.info.id.localeCompare(b.info.id))
       const currentQueue = QueueSync.capture(info.id, tx)
       const queueMatches = snapshot
@@ -67,7 +71,10 @@ export function storeImportedSession(
       for (const part of msg.parts) {
         const partInfo = MessageV2.Part.parse(part)
         if (partInfo.type === "tool" && partInfo.execution === "not-started") delete partInfo.execution
-        const { id: partId, sessionID: _s, messageID, ...partData } = partInfo
+        const { id: partId, sessionID: _s, messageID, ...stored } = partInfo
+        // Written straight to the table, so externalize inline media here as the
+        // PartUpdated projector would (session/attachment-blob.ts).
+        const partData = AttachmentBlob.externalizePart(stored)
         const current = tx.select().from(PartTable).where(eq(PartTable.id, partId)).get()
         if (current && (current.data.type === "tool" || partInfo.type === "tool")) {
           if (current.session_id !== row.id || current.message_id !== messageID ||

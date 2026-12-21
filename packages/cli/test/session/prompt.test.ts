@@ -5,12 +5,14 @@ import { PNG } from "pngjs"
 import { afterAll, beforeAll, describe, expect, test } from "bun:test"
 import { NamedError } from "@mimo-ai/shared/util/error"
 import { fileURLToPath, pathToFileURL } from "url"
+import fs from "node:fs"
 import { Cause, Effect, Exit, Fiber, Layer } from "effect"
 import * as TestClock from "effect/testing/TestClock"
 import { Instance } from "../../src/project/instance"
 import { ModelID, ProviderID } from "../../src/provider/schema"
 import { Session } from "../../src/session"
 import { MessageV2 } from "../../src/session/message-v2"
+import { AttachmentBlob } from "../../src/session/attachment-blob"
 import {
   SessionPrompt,
   isUserAttachmentImagePart,
@@ -1065,6 +1067,77 @@ describe("session.prompt user image attachment envelope", () => {
             expect(files).toHaveLength(2)
             expect(files.every((f) => f.url.startsWith("data:image/png;base64,"))).toBe(true)
             expect(stored.parts.at(-1)?.id).toBe(env!.id)
+            yield* sessions.remove(session.id)
+          }),
+        ),
+    })
+  })
+
+  test("user attachments stay inline; a submitted blob reference is read back or reported unavailable", async () => {
+    await using tmp = await tmpdir({
+      git: true,
+      config: { agent: { build: { model: "openai/gpt-5.2" } } },
+      init: async (dir) => {
+        const png = new PNG({ width: 2, height: 2 })
+        png.data.fill(120)
+        await Bun.write(path.join(dir, "a.png"), PNG.sync.write(png))
+      },
+    })
+    await Instance.provide({
+      directory: tmp.path,
+      fn: () =>
+        run(
+          Effect.gen(function* () {
+            const prompt = yield* SessionPrompt.Service
+            const sessions = yield* Session.Service
+            const session = yield* sessions.create({})
+            const aPath = path.join(tmp.path, "a.png")
+            const first = yield* prompt.prompt({
+              sessionID: session.id,
+              agent: "build",
+              noReply: true,
+              parts: [
+                { type: "text", text: "看图" },
+                { type: "file", mime: "image/png", url: pathToFileURL(aPath).href, filename: "a.png" },
+              ],
+            })
+            const original = MessageV2.get({ sessionID: session.id, messageID: first.info.id }).parts.find(
+              (p): p is MessageV2.FilePart => p.type === "file",
+            )!
+            // Stays inline so an older engine can still send it after a rollback.
+            expect(original.url.startsWith("data:image/png;base64,")).toBe(true)
+
+            // A client may hand back a stored reference (e.g. a tool screenshot it re-attaches).
+            const reference = AttachmentBlob.put(Buffer.from(original.url.split(",")[1]!, "base64"))
+            const submit = () =>
+              prompt.prompt({
+                sessionID: session.id,
+                agent: "build",
+                noReply: true,
+                parts: [
+                  { type: "text", text: "再看一次" },
+                  { type: "file", mime: original.mime, url: reference, filename: "a.png", source: original.source },
+                ],
+              })
+            const again = yield* submit()
+            const parts = MessageV2.get({ sessionID: session.id, messageID: again.info.id }).parts
+            const file = parts.find((p): p is MessageV2.FilePart => p.type === "file")!
+            expect(file.url).toBe(original.url)
+            expect(file.source).toEqual(original.source)
+            const text = parts.flatMap((p) => (p.type === "text" ? [p.text] : [])).join("\n")
+            expect(text).not.toContain("mimo-blob:")
+            expect(text).not.toContain(AttachmentBlob.ROOT)
+            expect(text).not.toContain("Called the `read")
+
+            const blob = AttachmentBlob.blobPath(AttachmentBlob.referenceOf(reference)!)
+            fs.chmodSync(blob, 0o644) // read-only blobs cannot be deleted on Windows otherwise
+            fs.rmSync(blob)
+            const missing = yield* submit()
+            const missingParts = MessageV2.get({ sessionID: session.id, messageID: missing.info.id }).parts
+            expect(missingParts.some((p) => p.type === "file")).toBe(false)
+            const missingText = missingParts.flatMap((p) => (p.type === "text" ? [p.text] : [])).join("\n")
+            expect(missingText).toContain("a.png (stored content is no longer available)")
+            expect(missingText).not.toContain("mimo-blob:")
             yield* sessions.remove(session.id)
           }),
         ),

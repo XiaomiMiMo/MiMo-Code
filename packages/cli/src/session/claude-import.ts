@@ -15,6 +15,7 @@ import { SessionTable, MessageTable, PartTable } from "./session.sql"
 import { ExternalImportTable } from "./external-import.sql"
 import { SessionID, MessageID, PartID } from "./schema"
 import { MessageV2 } from "./message-v2"
+import { AttachmentBlob } from "./attachment-blob"
 import * as QueueSync from "../inbox/sync"
 
 const log = Log.create({ service: "claude-import" })
@@ -340,7 +341,10 @@ export async function run(opts?: { force?: boolean }) {
             .onConflictDoUpdate({ target: MessageTable.id, set: { data } })
             .run()
           for (const p of m.parts) {
-            const { id: pid, sessionID: _ps, messageID: _pm, ...pdata } = p.part
+            const { id: pid, sessionID: _ps, messageID: _pm, ...part } = p.part
+            // Written straight to the table, so externalize inline media here as the
+            // PartUpdated projector would (session/attachment-blob.ts).
+            const pdata = AttachmentBlob.externalizePart(part)
             tx.insert(PartTable)
               .values({ id: pid, message_id: m.info.id, session_id: sessionId, time_created: p.time, data: pdata })
               .onConflictDoUpdate({ target: PartTable.id, set: { data: pdata } })

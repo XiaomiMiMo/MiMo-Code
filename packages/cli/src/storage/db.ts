@@ -17,6 +17,7 @@ import { init } from "#db"
 import { startIndexMigration, stopIndexMigration } from "../history/migration"
 import { migrateReplaySafe } from "./migrate-replay-safe"
 import { startMemoryIndexMigration, stopMemoryIndexMigration } from "../memory/migration"
+import { startAttachmentBlobMigration, stopAttachmentBlobMigration } from "../session/attachment-blob-migration"
 
 declare const MIMOCODE_MIGRATIONS: { sql: string; timestamp: number; name: string }[] | undefined
 
@@ -128,6 +129,7 @@ export const Client = lazy(() => {
   if (!Flag.MIMOCODE_SKIP_MIGRATIONS) {
     startMemoryIndexMigration(db)
     startIndexMigration(db)
+    startAttachmentBlobMigration(db)
   }
   return db
 })
@@ -137,6 +139,7 @@ export function close() {
   const db = Client()
   stopMemoryIndexMigration(db)
   stopIndexMigration(db)
+  stopAttachmentBlobMigration(db)
   db.$client.close()
   Client.reset()
 }
@@ -152,6 +155,7 @@ export function suspend(): { closed: boolean } {
   try {
     stopMemoryIndexMigration(db)
     stopIndexMigration(db)
+    stopAttachmentBlobMigration(db)
     const stmt = db.$client.prepare("PRAGMA wal_checkpoint(TRUNCATE)")
     let checkpoint: { busy?: number } | undefined
     try {

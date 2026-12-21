@@ -1,6 +1,7 @@
 import type { Argv } from "yargs"
 import { Session } from "../../session"
 import { MessageV2 } from "../../session/message-v2"
+import { AttachmentBlob } from "../../session/attachment-blob"
 import { SessionID } from "../../session/schema"
 import { cmd } from "./cmd"
 import { bootstrap } from "../bootstrap"
@@ -198,7 +199,14 @@ export function captureExportData(sessionID: SessionID) {
     if (!row) throw new NotFoundError({ message: `Session not found: ${sessionID}` })
     return {
       info: Session.fromRow(row),
-      messages: Array.from(MessageV2.stream(sessionID, { agentID: "*" })).reverse(),
+      // Exports are portable: engine-stored media (session/attachment-blob.ts) go
+      // out inline as they were stored before, not as paths on this machine.
+      messages: Array.from(MessageV2.stream(sessionID, { agentID: "*" }))
+        .reverse()
+        .map((message) => ({
+          ...message,
+          parts: message.parts.map((part) => AttachmentBlob.mapFiles(part, AttachmentBlob.hydrate)),
+        })),
       queue: QueueSync.capture(sessionID, tx),
     }
   })

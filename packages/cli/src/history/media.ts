@@ -1,3 +1,4 @@
+import { AttachmentBlob } from "../session/attachment-blob"
 export type Attachment = { id: string; mime: string; url: string; filename?: string }
 
 export type CleanStyle = "display" | "index"
@@ -125,7 +126,7 @@ export function detail(data: Data, collect = true) {
               filename: data.filename,
               mime: data.mime,
               source: data.source,
-              url: data.url && !/^data:/i.test(data.url) ? data.url : undefined,
+              url: data.url && !/^data:/i.test(data.url) && !AttachmentBlob.isBlobUrl(data.url) ? data.url : undefined,
             })
           : json(data)
   const inlineCount = attachments.length

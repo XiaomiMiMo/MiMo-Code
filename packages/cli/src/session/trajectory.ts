@@ -1,5 +1,6 @@
 import type { TrajectoryMessage, TrajectoryPart } from "@mimo-ai/plugin"
 import { MessageV2 } from "./message-v2"
+import { AttachmentBlob } from "./attachment-blob"
 
 /**
  * Replace `data:` URLs in file parts with a compact summary tag, leaving
@@ -7,7 +8,9 @@ import { MessageV2 } from "./message-v2"
  * trajectory JSON-safe without exploding payload size on inline images.
  */
 function fileUrlSummary(url: string, mime: string, filename?: string) {
-  if (!url.startsWith("data:")) return url
+  // Engine-stored media (session/attachment-blob.ts) summarize like the data URL
+  // they replaced: same shape for old and new rows, no local storage paths.
+  if (!url.startsWith("data:") && !AttachmentBlob.isBlobUrl(url)) return url
   return `[data-url:${mime}${filename ? `:${filename}` : ""}]`
 }
 

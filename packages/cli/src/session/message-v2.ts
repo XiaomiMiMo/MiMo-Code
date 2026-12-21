@@ -33,6 +33,7 @@ import {
 } from "./tool-attachment"
 import { isLegacySkillCatalogPart } from "./skill-catalog"
 import { collapseCheckpointTail } from "./tail-digest"
+import { AttachmentBlob } from "./attachment-blob"
 
 /** Error shape thrown by Bun's fetch() when gzip/br decompression fails mid-stream */
 interface FetchDecompressionError extends Error {
@@ -1057,6 +1058,39 @@ export function assertResumeModelBoundary(messages: ModelMessage[]) {
   // must hold when there is model input.
 }
 
+/** Stored media read at most this many parts at a time, so a media-heavy history does not open every file at once. */
+const HYDRATE_CONCURRENCY = 4
+
+/**
+ * Read stored media back into base64 data URLs for one provider request. Parts
+ * whose media the request drops anyway (compacted tool results, stripMedia)
+ * stay as references so their bytes are never read.
+ *
+ * Request builders call this before `experimental.chat.messages.transform`, so
+ * plugins keep seeing the data URLs they saw before media moved out of part
+ * rows (session/attachment-blob.ts); `toModelMessagesEffect` repeats it for
+ * callers without a transform step, which is a no-op on data URLs.
+ */
+export async function hydrateMedia(input: WithParts[], stripMedia?: boolean): Promise<WithParts[]> {
+  const output = input.map((message) => ({ ...message, parts: [...message.parts] }))
+  const pending = output.flatMap((message) =>
+    message.parts.flatMap((part, index) => {
+      if (part.type === "tool" && (stripMedia || (part.state.status === "completed" && part.state.time.compacted))) return []
+      if (part.type === "file" && stripMedia && isMedia(part.mime)) return []
+      return [{ parts: message.parts, index }]
+    }),
+  )
+  let next = 0
+  const worker = async () => {
+    while (next < pending.length) {
+      const item = pending[next++]!
+      item.parts[item.index] = await AttachmentBlob.hydrateFilesAsync(item.parts[item.index]!)
+    }
+  }
+  await Promise.all(Array.from({ length: Math.min(HYDRATE_CONCURRENCY, pending.length) }, worker))
+  return output
+}
+
 export const toModelMessagesEffect = Effect.fnUntraced(function* (
   input: WithParts[],
   model: Provider.Model,
@@ -1069,7 +1103,12 @@ export const toModelMessagesEffect = Effect.fnUntraced(function* (
 ) {
   const result: UIMessage[] = []
   const toolNames = new Set<string>()
-  const source = compactionProjection(options?.collapseCheckpointTail ? collapseCheckpointTail(input) : input)
+  const source = yield* Effect.promise(() =>
+    hydrateMedia(
+      compactionProjection(options?.collapseCheckpointTail ? collapseCheckpointTail(input) : input),
+      options?.stripMedia,
+    ),
+  )
   const projection = source
     .flatMap((message) =>
       message.info.role === "user"
@@ -1169,13 +1208,21 @@ export const toModelMessagesEffect = Effect.fnUntraced(function* (
         }
         // text/plain and directory files are converted into text parts, ignore them
         if (part.type === "file" && part.mime !== "text/plain" && part.mime !== "application/x-directory") {
-          if (part.url.startsWith("file:") && part.mime !== "application/pdf" && !/^(?:image|audio|video)\//.test(part.mime)) {
-            userMessage.parts.push({ type: "text", text: `[Attached local file: ${fileURLToPath(part.url)}]` })
-          } else if (options?.stripMedia && isMedia(part.mime)) {
+          if (options?.stripMedia && isMedia(part.mime)) {
             userMessage.parts.push({
               type: "text",
               text: `[Attached ${part.mime}: ${part.filename ?? "file"}]`,
             })
+          } else if (AttachmentBlob.isBlobUrl(part.url)) {
+            // Still a reference after hydrateMedia: the stored bytes are gone. Never
+            // hand the internal blob URL to the SDK (it would try to download it) or
+            // to the model as a "local file".
+            userMessage.parts.push({
+              type: "text",
+              text: `[Attached ${part.mime}: ${part.filename ?? "file"} (stored content is no longer available)]`,
+            })
+          } else if (part.url.startsWith("file:") && part.mime !== "application/pdf" && !/^(?:image|audio|video)\//.test(part.mime)) {
+            userMessage.parts.push({ type: "text", text: `[Attached local file: ${fileURLToPath(part.url)}]` })
           } else {
             userMessage.parts.push({
               type: "file",
