@@ -33,6 +33,7 @@ import {
 } from "./tool-attachment"
 import { isLegacySkillCatalogPart } from "./skill-catalog"
 import { collapseCheckpointTail } from "./tail-digest"
+import { AttachmentBlob } from "./attachment-blob"
 
 /** Error shape thrown by Bun's fetch() when gzip/br decompression fails mid-stream */
 interface FetchDecompressionError extends Error {
@@ -1057,6 +1058,23 @@ export function assertResumeModelBoundary(messages: ModelMessage[]) {
   // must hold when there is model input.
 }
 
+/**
+ * Read stored media back into base64 data URLs for one provider request. Parts
+ * whose media the request drops anyway (compacted tool results, stripMedia)
+ * stay as references so their bytes are never read.
+ */
+function hydrateMedia(input: WithParts[], stripMedia?: boolean): WithParts[] {
+  return input.map((message) => ({
+    ...message,
+    parts: message.parts.map((part) => {
+      if (part.type === "tool" && part.state.status === "completed" && part.state.time.compacted) return part
+      return AttachmentBlob.mapFiles(part, (file) =>
+        stripMedia && isMedia(file.mime) ? file : AttachmentBlob.hydrate(file),
+      )
+    }),
+  }))
+}
+
 export const toModelMessagesEffect = Effect.fnUntraced(function* (
   input: WithParts[],
   model: Provider.Model,
@@ -1069,7 +1087,10 @@ export const toModelMessagesEffect = Effect.fnUntraced(function* (
 ) {
   const result: UIMessage[] = []
   const toolNames = new Set<string>()
-  const source = compactionProjection(options?.collapseCheckpointTail ? collapseCheckpointTail(input) : input)
+  const source = hydrateMedia(
+    compactionProjection(options?.collapseCheckpointTail ? collapseCheckpointTail(input) : input),
+    options?.stripMedia,
+  )
   const projection = source
     .flatMap((message) =>
       message.info.role === "user"

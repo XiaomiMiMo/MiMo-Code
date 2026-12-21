@@ -3,6 +3,7 @@ import type { MessageID, PartID, SessionID } from "./schema"
 import { SyncEvent } from "@/sync"
 import * as Session from "./session"
 import { MessageV2 } from "./message-v2"
+import { AttachmentBlob } from "./attachment-blob"
 import { SessionTable, MessageTable, PartTable } from "./session.sql"
 import { ActorRegistryTable } from "@/actor/actor.sql"
 import { ACTIVITY_COALESCE_MS } from "@/actor/schema"
@@ -172,6 +173,10 @@ export default [
     MessageV2.Event.PartUpdated.schema.parse(data)
     if (data.part.sessionID !== data.sessionID) throw new SyncEvent.ReplayValidationError("Part belongs to another session")
     assertPartOwner(db, data.sessionID, data.part.messageID, data.part.id)
+    // Single writer of part rows and of the published event: inline base64 media
+    // leaves here as a blob reference, so neither the row nor any subscriber
+    // carries the bytes (session/attachment-blob.ts).
+    data.part = AttachmentBlob.mapFiles(data.part, AttachmentBlob.externalize)
     const { id, messageID, sessionID, ...rest } = data.part
     const current = db.select().from(PartTable).where(eq(PartTable.id, id)).get()
     if (current?.data.type === "tool" && rest.type !== "tool") throw new Error("Tool part type changed")
