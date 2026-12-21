@@ -156,14 +156,16 @@ function process<Def extends Definition>(def: Def, event: Event<Def>, options: {
           workspace: WorkspaceContext.workspaceID,
           payload: {
             type: "sync",
-            // Remote workspaces replay this into their own database and cannot
-            // resolve this machine's stored media, so it carries them inline as the
-            // history export does (session/attachment-blob.ts). Local subscribers
-            // read the ProjectBus publication above, which keeps the reference.
+            // Remote workspace sync (experimental, same flag as the event log above)
+            // replays this into another database that cannot resolve this machine's
+            // stored media, so only then does it carry them inline, as the history
+            // export does (session/attachment-blob.ts). Every other GlobalBus
+            // consumer (/global/event SSE, the TUI worker) keeps the reference, so
+            // no stored blob is read back or re-encoded per tool result.
             syncEvent: {
               type: versionedType(def.type, def.version),
               ...event,
-              data: AttachmentBlob.portableEvent(event.data),
+              data: Flag.MIMOCODE_EXPERIMENTAL_WORKSPACES ? AttachmentBlob.portableEvent(event.data) : event.data,
             },
           },
         })

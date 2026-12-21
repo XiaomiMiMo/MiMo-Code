@@ -6,6 +6,7 @@ import path from "node:path"
 import { pathToFileURL } from "node:url"
 import { Effect, Layer } from "effect"
 import { GlobalBus, type GlobalEvent } from "../../src/bus/global"
+import { Flag } from "../../src/flag/flag"
 import z from "zod"
 import { Instance } from "../../src/project/instance"
 import type { Provider } from "../../src/provider"
@@ -374,27 +375,37 @@ describe("tool-result media leave part rows; user attachments stay inline", () =
     ),
   )
 
-  it.live(
-    "the live sync event for remote workspaces carries stored tool media inline",
-    provideTmpdirInstance(() =>
-      Effect.gen(function* () {
-        const seen: unknown[] = []
-        const listener = (event: GlobalEvent) => {
-          const sync = event.payload.syncEvent as { type?: string; data?: unknown } | undefined
-          if (sync?.type === "message.part.updated.1") seen.push(sync.data)
-        }
-        GlobalBus.on("event", listener)
-        try {
-          yield* seed
-        } finally {
-          GlobalBus.off("event", listener)
-        }
-        const body = JSON.stringify(seen)
-        expect(body).toContain(PNG_URL)
-        expect(body).not.toContain("mimo-blob:")
-      }),
-    ),
-  )
+  for (const workspaces of [false, true])
+    it.live(
+      `the live sync event carries stored tool media inline only for remote workspace sync (workspaces=${workspaces})`,
+      provideTmpdirInstance(() =>
+        Effect.gen(function* () {
+          const seen: unknown[] = []
+          const listener = (event: GlobalEvent) => {
+            const sync = event.payload.syncEvent as { type?: string; data?: unknown } | undefined
+            if (sync?.type === "message.part.updated.1") seen.push(sync.data)
+          }
+          const original = Flag.MIMOCODE_EXPERIMENTAL_WORKSPACES
+          Flag.MIMOCODE_EXPERIMENTAL_WORKSPACES = workspaces
+          GlobalBus.on("event", listener)
+          try {
+            yield* seed
+          } finally {
+            GlobalBus.off("event", listener)
+            Flag.MIMOCODE_EXPERIMENTAL_WORKSPACES = original
+          }
+          const tool = JSON.stringify(seen.filter((data) => JSON.stringify(data).includes('"type":"tool"')))
+          if (workspaces) {
+            expect(tool).toContain(PNG_URL)
+            expect(tool).not.toContain("mimo-blob:")
+          } else {
+            // /global/event SSE and the TUI worker never receive the bytes.
+            expect(tool).toContain("mimo-blob://")
+            expect(tool).not.toContain(";base64,")
+          }
+        }),
+      ),
+    )
 
   it.live(
     "stripMedia never reads stored media back",
