@@ -566,6 +566,7 @@ describe("JSON to SQLite migration", () => {
     const stats = await JsonMigration.run(db)
 
     expect(stats?.permissions).toBe(1)
+    expect(sqlite.prepare("PRAGMA synchronous").get()).toEqual({ synchronous: 1 })
 
     const permissions = db.select().from(PermissionTable).all()
     expect(permissions.length).toBe(1)

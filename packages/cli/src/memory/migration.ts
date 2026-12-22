@@ -2,6 +2,7 @@ import { asc, eq, gt } from "drizzle-orm"
 import type { Database } from "../storage"
 import { Log } from "../util"
 import { MemoryFtsTable, MemoryIndexMigrationTable } from "./fts.sql"
+import { withMemoryFtsRecovery } from "./recovery"
 import { buildSearchIndexText } from "./search-text"
 
 type Client = ReturnType<typeof Database.Client>
@@ -70,7 +71,7 @@ export function startMemoryIndexMigration(db: Client) {
     if (abort.signal.aborted) return
     const started = performance.now()
     try {
-      if (migrateMemoryIndexBatch(db)) {
+      if (withMemoryFtsRecovery(db, () => migrateMemoryIndexBatch(db))) {
         // <=5% duty cycle, as in history/migration.ts.
         schedule(Math.max(100, Math.ceil((performance.now() - started) * 19)))
         return

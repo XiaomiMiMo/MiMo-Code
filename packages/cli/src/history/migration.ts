@@ -2,7 +2,7 @@ import { eq } from "drizzle-orm"
 import type { Database } from "../storage"
 import { HistoryIndexMigrationTable as State } from "./fts.sql"
 import { Log } from "../util"
-import { migrateIndexBatch, MIGRATION_VERSION } from "./migration-batch"
+import { dropFtsTriggers, migrateIndexBatch, MIGRATION_VERSION } from "./migration-batch"
 
 export { migrateIndexBatch, MIGRATION_VERSION }
 
@@ -28,6 +28,11 @@ export function startIndexMigration(
     if (state?.phase === "done") {
       jobs.delete(db)
       return
+    }
+    if (state && state.fts_end > 0) {
+      // Drop triggers before returning from DB init when pre-existing unindexed rows exist
+      // so deletes during the 1s startup delay cannot fire external-content 'delete' on empty FTS5.
+      dropFtsTriggers(db)
     }
   } catch (error) {
     log.warn("index migration unavailable", { error: String(error) })

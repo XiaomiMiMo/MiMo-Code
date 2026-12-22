@@ -134,12 +134,42 @@ export const Client = lazy(() => {
   return db
 })
 
+const beforeCloseHooks = new Set<() => void>()
+
+export function onBeforeClose(fn: () => void): () => void {
+  beforeCloseHooks.add(fn)
+  return () => {
+    beforeCloseHooks.delete(fn)
+  }
+}
+
+function runBeforeCloseHooks() {
+  for (const fn of [...beforeCloseHooks]) {
+    try {
+      fn()
+    } catch (error) {
+      log.warn("before-close hook failed", { error: String(error) })
+    }
+  }
+}
+
 export function close() {
   if (!Client.isLoaded()) return
+  runBeforeCloseHooks()
   const db = Client()
   stopMemoryIndexMigration(db)
   stopIndexMigration(db)
   stopAttachmentBlobMigration(db)
+  try {
+    const stmt = db.$client.prepare("PRAGMA wal_checkpoint(PASSIVE)")
+    try {
+      stmt.get()
+    } finally {
+      ;(stmt as { finalize?: () => void }).finalize?.()
+    }
+  } catch (error) {
+    log.warn("wal checkpoint on close failed", { error: String(error) })
+  }
   db.$client.close()
   Client.reset()
 }
@@ -149,6 +179,7 @@ export function close() {
  * SQLite handle, and arm a re-open fence until `resume()` is called.
  */
 export function suspend(): { closed: boolean } {
+  if (Client.isLoaded()) runBeforeCloseHooks()
   suspended = true
   if (!Client.isLoaded()) return { closed: false }
   const db = Client()

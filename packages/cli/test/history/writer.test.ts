@@ -163,4 +163,120 @@ describe("History.Writer", () => {
       }),
     ),
   )
+
+  it.live("coalesces streaming PartUpdated bursts for the same part into minimal writes and preserves final text", () =>
+    provideTmpdirInstance(() =>
+      Effect.gen(function* () {
+        const sessionID = seedSession()
+        const writer = yield* Writer.Service
+        yield* writer.init()
+        const bus = yield* Bus.Service
+        const db = Database.Client()
+        db.$client.exec("CREATE TEMP TABLE IF NOT EXISTS _writer_audit (n INTEGER)")
+        db.$client.exec("DELETE FROM _writer_audit")
+        db.$client.exec("CREATE TEMP TRIGGER _writer_count AFTER INSERT ON history_fts BEGIN INSERT INTO _writer_audit VALUES (1); END")
+        try {
+          for (let i = 1; i <= 25; i++) {
+            yield* bus.publish(MessageV2.Event.PartUpdated, {
+              sessionID: sessionID as any,
+              part: {
+                id: "prt_stream",
+                sessionID,
+                messageID: "msg_t",
+                type: "text",
+                text: `streaming chunk final_${i}`,
+              } as any,
+              time: i,
+            })
+          }
+          yield* Effect.sleep("150 millis")
+          const row = db.select().from(HistoryFtsTable).where(eq(HistoryFtsTable.part_id, "prt_stream")).get()
+          expect(row?.body).toBe("streaming chunk final_25")
+          const count = (db.$client.prepare("SELECT count(*) AS c FROM _writer_audit").get() as { c: number }).c
+          expect(count).toBeLessThanOrEqual(2)
+        } finally {
+          db.$client.exec("DROP TRIGGER IF EXISTS _writer_count")
+        }
+      }),
+    ),
+  )
+
+  it.live("PartRemoved after buffered PartUpdated deletes cleanly without resurrecting the row", () =>
+    provideTmpdirInstance(() =>
+      Effect.gen(function* () {
+        const sessionID = seedSession()
+        const writer = yield* Writer.Service
+        yield* writer.init()
+        const bus = yield* Bus.Service
+        yield* bus.publish(MessageV2.Event.PartUpdated, {
+          sessionID: sessionID as any,
+          part: {
+            id: "prt_race_del",
+            sessionID,
+            messageID: "msg_t",
+            type: "text",
+            text: "ephemeral text",
+          } as any,
+          time: Date.now(),
+        })
+        yield* bus.publish(MessageV2.Event.PartRemoved, {
+          sessionID: sessionID as any,
+          messageID: "msg_t" as any,
+          partID: "prt_race_del" as any,
+        })
+        yield* Effect.sleep("150 millis")
+        const row = Database.use((db) =>
+          db.select().from(HistoryFtsTable).where(eq(HistoryFtsTable.part_id, "prt_race_del")).get(),
+        )
+        expect(row).toBeUndefined()
+      }),
+    ),
+  )
+
+  it.live("auto-heals corrupted history_fts_idx on write and persists the triggering part", () =>
+    provideTmpdirInstance(() =>
+      Effect.gen(function* () {
+        const sessionID = seedSession()
+        const writer = yield* Writer.Service
+        yield* writer.init()
+        const bus = yield* Bus.Service
+        const db = Database.Client()
+        // Seed an existing row, then wipe FTS5 shadow index via delete-all so updating that row
+        // triggers external-content SQLITE_CORRUPT_VTAB until writer self-heals via rebuild.
+        yield* bus.publish(MessageV2.Event.PartUpdated, {
+          sessionID: sessionID as any,
+          part: {
+            id: "prt_heal",
+            sessionID,
+            messageID: "msg_t",
+            type: "text",
+            text: "initial_before_corrupt",
+          } as any,
+          time: 1,
+        })
+        yield* Effect.sleep("150 millis")
+        db.$client.exec("INSERT INTO history_fts_idx(history_fts_idx) VALUES('delete-all')")
+
+        yield* bus.publish(MessageV2.Event.PartUpdated, {
+          sessionID: sessionID as any,
+          part: {
+            id: "prt_heal",
+            sessionID,
+            messageID: "msg_t",
+            type: "text",
+            text: "healed_unique_needle_ok",
+          } as any,
+          time: 2,
+        })
+        yield* Effect.sleep("150 millis")
+
+        const row = db.select().from(HistoryFtsTable).where(eq(HistoryFtsTable.part_id, "prt_heal")).get()
+        expect(row?.body).toBe("healed_unique_needle_ok")
+        expect(() => db.$client.exec("INSERT INTO history_fts_idx(history_fts_idx) VALUES('integrity-check')")).not.toThrow()
+        expect(
+          db.$client.prepare("SELECT count(*) AS n FROM history_fts_idx WHERE history_fts_idx MATCH 'healed_unique_needle_ok'").get(),
+        ).toEqual({ n: 1 })
+      }),
+    ),
+  )
 })

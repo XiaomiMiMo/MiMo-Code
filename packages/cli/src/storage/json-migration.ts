@@ -48,6 +48,7 @@ export async function run(db: SQLiteBunDatabase<any, any> | NodeSQLiteDatabase<a
   db.run("PRAGMA synchronous = OFF")
   db.run("PRAGMA cache_size = 10000")
   db.run("PRAGMA temp_store = MEMORY")
+  try {
   const stats = {
     projects: 0,
     sessions: 0,
@@ -393,4 +394,11 @@ export async function run(db: SQLiteBunDatabase<any, any> | NodeSQLiteDatabase<a
   progress?.({ current: total, total, label: "complete" })
 
   return stats
+  } finally {
+    try {
+      db.run("PRAGMA synchronous = NORMAL")
+    } catch {
+      /* best effort: connection may already be closing */
+    }
+  }
 }
