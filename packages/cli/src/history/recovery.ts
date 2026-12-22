@@ -57,11 +57,15 @@ export function createHistoryFtsRecovery(options: HistoryFtsRecoveryOptions = {}
   const baseCooldownMs = options.baseCooldownMs ?? DEFAULT_BASE_COOLDOWN_MS
   const maxCooldownMs = options.maxCooldownMs ?? DEFAULT_MAX_COOLDOWN_MS
   const syncRebuildRowLimit = options.syncRebuildRowLimit ?? DEFAULT_SYNC_REBUILD_ROW_LIMIT
-  const onScheduleMigration = options.onScheduleMigration
+  let onScheduleMigration = options.onScheduleMigration
 
   let inFlight = false
   let failures = 0
   let nextAllowedAt = 0
+
+  function setScheduleMigration(fn?: (db: ReturnType<typeof Database.Client>) => void) {
+    if (fn && !onScheduleMigration) onScheduleMigration = fn
+  }
 
   function recover(db: ReturnType<typeof Database.Client>, error: unknown): HistoryFtsHealResult {
     if (!isHistoryFtsCorruption(error)) {
@@ -70,6 +74,30 @@ export function createHistoryFtsRecovery(options: HistoryFtsRecoveryOptions = {}
     if (inFlight) {
       return { healed: false, status: HistoryFtsHealStatus.InFlight }
     }
+
+    // Check active migration state BEFORE cooldown so searches/writes during an unfinished
+    // v8 migration or ScheduledFinalize keep receiving DeferredToMigration instead of falling
+    // into Cooldown and re-throwing fts5: corrupt.
+    try {
+      const pendingState = db.select().from(State).where(eq(State.version, MIGRATION_VERSION)).get()
+      if (pendingState && pendingState.phase !== "done") {
+        try {
+          db.transaction(
+            (tx) => {
+              rawExec(tx, DROP_FTS_TRIGGERS)
+            },
+            { behavior: "immediate" },
+          )
+        } catch {
+          /* best effort: migration loop will also drop triggers */
+        }
+        onScheduleMigration?.(db)
+        return { healed: true, status: HistoryFtsHealStatus.DeferredToMigration }
+      }
+    } catch {
+      /* fall through to full recovery path */
+    }
+
     const ts = now()
     if (ts < nextAllowedAt) {
       return { healed: false, status: HistoryFtsHealStatus.Cooldown }
@@ -109,8 +137,6 @@ export function createHistoryFtsRecovery(options: HistoryFtsRecoveryOptions = {}
       )
 
       failures = 0
-      // Short post-heal cooldown prevents a rebuild storm if underlying storage keeps corrupting immediately.
-      nextAllowedAt = now() + baseCooldownMs
       if (outcome.kind === "deferred") {
         onScheduleMigration?.(db)
         return { healed: true, status: HistoryFtsHealStatus.DeferredToMigration }
@@ -119,6 +145,8 @@ export function createHistoryFtsRecovery(options: HistoryFtsRecoveryOptions = {}
         onScheduleMigration?.(db)
         return { healed: true, status: HistoryFtsHealStatus.ScheduledFinalize, rows: outcome.rows }
       }
+      // Short post-heal cooldown prevents a rebuild storm if underlying storage keeps corrupting immediately.
+      nextAllowedAt = now() + baseCooldownMs
       return { healed: true, status: HistoryFtsHealStatus.Rebuilt, rows: outcome.rows }
     } catch (healError) {
       failures++
@@ -132,6 +160,7 @@ export function createHistoryFtsRecovery(options: HistoryFtsRecoveryOptions = {}
 
   return {
     recover,
+    setScheduleMigration,
     reset() {
       inFlight = false
       failures = 0
@@ -150,6 +179,33 @@ export function getHistoryFtsRecovery(
   if (!instance) {
     instance = createHistoryFtsRecovery(options)
     sharedRecoveries.set(db, instance)
+  } else if (options.onScheduleMigration) {
+    instance.setScheduleMigration(options.onScheduleMigration)
   }
   return instance
+}
+
+function isConnectionInTransaction(db: ReturnType<typeof Database.Client>): boolean {
+  const client = (db as { $client?: { isTransaction?: boolean; inTransaction?: boolean } }).$client
+  return client?.isTransaction === true || client?.inTransaction === true
+}
+
+/**
+ * Run a top-level DB operation (such as SyncEvent delete projection or external history import)
+ * with automatic History FTS5 corruption self-healing and one retry. If already inside an outer
+ * SQLite transaction, rethrow so the outermost boundary can cleanly roll back and recover.
+ */
+export function withHistoryFtsRecovery<T>(
+  db: ReturnType<typeof Database.Client>,
+  fn: () => T,
+  options: HistoryFtsRecoveryOptions = {},
+): T {
+  try {
+    return fn()
+  } catch (error) {
+    if (!isHistoryFtsCorruption(error) || isConnectionInTransaction(db)) throw error
+    const result = getHistoryFtsRecovery(db, options).recover(db, error)
+    if (!result.healed) throw error
+    return fn()
+  }
 }

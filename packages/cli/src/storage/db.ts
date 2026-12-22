@@ -135,11 +135,19 @@ export const Client = lazy(() => {
 })
 
 const beforeCloseHooks = new Set<() => void>()
+const resumeHooks = new Set<() => void>()
 
 export function onBeforeClose(fn: () => void): () => void {
   beforeCloseHooks.add(fn)
   return () => {
     beforeCloseHooks.delete(fn)
+  }
+}
+
+export function onResume(fn: () => void): () => void {
+  resumeHooks.add(fn)
+  return () => {
+    resumeHooks.delete(fn)
   }
 }
 
@@ -153,9 +161,24 @@ function runBeforeCloseHooks() {
   }
 }
 
-export function close() {
+function runResumeHooks() {
+  for (const fn of [...resumeHooks]) {
+    try {
+      fn()
+    } catch (error) {
+      log.warn("resume hook failed", { error: String(error) })
+    }
+  }
+}
+
+export function close(options?: { suspend?: boolean }) {
+  if (Client.isLoaded()) {
+    runBeforeCloseHooks()
+  }
+  if (options?.suspend) {
+    suspended = true
+  }
   if (!Client.isLoaded()) return
-  runBeforeCloseHooks()
   const db = Client()
   stopMemoryIndexMigration(db)
   stopIndexMigration(db)
@@ -207,7 +230,9 @@ export function suspend(): { closed: boolean } {
 }
 
 export function resume(): void {
+  const wasSuspended = suspended
   suspended = false
+  if (wasSuspended) runResumeHooks()
 }
 
 export function isSuspended(): boolean {

@@ -1,3 +1,4 @@
+// [TP-SE-R5-04] History FTS5 corruption detection, self-healing, node:sqlite recovery & MBT invariants.
 import { afterEach, describe, expect, test } from "bun:test"
 import { Database as BunDatabase } from "bun:sqlite"
 import { drizzle } from "drizzle-orm/bun-sqlite"
@@ -8,8 +9,10 @@ import { join } from "node:path"
 import { fileURLToPath } from "node:url"
 import {
   createHistoryFtsRecovery,
+  getHistoryFtsRecovery,
   HistoryFtsHealStatus,
   isHistoryFtsCorruption,
+  withHistoryFtsRecovery,
 } from "../../src/history/recovery"
 import { CREATE_FTS_TRIGGERS, DROP_FTS_TRIGGERS, migrateIndexBatch, MIGRATION_VERSION } from "../../src/history/migration-batch"
 import { deleteHistoryRows, upsertHistoryBody } from "../../src/history/chunk-write"
@@ -385,6 +388,111 @@ describe("History FTS5 corruption detection & self-healing", () => {
     expect(parsed.firstError).toMatch(/fts5: corruption found reading blob \d+ from table "history_fts_idx"/)
     expect(parsed.newHits).toBe(1)
     expect(parsed.oldHits).toBe(1)
+    expect(parsed.manualTxHits).toBe(1)
+    expect(parsed.manualNestedHits).toBe(1)
+  })
+
+  test("recover() keeps returning DeferredToMigration without tripping 30s cooldown during active finalize/migration", () => {
+    const { sqlite, db } = makeTestDb()
+    try {
+      for (let i = 0; i < 5; i++) {
+        upsertHistoryBody(db as never, {
+          part_id: `prt_large_${i}`,
+          session_id: "ses_1",
+          message_id: "msg_1",
+          project_id: "proj_1",
+          kind: "assistant_text",
+          tool_name: null,
+          body: `large body ${i}`,
+          body_idx: `large body ${i}`,
+          time_created: i,
+        })
+      }
+      let clock = 5_000
+      let scheduled = 0
+      const recovery = createHistoryFtsRecovery({
+        now: () => clock,
+        baseCooldownMs: 30_000,
+        syncRebuildRowLimit: 3,
+        onScheduleMigration: () => {
+          scheduled++
+        },
+      })
+      const err = new Error('fts5: corruption found reading blob 99 from table "history_fts_idx"')
+      const first = recovery.recover(db as never, err)
+      expect(first.healed).toBe(true)
+      expect(first.status).toBe(HistoryFtsHealStatus.ScheduledFinalize)
+      // Immediately following queries/writes (0ms later, still within 30s) must keep getting
+      // DeferredToMigration instead of failing with Cooldown.
+      const second = recovery.recover(db as never, err)
+      expect(second.healed).toBe(true)
+      expect(second.status).toBe(HistoryFtsHealStatus.DeferredToMigration)
+      expect(scheduled).toBe(2)
+    } finally {
+      sqlite.close()
+    }
+  })
+
+  test("getHistoryFtsRecovery attaches onScheduleMigration even when first caller omitted options", () => {
+    const { sqlite, db } = makeTestDb()
+    try {
+      sqlite
+        .prepare("INSERT OR REPLACE INTO history_index_migration(version,phase,cursor,fts_end,part_end) VALUES(?, 'finalize', 0, 0, 0)")
+        .run(MIGRATION_VERSION)
+      // First lookup without options
+      getHistoryFtsRecovery(db as never)
+      let scheduled = 0
+      const err = new Error('fts5: corruption found reading blob 88 from table "history_fts_idx"')
+      const res = getHistoryFtsRecovery(db as never, {
+        onScheduleMigration: () => {
+          scheduled++
+        },
+      }).recover(db as never, err)
+      expect(res.status).toBe(HistoryFtsHealStatus.DeferredToMigration)
+      expect(scheduled).toBe(1)
+    } finally {
+      sqlite.close()
+    }
+  })
+
+  test("withHistoryFtsRecovery heals corrupted history_fts_idx triggered by part deletion (history_part_ad)", () => {
+    const { sqlite, db } = makeTestDb()
+    try {
+      sqlite.exec(`
+        CREATE TRIGGER history_part_ad AFTER DELETE ON part BEGIN
+          DELETE FROM history_fts
+          WHERE part_id = OLD.id
+             OR (part_id >= OLD.id || '#' AND part_id < OLD.id || '$');
+        END;
+      `)
+      sqlite
+        .prepare("INSERT INTO part(id,message_id,session_id,time_created,time_updated,data) VALUES('prt_del','msg_1','ses_1',1,1,'{}')")
+        .run()
+      upsertHistoryBody(db as never, {
+        part_id: "prt_del",
+        session_id: "ses_1",
+        message_id: "msg_1",
+        project_id: "proj_1",
+        kind: "assistant_text",
+        tool_name: null,
+        body: "to be deleted",
+        body_idx: "to be deleted",
+        time_created: 1,
+      })
+      sqlite.exec("INSERT INTO history_fts_idx(history_fts_idx) VALUES('delete-all')")
+      // Deleting from part fires history_part_ad → history_fts_ad → corrupt external-content delete
+      withHistoryFtsRecovery(db as never, () => {
+        db.transaction((tx) => {
+          ;(tx as unknown as { $client?: BunDatabase }).$client?.prepare("DELETE FROM part WHERE id = 'prt_del'").run()
+            ?? sqlite.prepare("DELETE FROM part WHERE id = 'prt_del'").run()
+        })
+      })
+      expect(sqlite.prepare("SELECT count(*) AS n FROM part WHERE id = 'prt_del'").get()).toEqual({ n: 0 })
+      expect(sqlite.prepare("SELECT count(*) AS n FROM history_fts WHERE part_id = 'prt_del'").get()).toEqual({ n: 0 })
+      expect(() => sqlite.exec("INSERT INTO history_fts_idx(history_fts_idx) VALUES('integrity-check')")).not.toThrow()
+    } finally {
+      sqlite.close()
+    }
   })
 })
 

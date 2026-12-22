@@ -70,6 +70,34 @@ try {
 sqlite.exec("INSERT INTO history_fts_idx(history_fts_idx) VALUES('integrity-check')")
 const newHits = (sqlite.prepare("SELECT count(*) AS n FROM history_fts_idx WHERE history_fts_idx MATCH 'needle_new_ok'").get() as { n: number }).n
 const oldHits = (sqlite.prepare("SELECT count(*) AS n FROM history_fts_idx WHERE history_fts_idx MATCH 't1_0_b0'").get() as { n: number }).n
+
+// Verify JsonMigration-style manual BEGIN TRANSACTION + SAVEPOINT wrapping top-level
+// upsertHistoryBody(db) and db.transaction(...) works cleanly under node:sqlite without
+// "cannot start a transaction within a transaction".
+sqlite.exec("BEGIN TRANSACTION")
+sqlite.exec("SAVEPOINT import_batch")
+upsertHistoryBody(db as never, {
+  ...payload,
+  part_id: "prt_manual_tx_1",
+  body: "manual_tx_needle_ok",
+  body_idx: "manual_tx_needle_ok",
+})
+db.transaction((tx) => {
+  upsertHistoryBody(tx as never, {
+    ...payload,
+    part_id: "prt_manual_tx_2",
+    body: "manual_tx_nested_ok",
+    body_idx: "manual_tx_nested_ok",
+  })
+})
+sqlite.exec("RELEASE import_batch")
+sqlite.exec("COMMIT")
+const manualTxHits = (
+  sqlite.prepare("SELECT count(*) AS n FROM history_fts_idx WHERE history_fts_idx MATCH 'manual_tx_needle_ok'").get() as { n: number }
+).n
+const manualNestedHits = (
+  sqlite.prepare("SELECT count(*) AS n FROM history_fts_idx WHERE history_fts_idx MATCH 'manual_tx_nested_ok'").get() as { n: number }
+).n
 sqlite.close()
 
-console.log(JSON.stringify({ ok: true, firstError, newHits, oldHits }))
+console.log(JSON.stringify({ ok: true, firstError, newHits, oldHits, manualTxHits, manualNestedHits }))

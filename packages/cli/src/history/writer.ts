@@ -14,6 +14,30 @@ const log = Log.create({ service: "history.writer" })
 
 const DEBOUNCE_MS = 50
 const MAX_BATCH = 32
+const MAX_BUSY_RETRIES = 3
+const BUSY_BACKOFF_MS = 200
+
+function isBusyLockError(error: unknown): boolean {
+  const seen = new Set<unknown>()
+  let cur: unknown = error
+  while (cur != null && !seen.has(cur)) {
+    seen.add(cur)
+    if (typeof cur === "object") {
+      const rec = cur as { code?: unknown; errcode?: unknown; message?: unknown; cause?: unknown }
+      if (rec.code === "SQLITE_BUSY" || rec.code === "SQLITE_LOCKED" || rec.errcode === 5 || rec.errcode === 6) {
+        return true
+      }
+      if (typeof rec.message === "string" && /SQLITE_BUSY|SQLITE_LOCKED|database is locked/i.test(rec.message)) {
+        return true
+      }
+      cur = rec.cause
+      continue
+    }
+    if (typeof cur === "string" && /SQLITE_BUSY|SQLITE_LOCKED|database is locked/i.test(cur)) return true
+    break
+  }
+  return false
+}
 
 type Job = { type: "upsert"; part: MessageV2.Part; time: number } | { type: "delete"; partID: string }
 
@@ -43,34 +67,68 @@ export const layer: Layer.Layer<Service, never, Bus.Service> = Layer.effect(
         const resolver = makeResolver()
         const pending = new Map<string, Job>()
         let timer: ReturnType<typeof setTimeout> | undefined
+        let timerImmediate = false
+        let busyAttempt = 0
         let disposed = false
 
         const clearTimer = () => {
           if (timer !== undefined) {
             clearTimeout(timer)
             timer = undefined
+            timerImmediate = false
           }
-        }
-
-        const flushPending = () => {
-          clearTimer()
-          if (pending.size === 0 || Database.isSuspended()) return
-          const jobs = [...pending.values()]
-          pending.clear()
-          commitBatch(jobs, resolver)
         }
 
         const schedule = (delayMs: number) => {
           if (disposed) return
           if (delayMs === 0) {
+            if (timer !== undefined && timerImmediate) return
             clearTimer()
-            timer = setTimeout(flushPending, 0)
+            timerImmediate = true
+            timer = setTimeout(() => flushPending(false), 0)
             timer.unref()
             return
           }
           if (timer !== undefined) return
-          timer = setTimeout(flushPending, delayMs)
+          timerImmediate = false
+          timer = setTimeout(() => flushPending(false), delayMs)
           timer.unref()
+        }
+
+        const flushPending = (drainAll = false) => {
+          clearTimer()
+          if (pending.size === 0 || Database.isSuspended()) return
+          const batchEntries: Array<[string, Job]> = []
+          for (const entry of pending.entries()) {
+            batchEntries.push(entry)
+            if (!drainAll && batchEntries.length >= MAX_BATCH) break
+          }
+          for (const [partID] of batchEntries) pending.delete(partID)
+
+          const outcome = commitBatch(
+            batchEntries.map(([, job]) => job),
+            resolver,
+          )
+          if (outcome === "busy") {
+            busyAttempt++
+            if (busyAttempt <= MAX_BUSY_RETRIES && !disposed) {
+              // Put un-superseded jobs back so a transient lock does not fan out into MAX_BATCH
+              // serial busy_timeout waits (~160s) on the event loop.
+              for (const [partID, job] of batchEntries) {
+                if (!pending.has(partID)) pending.set(partID, job)
+              }
+              schedule(BUSY_BACKOFF_MS * 2 ** (busyAttempt - 1))
+              return
+            }
+            busyAttempt = 0
+            log.warn("write batch dropped after repeated busy locks", { count: batchEntries.length })
+          } else {
+            busyAttempt = 0
+          }
+
+          if (pending.size > 0 && !disposed) {
+            schedule(0)
+          }
         }
 
         const enqueue = (partID: string, job: Job, immediate: boolean) => {
@@ -94,12 +152,16 @@ export const layer: Layer.Layer<Service, never, Bus.Service> = Layer.effect(
           enqueue(evt.properties.partID, { type: "delete", partID: evt.properties.partID }, true)
         })
 
-        const removeBeforeClose = Database.onBeforeClose(flushPending)
+        const removeBeforeClose = Database.onBeforeClose(() => flushPending(true))
+        const removeOnResume = Database.onResume(() => {
+          if (pending.size > 0 && !disposed) schedule(0)
+        })
         yield* Effect.addFinalizer(() =>
           Effect.sync(() => {
             disposed = true
             removeBeforeClose()
-            flushPending()
+            removeOnResume()
+            flushPending(true)
           }),
         )
 
@@ -154,7 +216,7 @@ function writeBatchTransaction(items: readonly PreparedWrite[]) {
   )
 }
 
-function commitBatch(jobs: readonly Job[], resolver: Resolver) {
+function commitBatch(jobs: readonly Job[], resolver: Resolver): "ok" | "busy" {
   const prepared: PreparedWrite[] = []
   for (const job of jobs) {
     try {
@@ -163,11 +225,15 @@ function commitBatch(jobs: readonly Job[], resolver: Resolver) {
       log.warn("prepare failed", { error: String(error) })
     }
   }
-  if (prepared.length === 0) return
+  if (prepared.length === 0) return "ok"
 
   try {
     writeBatchTransaction(prepared)
+    return "ok"
   } catch (error) {
+    if (isBusyLockError(error)) {
+      return "busy"
+    }
     if (isHistoryFtsCorruption(error)) {
       const db = Database.Client()
       const result = getHistoryFtsRecovery(db, { onScheduleMigration: startIndexMigration }).recover(db, error)
@@ -178,10 +244,11 @@ function commitBatch(jobs: readonly Job[], resolver: Resolver) {
         })
         try {
           writeBatchTransaction(prepared)
-          return
+          return "ok"
         } catch (retryError) {
+          if (isBusyLockError(retryError)) return "busy"
           log.warn("write failed after recovery", { error: String(retryError) })
-          return
+          return "ok"
         }
       }
       log.warn("write failed", {
@@ -189,20 +256,22 @@ function commitBatch(jobs: readonly Job[], resolver: Resolver) {
         recovery: HistoryFtsHealStatus[result.status],
         recoveryError: result.status === HistoryFtsHealStatus.Failed ? String(result.error) : undefined,
       })
-      return
+      return "ok"
     }
 
     if (prepared.length === 1) {
       log.warn("write failed", { error: String(error) })
-      return
+      return "ok"
     }
-    // Non-corruption batch failure: isolate per item so healthy siblings still commit.
+    // Non-corruption, non-lock batch failure: isolate per item so healthy siblings still commit.
     for (const item of prepared) {
       try {
         writeBatchTransaction([item])
       } catch (itemError) {
+        if (isBusyLockError(itemError)) return "busy"
         log.warn("write failed", { error: String(itemError) })
       }
     }
+    return "ok"
   }
 }

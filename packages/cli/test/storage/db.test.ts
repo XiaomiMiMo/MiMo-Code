@@ -151,3 +151,27 @@ describe("Database.Path", () => {
     expect(Database.getChannelPath()).toBe(expected)
   })
 })
+
+describe("Database.close suspend fence & onResume", () => {
+  test("close({ suspend: true }) blocks late reopen until resume() fires onResume hooks", () => {
+    let resumed = 0
+    const off = Database.onResume(() => {
+      resumed++
+    })
+    try {
+      // Ensure client is open, then suspend-close in a reversible way (re-open via resume()).
+      Database.Client()
+      Database.close({ suspend: true })
+      expect(Database.isSuspended()).toBe(true)
+      expect(() => Database.Client()).toThrow(Database.DatabaseSuspendedError)
+      expect(() => Database.use(() => 1)).toThrow(Database.DatabaseSuspendedError)
+      Database.resume()
+      expect(Database.isSuspended()).toBe(false)
+      expect(resumed).toBe(1)
+      expect(Database.Client()).toBeDefined()
+    } finally {
+      off()
+      if (Database.isSuspended()) Database.resume()
+    }
+  })
+})

@@ -1,3 +1,4 @@
+// [TP-SE-R5-04] Atomic history_fts upsert/delete and manual-transaction compatibility.
 import { afterEach, beforeEach, describe, expect, it } from "bun:test"
 import type { SQLQueryBindings } from "bun:sqlite"
 import { Database } from "../../src/storage"

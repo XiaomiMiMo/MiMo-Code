@@ -1,15 +1,15 @@
 import { DatabaseSync } from "node:sqlite"
 import { drizzle } from "drizzle-orm/node-sqlite"
-import type { SQL } from "drizzle-orm"
+import { sql, type SQL } from "drizzle-orm"
 
 function isBenignRollbackCleanupError(sqlText: string, err: unknown, inTransaction: boolean): boolean {
   const normalized = sqlText.trim().toLowerCase()
   const msg = collectErrorMessage(err)
   if (normalized === "rollback") {
-    return !inTransaction || /no transaction is active/i.test(msg)
+    return !inTransaction && /no transaction is active/i.test(msg)
   }
   if (/^rollback\s+to\s+savepoint\s+\w+$/.test(normalized)) {
-    return !inTransaction || /no such savepoint/i.test(msg)
+    return /no such savepoint/i.test(msg)
   }
   return false
 }
@@ -35,12 +35,15 @@ function collectErrorMessage(err: unknown): string {
 export function init(path: string) {
   const sqlite = new DatabaseSync(path)
   const db = drizzle({ client: sqlite })
-  // Drizzle's NodeSQLiteSession/NodeSQLiteTransaction run unguarded `rollback` /
-  // `rollback to savepoint` in their catch blocks. When COMMIT or RELEASE SAVEPOINT fails
-  // with an error that SQLite auto-aborts (e.g. FTS5 SQLITE_CORRUPT_VTAB or SQLITE_FULL),
-  // SQLite has already popped the savepoint or rolled back the transaction; Drizzle's cleanup
-  // query then throws "no transaction is active" or "no such savepoint" and masks the original
-  // error needed by callers such as History FTS self-healing.
+  // Two Drizzle node-sqlite safeguards:
+  // 1) When an outer manual SQLite transaction (e.g. JsonMigration's `BEGIN TRANSACTION`) is
+  //    already active on the connection, Drizzle's NodeSQLiteSession.transaction emits a bare
+  //    `begin` and fails with "cannot start a transaction within a transaction" (whereas
+  //    bun-sqlite downgrades to a savepoint). Downgrade to a savepoint here as well.
+  // 2) Drizzle's catch blocks run unguarded `rollback` / `rollback to savepoint`. When COMMIT
+  //    or RELEASE SAVEPOINT fails with an error SQLite auto-aborts (e.g. SQLITE_CORRUPT_VTAB),
+  //    ignore only the specific "no transaction is active" / "no such savepoint" cleanup noise
+  //    so callers receive the real underlying SQLite error.
   const internals = db as unknown as {
     session: {
       transaction: <T>(fn: (tx: unknown) => T, config?: { behavior?: string }) => T
@@ -51,24 +54,52 @@ export function init(path: string) {
   const session = internals.session
   const dialect = internals.dialect
   const rawTransaction = session.transaction.bind(session)
-  session.transaction = (transaction, config = {}) => {
-    if (sqlite.isTransaction) return rawTransaction(transaction, config)
-    const originalRun = session.run
-    session.run = (query: SQL) => {
-      try {
-        return originalRun.call(session, query)
-      } catch (err) {
-        if (isBenignRollbackCleanupError(dialect.sqlToQuery(query).sql, err, sqlite.isTransaction)) {
-          return undefined
+  let guardDepth = 0
+  let savepointSeq = 0
+  let originalRun: ((query: SQL) => unknown) | undefined
+
+  const withRollbackGuard = <T>(fn: () => T): T => {
+    if (guardDepth === 0) {
+      originalRun = session.run
+      const baseRun = originalRun
+      session.run = (query: SQL) => {
+        try {
+          return baseRun.call(session, query)
+        } catch (err) {
+          if (isBenignRollbackCleanupError(dialect.sqlToQuery(query).sql, err, sqlite.isTransaction)) {
+            return undefined
+          }
+          throw err
         }
-        throw err
       }
     }
+    guardDepth++
     try {
-      return rawTransaction(transaction, config)
+      return fn()
     } finally {
-      session.run = originalRun
+      guardDepth--
+      if (guardDepth === 0 && originalRun) {
+        session.run = originalRun
+        originalRun = undefined
+      }
     }
   }
+
+  session.transaction = (transaction, config = {}) =>
+    withRollbackGuard(() => {
+      if (!sqlite.isTransaction) {
+        return rawTransaction(transaction, config)
+      }
+      const sp = `mimo_sp_${++savepointSeq}`
+      session.run(sql.raw(`savepoint ${sp}`))
+      try {
+        const result = transaction(db)
+        session.run(sql.raw(`release savepoint ${sp}`))
+        return result
+      } catch (err) {
+        session.run(sql.raw(`rollback to savepoint ${sp}`))
+        throw err
+      }
+    })
   return db
 }

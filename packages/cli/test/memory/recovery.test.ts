@@ -1,3 +1,4 @@
+// [TP-SE-R5-04] Memory FTS5 shadow index self-healing, cooldown, base-table check & row-limit guard.
 import { describe, expect, test } from "bun:test"
 import { Database as BunDatabase } from "bun:sqlite"
 import { drizzle } from "drizzle-orm/bun-sqlite"
@@ -86,6 +87,31 @@ describe("Memory FTS5 self-healing", () => {
       expect(recovery.recover(db, err).status).toBe(MemoryFtsHealStatus.Cooldown)
       clock += 1
       expect(recovery.recover(db, err).status).toBe(MemoryFtsHealStatus.Failed)
+    } finally {
+      sqlite.close()
+    }
+  })
+
+  test("skips synchronous rebuild when memory_fts exceeds syncRebuildRowLimit and flags corrupt base table", () => {
+    const { sqlite, db } = makeMemoryDb()
+    try {
+      for (let i = 0; i < 4; i++) {
+        sqlite
+          .prepare(
+            "INSERT INTO memory_fts(path,scope,scope_id,type,body,body_idx,fingerprint,last_indexed_at) VALUES(?,'global','','free','x','x','fp',1)",
+          )
+          .run(`/m_${i}`)
+      }
+      const err = new Error('fts5: corruption found reading blob 7 from table "memory_fts_idx"')
+      const recovery = createMemoryFtsRecovery({ syncRebuildRowLimit: 2, baseCooldownMs: 0 })
+      const tooLarge = recovery.recover(db, err)
+      expect(tooLarge.healed).toBe(false)
+      expect(tooLarge.status).toBe(MemoryFtsHealStatus.SkippedTooLarge)
+
+      sqlite.exec("DROP TABLE memory_fts")
+      const baseCorrupt = recovery.recover(db, err)
+      expect(baseCorrupt.healed).toBe(false)
+      expect(baseCorrupt.status).toBe(MemoryFtsHealStatus.BaseTableCorrupt)
     } finally {
       sqlite.close()
     }

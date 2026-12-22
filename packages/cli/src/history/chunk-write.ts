@@ -50,8 +50,14 @@ export function upsertHistoryBody(
     deleteHistoryRows(tx, base)
     tx.insert(HistoryFtsTable).values(data).onConflictDoUpdate({ target: HistoryFtsTable.part_id, set: data }).run()
   }
-  const txHost = db as { transaction?: <T>(cb: (tx: DbLike) => T) => T; nestedIndex?: number }
-  if (typeof txHost.transaction === "function" && txHost.nestedIndex === undefined) {
+  const txHost = db as {
+    transaction?: <T>(cb: (tx: DbLike) => T) => T
+    nestedIndex?: number
+    $client?: { isTransaction?: boolean; inTransaction?: boolean }
+  }
+  const alreadyInTransaction =
+    txHost.nestedIndex !== undefined || txHost.$client?.isTransaction === true || txHost.$client?.inTransaction === true
+  if (typeof txHost.transaction === "function" && !alreadyInTransaction) {
     txHost.transaction(write)
     return
   }

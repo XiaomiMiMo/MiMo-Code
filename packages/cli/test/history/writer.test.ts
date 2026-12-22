@@ -1,3 +1,4 @@
+// [TP-SE-R5-04] History.Writer batching, debounce coalescing, resume flush, and FTS5 auto-heal.
 import { afterEach, describe, expect } from "bun:test"
 import { Effect, Layer } from "effect"
 import { Database, eq } from "../../src/storage"
@@ -276,6 +277,36 @@ describe("History.Writer", () => {
         expect(
           db.$client.prepare("SELECT count(*) AS n FROM history_fts_idx WHERE history_fts_idx MATCH 'healed_unique_needle_ok'").get(),
         ).toEqual({ n: 1 })
+      }),
+    ),
+  )
+
+  it.live("caps each batch to MAX_BATCH and drains >32 distinct parts cleanly across ticks", () =>
+    provideTmpdirInstance(() =>
+      Effect.gen(function* () {
+        const writer = yield* Writer.Service
+        const bus = yield* Bus.Service
+        yield* writer.init()
+
+        const sessionID = seedSession()
+        for (let i = 0; i < 40; i++) {
+          yield* bus.publish(MessageV2.Event.PartUpdated, {
+            sessionID: sessionID as any,
+            part: {
+              id: `prt_batch_${i}`,
+              sessionID,
+              messageID: "msg_t",
+              type: "text",
+              text: `batch_item_token_${i}`,
+            } as any,
+            time: 100 + i,
+          })
+        }
+        yield* Effect.sleep("200 millis")
+        const count = Database.Client()
+          .$client.prepare("SELECT count(*) AS n FROM history_fts WHERE session_id = ?")
+          .get(sessionID)
+        expect(count).toEqual({ n: 40 })
       }),
     ),
   )

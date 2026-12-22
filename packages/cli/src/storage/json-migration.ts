@@ -48,6 +48,7 @@ export async function run(db: SQLiteBunDatabase<any, any> | NodeSQLiteDatabase<a
   db.run("PRAGMA synchronous = OFF")
   db.run("PRAGMA cache_size = 10000")
   db.run("PRAGMA temp_store = MEMORY")
+  let txOpen = false
   try {
   const stats = {
     projects: 0,
@@ -148,6 +149,7 @@ export async function run(db: SQLiteBunDatabase<any, any> | NodeSQLiteDatabase<a
   progress?.({ current, total, label: "starting" })
 
   db.run("BEGIN TRANSACTION")
+  txOpen = true
 
   // Migrate projects first (no FK deps)
   // Derive all IDs from file paths, not JSON content
@@ -375,6 +377,7 @@ export async function run(db: SQLiteBunDatabase<any, any> | NodeSQLiteDatabase<a
   }
 
   db.run("COMMIT")
+  txOpen = false
 
   log.info("json migration complete", {
     projects: stats.projects,
@@ -395,6 +398,13 @@ export async function run(db: SQLiteBunDatabase<any, any> | NodeSQLiteDatabase<a
 
   return stats
   } finally {
+    if (txOpen) {
+      try {
+        db.run("ROLLBACK")
+      } catch {
+        /* best effort: SQLite may have already rolled back on fatal error */
+      }
+    }
     try {
       db.run("PRAGMA synchronous = NORMAL")
     } catch {
