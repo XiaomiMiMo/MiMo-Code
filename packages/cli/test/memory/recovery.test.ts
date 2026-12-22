@@ -112,6 +112,25 @@ describe("Memory FTS5 self-healing", () => {
       const baseCorrupt = recovery.recover(db, err)
       expect(baseCorrupt.healed).toBe(false)
       expect(baseCorrupt.status).toBe(MemoryFtsHealStatus.BaseTableCorrupt)
+
+      // Transient lock errors (e.g. SQLITE_BUSY) during base-table probe must report Failed,
+      // not BaseTableCorrupt.
+      const busyDb = {
+        select() {
+          return {
+            from() {
+              return {
+                get() {
+                  throw Object.assign(new Error("SQLITE_BUSY: database is locked"), { code: "SQLITE_BUSY" })
+                },
+              }
+            },
+          }
+        },
+      } as unknown as ReturnType<typeof import("../../src/storage").Database.Client>
+      const busyRes = recovery.recover(busyDb, err)
+      expect(busyRes.healed).toBe(false)
+      expect(busyRes.status).toBe(MemoryFtsHealStatus.Failed)
     } finally {
       sqlite.close()
     }

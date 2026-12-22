@@ -423,11 +423,15 @@ describe("History FTS5 corruption detection & self-healing", () => {
       expect(first.healed).toBe(true)
       expect(first.status).toBe(HistoryFtsHealStatus.ScheduledFinalize)
       // Immediately following queries/writes (0ms later, still within 30s) must keep getting
-      // DeferredToMigration instead of failing with Cooldown.
+      // DeferredToMigration instead of failing with Cooldown, and must NOT open a write tx
+      // or bump schema_version once triggers are already dropped.
+      const cookieBefore = (sqlite.prepare("PRAGMA schema_version").get() as { schema_version: number }).schema_version
       const second = recovery.recover(db as never, err)
       expect(second.healed).toBe(true)
       expect(second.status).toBe(HistoryFtsHealStatus.DeferredToMigration)
       expect(scheduled).toBe(2)
+      const cookieAfter = (sqlite.prepare("PRAGMA schema_version").get() as { schema_version: number }).schema_version
+      expect(cookieAfter).toBe(cookieBefore)
     } finally {
       sqlite.close()
     }

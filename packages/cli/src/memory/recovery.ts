@@ -60,6 +60,24 @@ const CREATE_MEMORY_FTS_TRIGGERS = [
 
 export const isMemoryFtsCorruption = isHistoryFtsCorruption
 
+function isMemoryBaseTableCorrupt(error: unknown): boolean {
+  if (isMemoryFtsCorruption(error)) return true
+  const seen = new Set<unknown>()
+  let cur: unknown = error
+  while (cur != null && !seen.has(cur)) {
+    seen.add(cur)
+    if (typeof cur === "object") {
+      const rec = cur as { message?: unknown; cause?: unknown }
+      if (typeof rec.message === "string" && /no such table:\s*memory_fts/i.test(rec.message)) return true
+      cur = rec.cause
+      continue
+    }
+    if (typeof cur === "string" && /no such table:\s*memory_fts/i.test(cur)) return true
+    break
+  }
+  return false
+}
+
 export function createMemoryFtsRecovery(options: MemoryFtsRecoveryOptions = {}) {
   const now = options.now ?? Date.now
   const baseCooldownMs = options.baseCooldownMs ?? DEFAULT_BASE_COOLDOWN_MS
@@ -88,7 +106,8 @@ export function createMemoryFtsRecovery(options: MemoryFtsRecoveryOptions = {}) 
 
     inFlight = true
     try {
-      // Probe base table first so main-table page corruption is distinguished from FTS shadow corruption.
+      // Probe base table first so main-table page corruption is distinguished from FTS shadow
+      // corruption without misclassifying transient lock errors (e.g. SQLITE_BUSY).
       let rows: number
       try {
         const countRow = db.select({ n: sql<number>`count(*)` }).from(MemoryFtsTable).get()
@@ -96,8 +115,12 @@ export function createMemoryFtsRecovery(options: MemoryFtsRecoveryOptions = {}) 
       } catch (baseError) {
         failures++
         nextAllowedAt = now() + Math.min(maxCooldownMs, baseCooldownMs * 2 ** (failures - 1))
-        log.warn("memory_fts base table unreadable; skipping shadow rebuild", { error: String(baseError) })
-        return { healed: false, status: MemoryFtsHealStatus.BaseTableCorrupt, error: baseError }
+        if (isMemoryBaseTableCorrupt(baseError)) {
+          log.warn("memory_fts base table unreadable; skipping shadow rebuild", { error: String(baseError) })
+          return { healed: false, status: MemoryFtsHealStatus.BaseTableCorrupt, error: baseError }
+        }
+        log.warn("memory_fts base table probe failed transiently", { error: String(baseError), failures })
+        return { healed: false, status: MemoryFtsHealStatus.Failed, error: baseError }
       }
 
       if (rows > syncRebuildRowLimit) {

@@ -52,6 +52,13 @@ export function isHistoryFtsCorruption(error: unknown): boolean {
   return false
 }
 
+function hasActiveHistoryFtsTriggers(db: ReturnType<typeof Database.Client>): boolean {
+  const row = db.get<{ present?: number }>(
+    sql`SELECT 1 AS present FROM sqlite_master WHERE type = 'trigger' AND name IN ('history_fts_ai', 'history_fts_ad', 'history_fts_au') LIMIT 1`,
+  )
+  return row?.present === 1
+}
+
 export function createHistoryFtsRecovery(options: HistoryFtsRecoveryOptions = {}) {
   const now = options.now ?? Date.now
   const baseCooldownMs = options.baseCooldownMs ?? DEFAULT_BASE_COOLDOWN_MS
@@ -81,15 +88,19 @@ export function createHistoryFtsRecovery(options: HistoryFtsRecoveryOptions = {}
     try {
       const pendingState = db.select().from(State).where(eq(State.version, MIGRATION_VERSION)).get()
       if (pendingState && pendingState.phase !== "done") {
-        try {
-          db.transaction(
-            (tx) => {
-              rawExec(tx, DROP_FTS_TRIGGERS)
-            },
-            { behavior: "immediate" },
-          )
-        } catch {
-          /* best effort: migration loop will also drop triggers */
+        // Read-only probe first so concurrent searches during finalize never wait on a write lock
+        // or bump schema_cookie when triggers have already been dropped.
+        if (hasActiveHistoryFtsTriggers(db)) {
+          try {
+            db.transaction(
+              (tx) => {
+                rawExec(tx, DROP_FTS_TRIGGERS)
+              },
+              { behavior: "immediate" },
+            )
+          } catch {
+            /* best effort: migration loop will also drop triggers */
+          }
         }
         onScheduleMigration?.(db)
         return { healed: true, status: HistoryFtsHealStatus.DeferredToMigration }
