@@ -10,6 +10,8 @@ import { Bus } from "../bus"
 import { Instance } from "../project/instance"
 import { buildFtsQuery } from "./fts-query"
 import { basePartId } from "./chunk"
+import { startIndexMigration } from "./migration"
+import { getHistoryFtsRecovery, HistoryFtsHealStatus, isHistoryFtsCorruption } from "./recovery"
 import { layer as writerLayer, Service as WriterService } from "./writer"
 
 export type SearchHit = {
@@ -135,9 +137,21 @@ export const layer = Layer.effect(
       // `prepare` rather than `query`: both bun:sqlite and node:sqlite expose it with the same
       // `.all(...positionalParams)` shape, so this path works under either driver (`#db`
       // resolves to node:sqlite outside Bun). See the same note in memory/service.ts.
-      const rows = Database.Client()
-        .$client.prepare(sqlText)
-        .all(ftsQuery, ...params, limit) as Row[]
+      const runQuery = () =>
+        Database.Client()
+          .$client.prepare(sqlText)
+          .all(ftsQuery, ...params, limit) as Row[]
+      let rows: Row[]
+      try {
+        rows = runQuery()
+      } catch (error) {
+        if (!isHistoryFtsCorruption(error)) throw error
+        const db = Database.Client()
+        const healed = getHistoryFtsRecovery(db, { onScheduleMigration: startIndexMigration }).recover(db, error)
+        if (!healed.healed) throw error
+        if (healed.status !== HistoryFtsHealStatus.Rebuilt) return []
+        rows = runQuery()
+      }
       const seen = new Set<string>()
       const hits = []
       for (const r of rows) {

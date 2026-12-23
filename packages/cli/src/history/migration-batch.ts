@@ -24,13 +24,13 @@ export const MIGRATION_VERSION = 8
 const batch = 32
 const budgetMs = 8
 
-const DROP_FTS_TRIGGERS = [
+export const DROP_FTS_TRIGGERS = [
   "DROP TRIGGER IF EXISTS history_fts_ai",
   "DROP TRIGGER IF EXISTS history_fts_ad",
   "DROP TRIGGER IF EXISTS history_fts_au",
 ]
 
-const CREATE_FTS_TRIGGERS = [
+export const CREATE_FTS_TRIGGERS = [
   `CREATE TRIGGER history_fts_ai AFTER INSERT ON history_fts BEGIN
     INSERT INTO history_fts_idx(rowid, body_idx) VALUES (NEW.rowid, NEW.body_idx);
   END`,
@@ -43,9 +43,13 @@ const CREATE_FTS_TRIGGERS = [
   END`,
 ]
 
-function rawExec(tx: { run: (query: ReturnType<typeof sql.raw>) => unknown }, statements: readonly string[]) {
+export function rawExec(tx: { run: (query: ReturnType<typeof sql.raw>) => unknown }, statements: readonly string[]) {
   // 必须走 drizzle tx.run：client.exec 会在已开启的事务里再抢锁，直接死锁。
   for (const text of statements) tx.run(sql.raw(text))
+}
+
+export function dropFtsTriggers(db: ReturnType<typeof Database.Client>) {
+  db.transaction((tx) => rawExec(tx, DROP_FTS_TRIGGERS), { behavior: "immediate" })
 }
 
 /** One bounded, atomic batch. Other processes reread the cursor under the lock. */

@@ -1,5 +1,6 @@
 import { and, eq, gte, lt, or } from "drizzle-orm"
 import type { BaseSQLiteDatabase } from "drizzle-orm/sqlite-core"
+import { isSqliteConnectionInTransaction } from "../storage/sqlite-tx"
 import { HistoryFtsTable } from "./fts.sql"
 import { basePartId } from "./chunk"
 
@@ -38,7 +39,6 @@ export function upsertHistoryBody(
   },
 ) {
   const base = basePartId(input.part_id)
-  deleteHistoryRows(db, base)
   // extract() already applied preview on the **original** text then CJK-segmented
   // for the index. Do not preview again here — that would truncate the expanded
   // segmented form and drop tail content that was inside the original cap (D7).
@@ -47,5 +47,14 @@ export function upsertHistoryBody(
     part_id: base,
     body_idx: input.body_idx ?? input.body,
   }
-  db.insert(HistoryFtsTable).values(data).onConflictDoUpdate({ target: HistoryFtsTable.part_id, set: data }).run()
+  const write = (tx: DbLike) => {
+    deleteHistoryRows(tx, base)
+    tx.insert(HistoryFtsTable).values(data).onConflictDoUpdate({ target: HistoryFtsTable.part_id, set: data }).run()
+  }
+  const txHost = db as { transaction?: <T>(cb: (tx: DbLike) => T) => T }
+  if (typeof txHost.transaction === "function" && !isSqliteConnectionInTransaction(db)) {
+    txHost.transaction(write)
+    return
+  }
+  write(db)
 }

@@ -613,3 +613,64 @@ test("removing classification preserves existing FTS rows, progress and update t
     db.close()
   }
 })
+
+test("startIndexMigration immediately drops FTS triggers on pending v8 upgrade before 1s timer fires", async () => {
+  const { init } = await import("../../src/storage/db.bun")
+  const db = init(":memory:")
+  try {
+    db.$client.exec(await Bun.file(new URL("../../migration/20260609000000_history_fts/migration.sql", import.meta.url)).text())
+    db.$client.exec("CREATE TABLE part(id TEXT PRIMARY KEY, message_id TEXT, session_id TEXT, time_created INTEGER, time_updated INTEGER, data TEXT)")
+    db.$client.exec("CREATE TABLE message(id TEXT PRIMARY KEY, session_id TEXT, time_created INTEGER, time_updated INTEGER, data TEXT)")
+    db.$client.exec("CREATE TABLE session(id TEXT PRIMARY KEY, project_id TEXT)")
+    db.$client.exec(await Bun.file(new URL("../../migration/20260914010000_history_index_version/migration.sql", import.meta.url)).text())
+    db.$client.exec(
+      "INSERT INTO history_fts(part_id,session_id,message_id,project_id,kind,body,time_created) VALUES('old_1','s1','m1','p1','assistant_text','pre_v8_body',1)",
+    )
+    // Apply v8 DDL: recreates empty history_fts_idx + triggers and seeds phase='clean' with fts_end > 0
+    db.$client.exec(await Bun.file(new URL("../../migration/20261012000000_history_cjk_unigram/migration.sql", import.meta.url)).text())
+    startIndexMigration(db)
+    // Immediately (0ms, before the 1000ms timer fires) deleting the pre-v8 row must NOT corrupt empty FTS5!
+    expect(() => db.$client.exec("DELETE FROM history_fts WHERE part_id = 'old_1'")).not.toThrow()
+    finish(db)
+    expect(() => db.$client.exec("INSERT INTO history_fts_idx(history_fts_idx) VALUES('integrity-check')")).not.toThrow()
+  } finally {
+    stopIndexMigration(db)
+    db.$client.close()
+  }
+})
+
+test("startIndexMigration retries instead of abandoning migration when startup trigger drop hits SQLITE_BUSY", async () => {
+  const { init } = await import("../../src/storage/db.bun")
+  const db = init(":memory:")
+  try {
+    db.$client.exec(await Bun.file(new URL("../../migration/20260609000000_history_fts/migration.sql", import.meta.url)).text())
+    db.$client.exec("CREATE TABLE part(id TEXT PRIMARY KEY, message_id TEXT, session_id TEXT, time_created INTEGER, time_updated INTEGER, data TEXT)")
+    db.$client.exec("CREATE TABLE message(id TEXT PRIMARY KEY, session_id TEXT, time_created INTEGER, time_updated INTEGER, data TEXT)")
+    db.$client.exec("CREATE TABLE session(id TEXT PRIMARY KEY, project_id TEXT)")
+    db.$client.exec(await Bun.file(new URL("../../migration/20260914010000_history_index_version/migration.sql", import.meta.url)).text())
+    db.$client.exec(
+      "INSERT INTO history_fts(part_id,session_id,message_id,project_id,kind,body,time_created) VALUES('old_busy','s1','m1','p1','assistant_text','pre_v8_body',1)",
+    )
+    db.$client.exec(await Bun.file(new URL("../../migration/20261012000000_history_cjk_unigram/migration.sql", import.meta.url)).text())
+
+    let migrateRuns = 0
+    const done = Promise.withResolvers<void>()
+    startIndexMigration(db, {
+      dropTriggers: () => {
+        throw Object.assign(new Error("SQLITE_BUSY: database is locked"), { code: "SQLITE_BUSY" })
+      },
+      migrate: (d) => {
+        migrateRuns++
+        const more = migrateIndexBatch(d)
+        if (!more) done.resolve()
+        return more
+      },
+    })
+    await Promise.race([done.promise, Bun.sleep(4_000)])
+    expect(migrateRuns).toBeGreaterThan(0)
+    expect(db.$client.prepare("SELECT phase FROM history_index_migration WHERE version=8").get()).toEqual({ phase: "done" })
+  } finally {
+    stopIndexMigration(db)
+    db.$client.close()
+  }
+})

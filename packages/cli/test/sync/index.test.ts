@@ -11,6 +11,7 @@ import { AppRuntime } from "../../src/effect/app-runtime"
 import { Session } from "../../src/session"
 import { MessageID, PartID, SessionID } from "../../src/session/schema"
 import { MessageTable, PartTable } from "../../src/session/session.sql"
+import { HistoryFtsTable } from "../../src/history/fts.sql"
 import { ModelID, ProviderID } from "../../src/provider/schema"
 import * as QueueSync from "../../src/inbox/sync"
 import { Identifier } from "../../src/id/id"
@@ -412,6 +413,61 @@ describe("SyncEvent", () => {
 
         const rows = Database.use((db) => db.select().from(EventTable).all())
         expect(rows.map((row) => row.seq)).toEqual([0, 1, 2, 3])
+      }),
+    )
+
+    test(
+      "replayAll unwinds mid-transaction FTS5 auto-abort to outer boundary and replays all events atomically",
+      withInstance(() => {
+        const { Created } = setup((db, data) => {
+          if (data.name === "delete-corrupt") {
+            db.delete(HistoryFtsTable).where(eq(HistoryFtsTable.part_id, "prt_replay_corrupt")).run()
+          }
+        })
+        const db = Database.Client()
+        db.insert(HistoryFtsTable)
+          .values({
+            part_id: "prt_replay_corrupt",
+            session_id: "ses_r",
+            message_id: "msg_r",
+            project_id: "proj_r",
+            kind: "assistant_text",
+            body: "corrupt needle",
+            body_idx: "corrupt needle",
+            time_created: 1,
+          })
+          .run()
+        // Desync shadow FTS5 table so DELETE on history_fts triggers SQLITE_CORRUPT_VTAB
+        // on event 1 inside replayAll -> replay.
+        db.$client.exec("INSERT INTO history_fts_idx(history_fts_idx) VALUES('delete-all')")
+
+        const id = "agg_replay_heal"
+        const res = SyncEvent.replayAll([
+          {
+            id: "evt_heal_0",
+            type: SyncEvent.versionedType(Created.type, Created.version),
+            seq: 0,
+            aggregateID: id,
+            data: { id, name: "first" },
+          },
+          {
+            id: "evt_heal_1",
+            type: SyncEvent.versionedType(Created.type, Created.version),
+            seq: 1,
+            aggregateID: id,
+            data: { id, name: "delete-corrupt" },
+          },
+        ])
+
+        expect(res).toBe(id)
+        const rows = Database.use((d) =>
+          d.select().from(EventTable).where(eq(EventTable.aggregate_id, id)).all(),
+        )
+        expect(rows.map((row) => row.seq)).toEqual([0, 1])
+        expect(
+          Database.use((d) => d.select().from(HistoryFtsTable).where(eq(HistoryFtsTable.part_id, "prt_replay_corrupt")).get()),
+        ).toBeUndefined()
+        expect(() => db.$client.exec("INSERT INTO history_fts_idx(history_fts_idx) VALUES('integrity-check')")).not.toThrow()
       }),
     )
   })

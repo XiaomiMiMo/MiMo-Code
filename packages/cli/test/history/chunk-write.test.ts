@@ -1,3 +1,4 @@
+// [TP-SE-R5-04] Atomic history_fts upsert/delete and manual-transaction compatibility.
 import { afterEach, beforeEach, describe, expect, it } from "bun:test"
 import type { SQLQueryBindings } from "bun:sqlite"
 import { Database } from "../../src/storage"
@@ -57,7 +58,9 @@ describe("history upsert truncation 兜底", () => {
       }).run()
     }
     const query = db.delete(HistoryFtsTable).where(chunkRowFilter(base)).toSQL()
-    const plan = db.$client.prepare("EXPLAIN QUERY PLAN " + query.sql).all(...query.params as SQLQueryBindings[]) as { detail: string }[]
+    const explain = db.$client.prepare("EXPLAIN QUERY PLAN " + query.sql)
+    const plan = explain.all(...query.params as SQLQueryBindings[]) as { detail: string }[]
+    explain.finalize()
     expect(plan.some((row) => /SCAN history_fts/.test(row.detail))).toBe(false)
     expect(plan.some((row) => /SEARCH history_fts.*INDEX/.test(row.detail))).toBe(true)
     deleteHistoryRows(db, base + "#1")
@@ -136,6 +139,45 @@ describe("history upsert truncation 兜底", () => {
     const rows = Database.use((db) => db.select().from(HistoryFtsTable).all())
     expect(rows.length).toBe(1)
     expect(rows[0]!.body).toBe("tiny")
+  })
+
+  it("upsertHistoryBody rolls back DELETE atomically when INSERT fails", () => {
+    seedProject()
+    const db = Database.Client()
+    upsertHistoryBody(db, {
+      part_id: "prt_atomic",
+      session_id: "ses_a",
+      message_id: "msg_1",
+      project_id: "p",
+      kind: "assistant_text",
+      tool_name: null,
+      body: "original intact body",
+      body_idx: "original intact body",
+      time_created: 1,
+    })
+    db.$client.exec(
+      "CREATE TRIGGER fail_upsert_insert BEFORE INSERT ON history_fts WHEN NEW.part_id = 'prt_atomic' BEGIN SELECT RAISE(ABORT, 'simulated insert failure'); END",
+    )
+    try {
+      expect(() =>
+        upsertHistoryBody(db, {
+          part_id: "prt_atomic",
+          session_id: "ses_a",
+          message_id: "msg_1",
+          project_id: "p",
+          kind: "assistant_text",
+          tool_name: null,
+          body: "replacement body",
+          body_idx: "replacement body",
+          time_created: 2,
+        }),
+      ).toThrow("simulated insert failure")
+      const rows = db.select().from(HistoryFtsTable).all()
+      expect(rows).toHaveLength(1)
+      expect(rows[0]!.body).toBe("original intact body")
+    } finally {
+      db.$client.exec("DROP TRIGGER IF EXISTS fail_upsert_insert")
+    }
   })
 })
 

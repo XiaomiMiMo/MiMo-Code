@@ -2,7 +2,7 @@ import { eq } from "drizzle-orm"
 import type { Database } from "../storage"
 import { HistoryIndexMigrationTable as State } from "./fts.sql"
 import { Log } from "../util"
-import { migrateIndexBatch, MIGRATION_VERSION } from "./migration-batch"
+import { dropFtsTriggers, migrateIndexBatch, MIGRATION_VERSION } from "./migration-batch"
 
 export { migrateIndexBatch, MIGRATION_VERSION }
 
@@ -14,25 +14,59 @@ const QUICK_ATTEMPTS = 5
 /** 快速退避用尽后的固定重试间隔。 */
 const SLOW_RETRY_MS = 120_000
 
+function isMissingMigrationSchema(error: unknown): boolean {
+  const seen = new Set<unknown>()
+  let cur: unknown = error
+  while (cur != null && !seen.has(cur)) {
+    seen.add(cur)
+    if (typeof cur === "object") {
+      const rec = cur as { message?: unknown; cause?: unknown }
+      if (typeof rec.message === "string" && /no such table/i.test(rec.message)) return true
+      cur = rec.cause
+      continue
+    }
+    if (typeof cur === "string" && /no such table/i.test(cur)) return true
+    break
+  }
+  return false
+}
+
 export function startIndexMigration(
   db: ReturnType<typeof Database.Client>,
-  deps: { migrate?: (db: ReturnType<typeof Database.Client>) => boolean } = {},
+  deps: { migrate?: (db: ReturnType<typeof Database.Client>) => boolean; dropTriggers?: (db: ReturnType<typeof Database.Client>) => void } = {},
 ) {
   const migrate = deps.migrate ?? migrateIndexBatch
+  const dropTriggers = deps.dropTriggers ?? dropFtsTriggers
   if (jobs.has(db)) return
   const abort = new AbortController()
   const entry: { abort: AbortController; timer?: ReturnType<typeof setTimeout> } = { abort }
   jobs.set(db, entry)
+
+  let initialStateError = false
   try {
     const state = db.select().from(State).where(eq(State.version, MIGRATION_VERSION)).get()
     if (state?.phase === "done") {
       jobs.delete(db)
       return
     }
+    if (state && state.fts_end > 0) {
+      // Drop triggers before returning from DB init when pre-existing unindexed rows exist
+      // so deletes during the 1s startup delay cannot fire external-content 'delete' on empty FTS5.
+      // If SQLite is momentarily busy, do NOT abandon the migration — let the retry loop below handle it.
+      try {
+        dropTriggers(db)
+      } catch (dropError) {
+        log.warn("deferred startup trigger drop due to lock/error", { error: String(dropError) })
+      }
+    }
   } catch (error) {
-    log.warn("index migration unavailable", { error: String(error) })
-    jobs.delete(db)
-    return
+    if (isMissingMigrationSchema(error)) {
+      log.warn("index migration unavailable", { error: String(error) })
+      jobs.delete(db)
+      return
+    }
+    initialStateError = true
+    log.warn("index migration startup check busy, scheduling retry", { error: String(error) })
   }
   const clearJob = () => {
     if (jobs.get(db) === entry) jobs.delete(db)
@@ -59,6 +93,11 @@ export function startIndexMigration(
       }
       clearJob()
     } catch (error) {
+      if (isMissingMigrationSchema(error)) {
+        log.warn("index migration unavailable", { error: String(error) })
+        clearJob()
+        return
+      }
       log.warn("index migration paused", { error: String(error), attempt })
       if (abort.signal.aborted) {
         clearJob()
@@ -72,7 +111,7 @@ export function startIndexMigration(
       schedule(() => run(QUICK_ATTEMPTS), SLOW_RETRY_MS)
     }
   }
-  schedule(() => run(0), 1000)
+  schedule(() => run(initialStateError ? 1 : 0), 1000)
 }
 
 export function stopIndexMigration(db: ReturnType<typeof Database.Client>) {

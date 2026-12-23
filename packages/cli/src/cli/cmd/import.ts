@@ -1,4 +1,6 @@
 import { indexImportedParts } from "../../history/import"
+import { startIndexMigration } from "../../history/migration"
+import { withHistoryFtsRecovery } from "../../history/recovery"
 import type { Argv } from "yargs"
 import type { Session as SDKSession, Message, Part } from "@mimo-ai/sdk/v2"
 import { Session } from "../../session"
@@ -38,7 +40,10 @@ export function storeImportedSession(
     }).sort((a, b) => a.id.localeCompare(b.id))
     return { info: { ...msg, agentID: msg.agentID ?? "main" }, parts }
   }).sort((a, b) => a.info.id.localeCompare(b.info.id))
-  Database.transaction((tx) => {
+  withHistoryFtsRecovery(
+    Database.Client(),
+    () =>
+      Database.transaction((tx) => {
     const existing = tx.select().from(SessionTable).where(eq(SessionTable.id, info.id)).get()
     if (existing) {
       const current = Array.from(MessageV2.stream(info.id, { agentID: "*" })).map((message) => ({
@@ -92,7 +97,9 @@ export function storeImportedSession(
     else QueueSync.materializeHistory({
       sessionID: info.id, source: "cli", sourceKey: info.id, messages: parsed.map((message) => message.info),
     }, tx)
-  }, { behavior: "immediate" })
+      }, { behavior: "immediate" }),
+    { onScheduleMigration: startIndexMigration },
+  )
 }
 
 export const ImportCommand = cmd({

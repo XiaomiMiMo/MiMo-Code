@@ -124,7 +124,8 @@ export const SyncRoutes = lazy(() =>
           }
         } else {
           try {
-            Database.transaction(() => SyncEvent.replayAll(events), { behavior: "immediate" })
+            // SyncEvent.replayAll owns its outer immediate transaction + History FTS5 recovery boundary.
+            SyncEvent.replayAll(events)
           } catch (error) {
             if (error instanceof SyncEvent.ReplayValidationError || error instanceof QueueValidationError || error instanceof z.ZodError)
               return c.json({ name: "ReplayValidationError", message: error.message }, 400)

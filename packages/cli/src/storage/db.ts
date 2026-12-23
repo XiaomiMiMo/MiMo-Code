@@ -134,12 +134,65 @@ export const Client = lazy(() => {
   return db
 })
 
-export function close() {
+const beforeCloseHooks = new Set<() => void>()
+const resumeHooks = new Set<() => void>()
+
+export function onBeforeClose(fn: () => void): () => void {
+  beforeCloseHooks.add(fn)
+  return () => {
+    beforeCloseHooks.delete(fn)
+  }
+}
+
+export function onResume(fn: () => void): () => void {
+  resumeHooks.add(fn)
+  return () => {
+    resumeHooks.delete(fn)
+  }
+}
+
+function runBeforeCloseHooks() {
+  for (const fn of Array.from(beforeCloseHooks)) {
+    try {
+      fn()
+    } catch (error) {
+      log.warn("before-close hook failed", { error: String(error) })
+    }
+  }
+}
+
+function runResumeHooks() {
+  for (const fn of Array.from(resumeHooks)) {
+    try {
+      fn()
+    } catch (error) {
+      log.warn("resume hook failed", { error: String(error) })
+    }
+  }
+}
+
+export function close(options?: { suspend?: boolean }) {
+  if (Client.isLoaded()) {
+    runBeforeCloseHooks()
+  }
+  if (options?.suspend) {
+    suspended = true
+  }
   if (!Client.isLoaded()) return
   const db = Client()
   stopMemoryIndexMigration(db)
   stopIndexMigration(db)
   stopAttachmentBlobMigration(db)
+  try {
+    const stmt = db.$client.prepare("PRAGMA wal_checkpoint(PASSIVE)")
+    try {
+      stmt.get()
+    } finally {
+      ;(stmt as { finalize?: () => void }).finalize?.()
+    }
+  } catch (error) {
+    log.warn("wal checkpoint on close failed", { error: String(error) })
+  }
   db.$client.close()
   Client.reset()
 }
@@ -149,6 +202,7 @@ export function close() {
  * SQLite handle, and arm a re-open fence until `resume()` is called.
  */
 export function suspend(): { closed: boolean } {
+  if (Client.isLoaded()) runBeforeCloseHooks()
   suspended = true
   if (!Client.isLoaded()) return { closed: false }
   const db = Client()
@@ -176,7 +230,9 @@ export function suspend(): { closed: boolean } {
 }
 
 export function resume(): void {
+  const wasSuspended = suspended
   suspended = false
+  if (wasSuspended) runResumeHooks()
 }
 
 export function isSuspended(): boolean {

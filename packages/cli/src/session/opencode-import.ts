@@ -1,4 +1,6 @@
 import { indexImportedParts } from "../history/import"
+import { startIndexMigration } from "../history/migration"
+import { withHistoryFtsRecovery } from "../history/recovery"
 import { MessageV2 } from "./message-v2"
 import { AttachmentBlob } from "./attachment-blob"
 import { existsSync } from "fs"
@@ -200,7 +202,10 @@ export async function run(opts?: { force?: boolean; dbPath?: string }): Promise<
         const parsedParts = parts.map((part) => ({ ...part, data: typeof part.data === "string" ? JSON.parse(part.data) : part.data }))
         const nativeRow = queue ? nativeSessionRow(sess, project.id) : undefined
         let unchanged = false
-        Database.transaction((tx) => {
+        withHistoryFtsRecovery(
+          Database.Client(),
+          () =>
+            Database.transaction((tx) => {
           const target = tx.select().from(SessionTable).where(eq(SessionTable.id, sess.id as SessionID)).get()
           if (queue && target) {
             const currentMessages = tx.select({ id: MessageTable.id, agent_id: MessageTable.agent_id, time_created: MessageTable.time_created, time_updated: MessageTable.time_updated, data: MessageTable.data })
@@ -352,7 +357,9 @@ export async function run(opts?: { force?: boolean; dbPath?: string }): Promise<
               set: { source_mtime: sess.time_updated, time_imported: now, message_ids: messageIds },
             })
             .run()
-        }, { behavior: "immediate" })
+            }, { behavior: "immediate" }),
+          { onScheduleMigration: startIndexMigration },
+        )
 
         if (unchanged) stats.skipped++
         else if (existing) stats.resynced++
