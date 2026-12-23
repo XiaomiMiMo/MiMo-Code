@@ -6,8 +6,28 @@ export function markExternalTransactionError(error: unknown): void {
   if (typeof error === "object" && error !== null) externalTransactionErrors.add(error)
 }
 
+export function* sqliteErrorChain(error: unknown) {
+  const seen = new Set<unknown>()
+  while (error != null && !seen.has(error)) {
+    if (typeof error !== "object" && typeof error !== "string") break
+    seen.add(error)
+    const entry = (typeof error === "string" ? { message: error } : error) as {
+      message?: unknown
+      code?: unknown
+      errcode?: unknown
+      errno?: unknown
+      cause?: unknown
+    }
+    yield entry
+    error = entry.cause
+  }
+}
+
 export function isExternalTransactionError(error: unknown): boolean {
-  return typeof error === "object" && error !== null && externalTransactionErrors.has(error)
+  for (const entry of sqliteErrorChain(error)) {
+    if (externalTransactionErrors.has(entry)) return true
+  }
+  return false
 }
 
 type TrackedSqlite = {
@@ -24,18 +44,8 @@ type DbWithClient = {
 
 export function collectErrorMessage(err: unknown): string {
   const parts: string[] = []
-  const seen = new Set<unknown>()
-  let cur: unknown = err
-  while (cur != null && !seen.has(cur)) {
-    seen.add(cur)
-    if (typeof cur === "object") {
-      const rec = cur as { message?: unknown; cause?: unknown }
-      if (typeof rec.message === "string") parts.push(rec.message)
-      cur = rec.cause
-      continue
-    }
-    if (typeof cur === "string") parts.push(cur)
-    break
+  for (const entry of sqliteErrorChain(err)) {
+    if (typeof entry.message === "string") parts.push(entry.message)
   }
   return parts.join(" ")
 }

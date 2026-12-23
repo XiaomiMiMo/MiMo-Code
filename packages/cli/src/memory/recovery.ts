@@ -1,8 +1,10 @@
 import { sql } from "drizzle-orm"
 import type { Database } from "../storage"
 import {
+  checkFtsIntegrity,
   createFtsRecoveryGuard,
   DEFAULT_FTS_SYNC_REBUILD_ROW_LIMIT,
+  FtsProbe,
   isFtsCorruptionError,
   perConnectionRecovery,
   rebuildFtsIndex,
@@ -74,9 +76,10 @@ export function createMemoryFtsRecovery(options: MemoryFtsRecoveryOptions = {}) 
     if (next.syncRebuildRowLimit !== undefined) syncRebuildRowLimit = next.syncRebuildRowLimit
   }
 
-  function canProbe(db: ReturnType<typeof Database.Client>) {
-    if (guard.isInFlight() || guard.isInCooldown()) return false
-    return db.get(sql`SELECT 1 FROM ${MemoryFtsTable} LIMIT 1 OFFSET ${syncRebuildRowLimit}`) == null
+  function probe(db: ReturnType<typeof Database.Client>): FtsProbe {
+    if (guard.isInFlight() || guard.isInCooldown()) return FtsProbe.Skipped
+    if (db.get(sql`SELECT 1 FROM ${MemoryFtsTable} LIMIT 1 OFFSET ${syncRebuildRowLimit}`) != null) return FtsProbe.Skipped
+    return checkFtsIntegrity(db, "memory_fts_idx")
   }
 
   function recover(db: ReturnType<typeof Database.Client>, error: unknown): MemoryFtsHealResult {
@@ -130,7 +133,7 @@ export function createMemoryFtsRecovery(options: MemoryFtsRecoveryOptions = {}) 
     }
   }
 
-  return { canProbe, recover, setOptions, reset: guard.reset }
+  return { probe, recover, setOptions, reset: guard.reset }
 }
 
 export const getMemoryFtsRecovery = perConnectionRecovery(createMemoryFtsRecovery)

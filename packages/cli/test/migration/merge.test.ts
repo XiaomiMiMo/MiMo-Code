@@ -6,6 +6,7 @@ import path from "node:path"
 import { buildSearchIndexText } from "../../src/history/extract"
 import { Database } from "../../src/storage"
 import { Migration } from "../../src/migration-node"
+import { finalizeHistoryIndex } from "../fixture/history"
 
 // Desktop data-migration [TP-R14a-01..03][TP-R16-01][TP-R17-02][TP-R17a-02]: merge another
 // device's engine database, using the real migrated schema of this engine build.
@@ -364,6 +365,7 @@ test("sessionInfos fingerprint detects descendant session changes", () => {
 })
 
 test("history_fts: overwrites cleanly, rewrites paths, backfills empty body_idx, and stays searchable via FTS5 MATCH", () => {
+  finalizeHistoryIndex()
   const { local, incoming, incomingPath } = setup()
   for (const db of [local, incoming]) project(db, "p1", "/new/ws/app", "App")
   session(local, "ses_over", { messages: 1 })
@@ -372,6 +374,7 @@ test("history_fts: overwrites cleanly, rewrites paths, backfills empty body_idx,
       "INSERT INTO history_fts (part_id, session_id, message_id, project_id, kind, body, body_idx, time_created) VALUES ('prt_msg_ses_over_0', 'ses_over', 'msg_ses_over_0', 'p1', 'user_text', 'legacy alpha', 'legacy alpha', ?)",
     )
     .run(T)
+  expect(count(local, "SELECT count(*) AS n FROM history_fts_idx WHERE history_fts_idx MATCH '\"legacy\"'")).toBe(1)
 
   session(incoming, "ses_over", { messages: 1 })
   // Incoming has old path and empty body_idx (simulating source before v8 CJK-unigram backfill).

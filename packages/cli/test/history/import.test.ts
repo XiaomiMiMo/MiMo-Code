@@ -12,27 +12,33 @@ import { HistoryFtsTable, HistoryIndexMigrationTable } from "../../src/history/f
 import { ExternalImportTable } from "../../src/session/external-import.sql"
 import { MessageTable, PartTable, SessionTable } from "../../src/session/session.sql"
 import { ProjectTable } from "../../src/project/project.sql"
-import { stopIndexMigration } from "../../src/history/migration"
+import { MIGRATION_VERSION } from "../../src/history/migration"
+import { finalizeHistoryIndex } from "../fixture/history"
 import { tmpdir } from "../fixture/fixture"
 import * as QueueSync from "../../src/inbox/sync"
 import { MessageID, SessionID } from "../../src/session/schema"
 
 const files: string[] = []
 beforeEach(() => {
-  const db = Database.Client()
-  stopIndexMigration(db)
+  const db = finalizeHistoryIndex()
   db.delete(ExternalImportTable).run()
   db.delete(PartTable).run()
   db.delete(MessageTable).run()
   db.delete(SessionTable).run()
   db.delete(ProjectTable).run()
   db.delete(HistoryFtsTable).run()
-  db.update(HistoryIndexMigrationTable).set({ phase: "done" }).run()
 })
 afterEach(async () => {
   Database.Client().$client.exec("DROP TRIGGER IF EXISTS reject_cli_index; DROP TRIGGER IF EXISTS reject_index; DROP TRIGGER IF EXISTS reject_import_mapping")
   await Promise.all(files.splice(0).map((file) => rm(file, { force: true })))
 })
+function migrationPhase() {
+  return Database.Client()
+    .select()
+    .from(HistoryIndexMigrationTable)
+    .where(eq(HistoryIndexMigrationTable.version, MIGRATION_VERSION))
+    .get()?.phase
+}
 function hits(word: string) {
   return Database.Client()
     .$client.prepare("SELECT count(*) AS n FROM history_fts_idx WHERE history_fts_idx MATCH ?")
@@ -185,7 +191,7 @@ for (const source of ["claude", "codex"] as const) {
     expect(nextQueue.epoch).toEqual(native.epoch)
     expect(nextQueue.lanes).toEqual(native.lanes)
     expect(Database.Client().$client.prepare("SELECT id FROM message WHERE id = ?").get(native.id)).toEqual({ id: native.id })
-    expect(Database.Client().select().from(HistoryIndexMigrationTable).get()?.phase).toBe("done")
+    expect(migrationPhase()).toBe("done")
     await write("emptyownershipneedle")
     await acceptEmptyOwnership(sessionID, () => run({ force: true }))
     expect(hits("replacementneedle")).toEqual({ n: 1 })
@@ -371,5 +377,5 @@ test("CLI import writes searchable parts atomically after migration completion",
   db.$client.exec("DROP TRIGGER reject_cli_index")
   storeImportedSession(info, messages)
   expect(hits("clineedle")).toEqual({ n: 1 })
-  expect(db.select().from(HistoryIndexMigrationTable).get()?.phase).toBe("done")
+  expect(migrationPhase()).toBe("done")
 })

@@ -1,8 +1,10 @@
 import { eq, sql } from "drizzle-orm"
 import type { Database } from "../storage"
 import {
+  checkFtsIntegrity,
   createFtsRecoveryGuard,
   DEFAULT_FTS_SYNC_REBUILD_ROW_LIMIT,
+  FtsProbe,
   isFtsCorruptionError,
   perConnectionRecovery,
   rebuildFtsIndex,
@@ -53,11 +55,23 @@ export function createHistoryFtsRecovery(options: HistoryFtsRecoveryOptions = {}
     if (next.syncRebuildRowLimit !== undefined) syncRebuildRowLimit = next.syncRebuildRowLimit
   }
 
-  function canProbe(db: ReturnType<typeof Database.Client>) {
-    if (guard.isInFlight() || guard.isInCooldown()) return false
+  function probe(db: ReturnType<typeof Database.Client>): FtsProbe {
+    if (guard.isInFlight()) return FtsProbe.Skipped
     const state = db.select().from(State).where(eq(State.version, MIGRATION_VERSION)).get()
-    if (state && state.phase !== "done" && !hasActiveHistoryFtsTriggers(db)) return false
-    return db.get(sql`SELECT 1 FROM ${HistoryFtsTable} LIMIT 1 OFFSET ${syncRebuildRowLimit}`) == null
+    const pending = !!state && state.phase !== "done"
+    if (!pending && guard.isInCooldown()) return FtsProbe.Skipped
+    if (!hasActiveHistoryFtsTriggers(db)) return FtsProbe.Skipped
+    if (db.get(sql`SELECT 1 FROM ${HistoryFtsTable} LIMIT 1 OFFSET ${syncRebuildRowLimit}`) == null) {
+      return checkFtsIntegrity(db, "history_fts_idx")
+    }
+
+    // FTS5 keeps one docsize row per indexed row. Compare metadata in one read snapshot without
+    // taking a writer lock or re-tokenizing large documents. Matching counts do not prove integrity.
+    const row = db.get<{ drift: number }>(sql`
+      SELECT (SELECT count(*) FROM history_fts) != (SELECT count(*) FROM history_fts_idx_docsize)
+        OR (SELECT min(rowid) FROM history_fts) IS NOT (SELECT min(id) FROM history_fts_idx_docsize)
+        OR (SELECT max(rowid) FROM history_fts) IS NOT (SELECT max(id) FROM history_fts_idx_docsize) AS drift`)
+    return row?.drift === 1 ? FtsProbe.Corrupt : FtsProbe.DeferredCandidate
   }
 
   function recover(db: ReturnType<typeof Database.Client>, error: unknown): HistoryFtsHealResult {
@@ -135,7 +149,7 @@ export function createHistoryFtsRecovery(options: HistoryFtsRecoveryOptions = {}
     }
   }
 
-  return { canProbe, recover, setOptions, reset: guard.reset }
+  return { probe, recover, setOptions, reset: guard.reset }
 }
 
 export const getHistoryFtsRecovery = perConnectionRecovery(createHistoryFtsRecovery)

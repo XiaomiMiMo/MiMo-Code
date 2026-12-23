@@ -1,14 +1,14 @@
 import { sql, type SQL } from "drizzle-orm"
 import type { Client } from "./db"
-import { isExternalTransactionError, isSqliteConnectionInTransaction } from "./sqlite-tx"
+import { isExternalTransactionError, isSqliteConnectionInTransaction, sqliteErrorChain } from "./sqlite-tx"
 
 const DEFAULT_FTS_BASE_COOLDOWN_MS = 30_000
 const DEFAULT_FTS_MAX_COOLDOWN_MS = 300_000
 export const DEFAULT_FTS_SYNC_REBUILD_ROW_LIMIT = 20_000
 
 const SQLITE_CORRUPT_VTAB = 267
-const DRIVER_PREFIX_RE = /^(?:SQLiteError|SQLITE_CORRUPT(?:_VTAB)?):\s*/i
-const CORRUPT_MESSAGE_RE = /^(?:fts5:\s*(?:corrupt|checksum mismatch)|SQLITE_CORRUPT_VTAB\b|database disk image is malformed)/i
+const DRIVER_PREFIX_RE = /^(?:(?:SQLiteError|SQLITE_CORRUPT(?:_VTAB)?):\s*)+/i
+const VTAB_MESSAGE_RE = /^(?:fts5:\s*(?:corrupt|checksum mismatch)|SQLITE_CORRUPT_VTAB\b)/i
 const FTS_TABLE_RE = /^fts5:\s*(?:corrupt|checksum mismatch).*?\btable\s+["'`]?(\w+)/i
 
 type Runner = { run: (query: SQL) => unknown }
@@ -19,39 +19,36 @@ export interface FtsRecoveryGuardOptions {
   maxCooldownMs?: number
 }
 
+export enum FtsProbe {
+  Skipped,
+  Healthy,
+  Corrupt,
+  DeferredCandidate,
+}
+
 export interface FtsRecoveryTarget<TDb> {
   readonly table: string
-  readonly canProbe: (db: TDb) => boolean
+  readonly probe: (db: TDb) => FtsProbe
   readonly recover: (db: TDb, error: unknown) => { healed: boolean }
 }
 
-function corruption(error: unknown): { table?: string } | undefined {
-  const seen = new Set<unknown>()
-  let matched = false
-  let cur = error
-  while (cur != null && !seen.has(cur)) {
-    seen.add(cur)
-    if (typeof cur !== "object" && typeof cur !== "string") break
-    const rec = (typeof cur === "string" ? { message: cur } : cur) as {
-      errcode?: unknown
-      code?: unknown
-      errno?: unknown
-      message?: unknown
-      cause?: unknown
-    }
+function corruption(error: unknown): { table?: string; vtab: boolean } | undefined {
+  let vtab = false
+  let malformed = false
+  for (const rec of sqliteErrorChain(error)) {
     if (rec.errcode === SQLITE_CORRUPT_VTAB || rec.errno === SQLITE_CORRUPT_VTAB || rec.code === "SQLITE_CORRUPT_VTAB") {
-      matched = true
+      vtab = true
     }
     // Drizzle includes SQL and bound values in wrapper messages. Only SQLite's own diagnostic can name an index.
-    if (typeof rec.message === "string") {
-      const message = rec.message.replace(DRIVER_PREFIX_RE, "")
-      const table = FTS_TABLE_RE.exec(message)?.[1]
-      if (table) return { table: table.toLowerCase() }
-      if (CORRUPT_MESSAGE_RE.test(message) || /^SQLITE_CORRUPT_VTAB:/i.test(rec.message)) matched = true
-    }
-    cur = rec.cause
+    if (typeof rec.message !== "string") continue
+    const prefix = DRIVER_PREFIX_RE.exec(rec.message)?.[0] ?? ""
+    const message = rec.message.slice(prefix.length)
+    const table = FTS_TABLE_RE.exec(message)?.[1]
+    if (table) return { table: table.toLowerCase(), vtab: true }
+    if (VTAB_MESSAGE_RE.test(message) || /SQLITE_CORRUPT_VTAB:/i.test(prefix)) vtab = true
+    if (/^database disk image is malformed/i.test(message)) malformed = true
   }
-  return matched ? {} : undefined
+  return vtab || malformed ? { vtab } : undefined
 }
 
 export function isFtsCorruptionError(error: unknown): boolean {
@@ -124,39 +121,42 @@ export function rebuildFtsIndex(tx: Runner, table: string, drop: readonly string
   for (const statement of create) tx.run(sql.raw(statement))
 }
 
-export function isFtsVirtualTableCorrupt(db: Runner, table: string): boolean {
+export function checkFtsIntegrity(db: Runner, table: string): FtsProbe {
   const index = sql.identifier(table)
   try {
     // rank=1 also compares the external content, including drift that preserves the row count.
     db.run(sql`INSERT INTO ${index}(${index}, rank) VALUES('integrity-check', 1)`)
-    return false
+    return FtsProbe.Healthy
   } catch (error) {
-    return isFtsCorruptionError(error)
+    return isFtsCorruptionError(error) ? FtsProbe.Corrupt : FtsProbe.Skipped
   }
 }
 
-export function recoverCorruptedFtsIndexes<TDb extends Runner>(
+export function recoverCorruptedFtsIndexes<TDb>(
   db: TDb,
   error: unknown,
   targets: readonly FtsRecoveryTarget<TDb>[],
 ): boolean {
   const failure = corruption(error)
   if (!failure || isExternalTransactionError(error) || isSqliteConnectionInTransaction(db)) return false
+  if (failure.table) {
+    const target = targets.find((item) => item.table === failure.table)
+    return target?.recover(db, error).healed ?? false
+  }
 
-  let healed = false
-  for (const target of targets) {
-    if (failure.table) {
-      if (target.table !== failure.table) continue
-    } else {
-      // The integrity command takes a write lock and re-tokenizes the external table.
-      try {
-        if (!target.canProbe(db)) continue
-      } catch {
-        // A busy or unreadable base table is not evidence of shadow index corruption.
-        continue
-      }
-      if (!isFtsVirtualTableCorrupt(db, target.table)) continue
+  const probes = targets.map((target) => {
+    try {
+      return target.probe(db)
+    } catch {
+      // A missing or locked table is neither confirmed healthy nor known to be corrupt.
+      return FtsProbe.Skipped
     }
+  })
+  // Only an explicit VTAB diagnostic and positive verification of every sibling allow inference.
+  const isolated = failure.vtab && probes.length > 1 && probes.filter((p) => p === FtsProbe.Healthy).length === probes.length - 1
+  let healed = false
+  for (const [i, target] of targets.entries()) {
+    if (probes[i] !== FtsProbe.Corrupt && !(isolated && probes[i] === FtsProbe.DeferredCandidate)) continue
     if (target.recover(db, error).healed) healed = true
   }
   return healed

@@ -264,7 +264,7 @@ const ctx = LocalContext.create<DbContext>("database")
 const ftsRecoveryTargets: readonly FtsRecoveryTarget<LoadedClient>[] = [
   {
     table: "history_fts_idx",
-    canProbe: (db) => getHistoryFtsRecovery(db).canProbe(db),
+    probe: (db) => getHistoryFtsRecovery(db).probe(db),
     recover(db, error) {
       const result = getHistoryFtsRecovery(db, { onScheduleMigration: startIndexMigration }).recover(db, error)
       if (result.status === HistoryFtsHealStatus.Failed) {
@@ -277,7 +277,7 @@ const ftsRecoveryTargets: readonly FtsRecoveryTarget<LoadedClient>[] = [
   },
   {
     table: "memory_fts_idx",
-    canProbe: (db) => getMemoryFtsRecovery(db).canProbe(db),
+    probe: (db) => getMemoryFtsRecovery(db).probe(db),
     recover: (db, error) => getMemoryFtsRecovery(db).recover(db, error),
   },
 ]

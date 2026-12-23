@@ -4,9 +4,12 @@ import { Database as BunDatabase } from "bun:sqlite"
 import { drizzle } from "drizzle-orm/bun-sqlite"
 import { join } from "node:path"
 import { tmpdir } from "../fixture/fixture"
+import { finalizeHistoryIndex } from "../fixture/history"
+import { collectErrorMessage } from "../../src/storage/sqlite-tx"
 import { Database, eq } from "../../src/storage"
 import {
-  isFtsVirtualTableCorrupt,
+  FtsProbe,
+  checkFtsIntegrity,
   recoverCorruptedFtsIndexes,
   type FtsRecoveryTarget,
 } from "../../src/storage/fts-recovery"
@@ -53,19 +56,37 @@ describe("storage/fts-recovery dispatcher", () => {
     const db = { run: () => calls.push("probe") }
     const targets = ["history_fts_idx", "memory_fts_idx"].map((table) => ({
       table,
-      canProbe: () => true,
+      probe: () => checkFtsIntegrity(db, table),
       recover() {
         calls.push(table)
         return { healed: true }
       },
     }))
-    for (const prefix of ["", "SQLiteError: ", "SQLITE_CORRUPT: ", "SQLITE_CORRUPT_VTAB: "]) {
+    for (const prefix of ["", "SQLiteError: ", "SQLITE_CORRUPT: ", "SQLITE_CORRUPT_VTAB: ", "SQLiteError: SQLITE_CORRUPT_VTAB: ", "SQLiteError: SQLITE_CORRUPT: "]) {
       const err = new Error("Failed query: select * from history_fts_idx", {
         cause: new Error(`${prefix}fts5: corruption found reading blob 42 from table "memory_fts_idx"`),
       })
       expect(recoverCorruptedFtsIndexes(db, err, targets)).toBe(true)
       expect(calls.splice(0)).toEqual(["memory_fts_idx"])
     }
+  })
+
+  test("a failed sibling probe cannot establish which virtual table failed", () => {
+    const error = new Error("SQLiteError: SQLITE_CORRUPT_VTAB: database disk image is malformed")
+    error.cause = error
+    const calls: string[] = []
+    const targets = [
+      { table: "large", probe: () => FtsProbe.DeferredCandidate },
+      { table: "busy", probe: () => { throw new Error("database is locked") } },
+    ].map((target) => ({
+      ...target,
+      recover() {
+        calls.push(target.table)
+        return { healed: true }
+      },
+    }))
+    expect(recoverCorruptedFtsIndexes({}, error, targets)).toBe(false)
+    expect(calls).toEqual([])
   })
 
   test("probes targets on generic malformed errors and only heals corrupted tables", () => {
@@ -88,7 +109,7 @@ describe("storage/fts-recovery dispatcher", () => {
       const recovered: string[] = []
       const targets: FtsRecoveryTarget<typeof db>[] = ["h_idx", "m_idx"].map((table) => ({
         table,
-        canProbe: () => true,
+        probe: () => checkFtsIntegrity(db, table),
         recover() {
           recovered.push(table)
           return { healed: true }
@@ -103,9 +124,11 @@ describe("storage/fts-recovery dispatcher", () => {
 
       // The index and content still have one row each, but no longer agree on the text.
       sqlite.exec("UPDATE m_base SET body='gamma'")
-      expect(isFtsVirtualTableCorrupt(db, "h_idx")).toBe(false)
-      expect(isFtsVirtualTableCorrupt(db, "m_idx")).toBe(true)
-      const wrapped = new Error("Failed query: update m_base set body=?\nparams: h_idx", { cause: genericErr })
+      expect(checkFtsIntegrity(db, "h_idx")).toBe(FtsProbe.Healthy)
+      expect(checkFtsIntegrity(db, "m_idx")).toBe(FtsProbe.Corrupt)
+      const wrapped = new Error("Failed query: update m_base set body=?\nparams: h_idx", {
+        cause: new Error(`SQLiteError: SQLITE_CORRUPT: ${genericErr.message}`),
+      })
       expect(recoverCorruptedFtsIndexes(db, wrapped, targets)).toBe(true)
       expect(recovered).toEqual(["m_idx"])
     } finally {
@@ -114,19 +137,62 @@ describe("storage/fts-recovery dispatcher", () => {
   })
 })
 
+describe("Database.use lock ownership", () => {
+  for (const mode of ["autocommit", "immediate", "exclusive"] as const) {
+    test(`Database.use preserves ${mode} semantics with a concurrent WAL writer`, async () => {
+      await using tmp = await tmpdir()
+      const file = join(tmp.path, "shared.db")
+      // Bun caches BEGIN statements. Attach the WAL database before the first transaction prepares them.
+      Database.close()
+      const client = Database.Client().$client
+      const peer = new BunDatabase(file, { create: true })
+      try {
+        peer.exec("PRAGMA journal_mode=WAL; PRAGMA busy_timeout=0; CREATE TABLE audit(n INTEGER); INSERT INTO audit VALUES (0)")
+        client.prepare("ATTACH DATABASE ? AS shared").run(file)
+        Database.use((db) => {
+          if (mode === "autocommit") {
+            expect(db.get<{ n: number }>("SELECT n FROM shared.audit")?.n).toBe(0)
+            peer.exec("UPDATE audit SET n=n+1")
+            db.run("UPDATE shared.audit SET n=n+1")
+            return
+          }
+          Database.transaction((tx) => {
+            expect(() => peer.exec("UPDATE audit SET n=n+1")).toThrow(/locked|busy/i)
+            tx.run("UPDATE shared.audit SET n=n+1")
+          }, { behavior: mode })
+        })
+        expect(peer.prepare("SELECT n FROM audit").get()).toEqual({ n: mode === "autocommit" ? 2 : 1 })
+      } finally {
+        peer.close()
+        Database.close()
+      }
+    })
+  }
+})
+
 describe("Database top-level FTS5 recovery", () => {
   beforeEach(() => {
     Database.close()
-    Database.Client()
-      .update(HistoryIndexMigrationTable)
-      .set({ phase: "done" })
-      .where(eq(HistoryIndexMigrationTable.version, MIGRATION_VERSION))
-      .run()
+    finalizeHistoryIndex()
   })
 
-  afterEach(() => Database.close())
+  afterEach(() => {
+    if (Database.Client.isLoaded()) finalizeHistoryIndex()
+    Database.close()
+  })
 
-  test("Database.transaction retries a nested cascaded delete atomically and runs effects once", () => {
+  function migrationPhase() {
+    return Database.Client().select().from(HistoryIndexMigrationTable)
+      .where(eq(HistoryIndexMigrationTable.version, MIGRATION_VERSION)).get()?.phase
+  }
+
+  function triggerCount() {
+    return Database.Client().get<{ n: number }>(
+      "SELECT count(*) AS n FROM sqlite_master WHERE type='trigger' AND name IN ('history_fts_ai','history_fts_ad','history_fts_au')",
+    )?.n
+  }
+
+  function seedHistoryPart() {
     const now = Date.now()
     const db = Database.Client()
     const projectID = ProjectID.make("proj_rec")
@@ -201,7 +267,11 @@ describe("Database top-level FTS5 recovery", () => {
         .run()
     })
 
-    // Corrupt only history_fts_idx so deleting PartTable triggers history_part_ad -> history_fts_ad failure.
+    return { db, partID }
+  }
+
+  test("Database.transaction retries a nested cascaded delete atomically and runs effects once", () => {
+    const { db, partID } = seedHistoryPart()
     db.$client.exec("INSERT INTO history_fts_idx(history_fts_idx) VALUES('delete-all')")
 
     let outerAttempts = 0
@@ -227,34 +297,78 @@ describe("Database top-level FTS5 recovery", () => {
     expect(() => db.$client.exec("INSERT INTO history_fts_idx(history_fts_idx) VALUES('integrity-check')")).not.toThrow()
   })
 
-  for (const mode of ["autocommit", "immediate", "exclusive"] as const) {
-    test(`Database.use preserves ${mode} semantics with a concurrent WAL writer`, async () => {
-      await using tmp = await tmpdir()
-      const file = join(tmp.path, "shared.db")
-      const peer = new BunDatabase(file, { create: true })
-      const client = Database.Client().$client
-      try {
-        peer.exec("PRAGMA journal_mode=WAL; PRAGMA busy_timeout=0; CREATE TABLE audit(n INTEGER); INSERT INTO audit VALUES (0)")
-        client.prepare("ATTACH DATABASE ? AS shared").run(file)
-        Database.use((db) => {
-          if (mode === "autocommit") {
-            expect(db.get<{ n: number }>("SELECT n FROM shared.audit")?.n).toBe(0)
-            peer.exec("UPDATE audit SET n=n+1")
-            db.run("UPDATE shared.audit SET n=n+1")
-            return
-          }
-          Database.transaction((tx) => {
-            expect(() => peer.exec("UPDATE audit SET n=n+1")).toThrow(/locked|busy/i)
-            tx.run("UPDATE shared.audit SET n=n+1")
-          }, { behavior: mode })
-        })
-        expect(peer.prepare("SELECT n FROM audit").get()).toEqual({ n: mode === "autocommit" ? 2 : 1 })
-      } finally {
-        peer.close()
-        Database.close()
-      }
+  test("anonymous cascaded delete schedules large history finalize even if memory cannot be probed", async () => {
+    const { db, partID } = seedHistoryPart()
+    db.$client.exec(`INSERT INTO history_fts(part_id, session_id, message_id, project_id, kind, body, body_idx, time_created)
+      VALUES ('kept', 'session', 'message', 'project', 'user', 'survivor', 'survivor', 2)`)
+    getHistoryFtsRecovery(db, { syncRebuildRowLimit: 0 })
+    seedMemory()
+    getMemoryFtsRecovery(db, { syncRebuildRowLimit: 0 })
+    db.$client.exec("INSERT INTO history_fts_idx(history_fts_idx) VALUES('delete-all')")
+    let attempts = 0
+    let effects = 0
+    let diagnostic = ""
+    const probe = spyOn(db, "run")
+    try {
+      Database.transaction((tx) => {
+        attempts++
+        Database.effect(() => effects++)
+        try {
+          tx.delete(PartTable).where(eq(PartTable.id, partID)).run()
+        } catch (error) {
+          diagnostic = collectErrorMessage(error)
+          throw error
+        }
+      }, { behavior: "immediate" })
+      expect(probe).not.toHaveBeenCalled()
+    } finally {
+      probe.mockRestore()
+    }
+    expect(diagnostic).toMatch(/malformed|corrupt/i)
+    expect(diagnostic).not.toContain("history_fts_idx")
+    expect(attempts).toBe(2)
+    expect(effects).toBe(1)
+    expect(db.select().from(PartTable).where(eq(PartTable.id, partID)).get()).toBeUndefined()
+    expect(db.select().from(HistoryFtsTable).where(eq(HistoryFtsTable.part_id, partID)).get()).toBeUndefined()
+    expect(migrationPhase()).toBe("finalize")
+    expect(triggerCount()).toBe(0)
+    const deadline = performance.now() + 4_000
+    while (migrationPhase() !== "done" && performance.now() < deadline) await Bun.sleep(50)
+    expect(migrationPhase()).toBe("done")
+    expect(triggerCount()).toBe(3)
+    expect(db.get<{ n: number }>("SELECT count(*) AS n FROM history_fts_idx WHERE history_fts_idx MATCH 'survivor'")?.n).toBe(1)
+  })
+
+  test("equal-size large drift needs a VTAB signal and a verified healthy sibling", () => {
+    const { db } = seedHistoryPart()
+    getHistoryFtsRecovery(db, { syncRebuildRowLimit: 0 })
+    db.$client.exec(`INSERT INTO history_fts_idx(history_fts_idx) VALUES('delete-all');
+      INSERT INTO history_fts_idx(rowid, body_idx) SELECT rowid, 'stale' FROM history_fts`)
+    expect(checkFtsIntegrity(db, "history_fts_idx")).toBe(FtsProbe.Corrupt)
+    const generic = new Error("database disk image is malformed")
+    expect(() => Database.transaction(() => { throw generic })).toThrow(generic)
+    expect(migrationPhase()).toBe("done")
+    let attempts = 0
+    Database.transaction(() => {
+      if (++attempts === 1) throw Object.assign(new Error(generic.message), { errcode: 267 })
     })
-  }
+    expect(attempts).toBe(2)
+    expect(migrationPhase()).toBe("finalize")
+  })
+
+  test("pending repair with stale active triggers bypasses cooldown without overwriting its phase", () => {
+    const { db, partID } = seedHistoryPart()
+    const history = getHistoryFtsRecovery(db)
+    expect(history.recover(db, new Error('fts5: checksum mismatch for table "history_fts_idx"')).healed).toBe(true)
+    getHistoryFtsRecovery(db, { syncRebuildRowLimit: 0 })
+    db.update(HistoryIndexMigrationTable).set({ phase: "repair" }).where(eq(HistoryIndexMigrationTable.version, MIGRATION_VERSION)).run()
+    db.$client.exec("INSERT INTO history_fts_idx(history_fts_idx) VALUES('delete-all')")
+    expect(triggerCount()).toBe(3)
+    Database.transaction((tx) => tx.delete(PartTable).where(eq(PartTable.id, partID)).run())
+    expect(migrationPhase()).toBe("repair")
+    expect(triggerCount()).toBe(0)
+    expect(db.select().from(PartTable).where(eq(PartTable.id, partID)).get()).toBeUndefined()
+  })
 
   test("Database.use never replays a committed prefix on an unwrapped second write", () => {
     const db = seedMemory()
@@ -300,7 +414,7 @@ describe("Database top-level FTS5 recovery", () => {
     const db = seedMemory()
     db.update(HistoryIndexMigrationTable).set({ phase: "repair" }).where(eq(HistoryIndexMigrationTable.version, MIGRATION_VERSION)).run()
     Database.use(updateMemory)
-    expect(db.$client.prepare("SELECT count(*) AS n FROM sqlite_master WHERE type='trigger' AND name IN ('history_fts_ai','history_fts_ad','history_fts_au')").get()).toEqual({ n: 3 })
+    expect(triggerCount()).toBe(3)
     expect(db.$client.prepare("SELECT count(*) AS n FROM memory_fts_idx WHERE memory_fts_idx MATCH 'updated'").get()).toEqual({ n: 1 })
   })
 
@@ -313,7 +427,7 @@ describe("Database top-level FTS5 recovery", () => {
     db.$client.exec(DROP_FTS_TRIGGERS.join(";"))
     db.$client.exec(`INSERT INTO history_fts(part_id, session_id, message_id, project_id, kind, body, body_idx, time_created)
       VALUES ('part', 'session', 'message', 'project', 'user', 'pending', 'pending', 1)`)
-    expect(isFtsVirtualTableCorrupt(db, "history_fts_idx")).toBe(true)
+    expect(checkFtsIntegrity(db, "history_fts_idx")).toBe(FtsProbe.Corrupt)
     getMemoryFtsRecovery(db, { syncRebuildRowLimit: 0 })
     const probe = spyOn(db, "run")
     try {
@@ -338,6 +452,17 @@ describe("Database top-level FTS5 recovery", () => {
     }
   })
 
+  test("a shared test database marked done with missing triggers is made searchable before new writes", () => {
+    const db = Database.Client()
+    db.$client.exec(DROP_FTS_TRIGGERS.join(";"))
+    expect(migrationPhase()).toBe("done")
+    expect(triggerCount()).toBe(0)
+    finalizeHistoryIndex(db)
+    expect(triggerCount()).toBe(3)
+    seedHistoryPart()
+    expect(db.get<{ n: number }>("SELECT count(*) AS n FROM history_fts_idx WHERE history_fts_idx MATCH 'deleted'")?.n).toBe(1)
+  })
+
   test("late row limits guard probes; named damage preserves per-index large-table policies", () => {
     const db = seedMemory()
     db.$client.exec(`INSERT INTO history_fts(part_id, session_id, message_id, project_id, kind, body, body_idx, time_created)
@@ -353,6 +478,8 @@ describe("Database top-level FTS5 recovery", () => {
     } finally {
       probe.mockRestore()
     }
+    expect(triggerCount()).toBe(3)
+    expect(migrationPhase()).toBe("done")
     expect(history.recover(db, new Error('fts5: checksum mismatch for table "history_fts_idx"')).status)
       .toBe(HistoryFtsHealStatus.ScheduledFinalize)
     expect(memory.recover(db, new Error('fts5: checksum mismatch for table "memory_fts_idx"')).status)
@@ -396,9 +523,9 @@ describe("Database top-level FTS5 recovery", () => {
     })).toThrow(/corrupt/i)
     expect(attempts).toBe(1)
     expect(db.$client.inTransaction).toBe(false)
-    expect(isFtsVirtualTableCorrupt(db, "memory_fts_idx")).toBe(true)
+    expect(checkFtsIntegrity(db, "memory_fts_idx")).toBe(FtsProbe.Corrupt)
     Database.use(updateMemory)
-    expect(isFtsVirtualTableCorrupt(db, "memory_fts_idx")).toBe(false)
+    expect(checkFtsIntegrity(db, "memory_fts_idx")).toBe(FtsProbe.Healthy)
   })
 
   test("a second error escapes without another replay or any effects", () => {

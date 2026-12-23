@@ -1,7 +1,7 @@
 import assert from "node:assert/strict"
 import { DatabaseSync } from "node:sqlite"
 import { init } from "../../../src/storage/db.node"
-import { recoverCorruptedFtsIndexes, withFtsRecovery } from "../../../src/storage/fts-recovery"
+import { FtsProbe, recoverCorruptedFtsIndexes, withFtsRecovery } from "../../../src/storage/fts-recovery"
 import { createHistoryFtsRecovery, HistoryFtsHealStatus, isHistoryFtsCorruption } from "../../../src/history/recovery"
 import { upsertHistoryBody } from "../../../src/history/chunk-write"
 
@@ -36,10 +36,13 @@ assert.equal(attempts, 1)
 assert.equal(heals, 0)
 assert.equal(
   recoverCorruptedFtsIndexes(legacyDb, corruption, [
-    { table: "history_fts_idx", canProbe: () => true, recover: () => ({ healed: true }) },
+    { table: "history_fts_idx", probe: () => FtsProbe.Corrupt, recover: () => ({ healed: true }) },
   ]),
   false,
 )
+const wrapped = new Error("outer query failed", { cause: new Error("transaction failed", { cause: corruption }) })
+assert.throws(() => withFtsRecovery(legacyDb, () => { throw wrapped }, recover), (error) => error === wrapped)
+assert.equal(heals, 0)
 legacy.exec("ROLLBACK")
 withFtsRecovery(legacyDb, () => attempt(new Error(corruption.message)), recover)
 assert.equal(attempts, 3)
@@ -96,7 +99,7 @@ withFtsRecovery(db, write, (client, error) => {
     {
       table: "history_fts_idx",
       // The real driver names this index; the anonymous probe must not be necessary.
-      canProbe: () => false,
+      probe: () => FtsProbe.Skipped,
       recover(target, cause) {
         const result = recovery.recover(target as never, cause)
         if (!result.healed || result.status !== HistoryFtsHealStatus.Rebuilt) {
