@@ -111,7 +111,7 @@ export function createMemoryFtsRecovery(options: MemoryFtsRecoveryOptions = {}) 
       let rows: number
       try {
         const countRow = db.select({ n: sql<number>`count(*)` }).from(MemoryFtsTable).get()
-        rows = Number(countRow?.n ?? 0)
+        rows = countRow?.n ?? 0
       } catch (baseError) {
         failures++
         nextAllowedAt = now() + Math.min(maxCooldownMs, baseCooldownMs * 2 ** (failures - 1))

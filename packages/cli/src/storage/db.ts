@@ -152,7 +152,7 @@ export function onResume(fn: () => void): () => void {
 }
 
 function runBeforeCloseHooks() {
-  for (const fn of [...beforeCloseHooks]) {
+  for (const fn of Array.from(beforeCloseHooks)) {
     try {
       fn()
     } catch (error) {
@@ -162,7 +162,7 @@ function runBeforeCloseHooks() {
 }
 
 function runResumeHooks() {
-  for (const fn of [...resumeHooks]) {
+  for (const fn of Array.from(resumeHooks)) {
     try {
       fn()
     } catch (error) {

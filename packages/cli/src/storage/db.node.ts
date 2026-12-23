@@ -32,6 +32,12 @@ function collectErrorMessage(err: unknown): string {
   return parts.join(" ")
 }
 
+function isDatabaseInTransaction(sqlite: DatabaseSync): boolean {
+  // @types/node@22.13.9 does not declare DatabaseSync.isTransaction yet (added in Node 22.16/24).
+  const candidate = sqlite as DatabaseSync & { isTransaction?: boolean }
+  return candidate.isTransaction === true
+}
+
 export function init(path: string) {
   const sqlite = new DatabaseSync(path)
   const db = drizzle({ client: sqlite })
@@ -66,7 +72,7 @@ export function init(path: string) {
         try {
           return baseRun.call(session, query)
         } catch (err) {
-          if (isBenignRollbackCleanupError(dialect.sqlToQuery(query).sql, err, sqlite.isTransaction)) {
+          if (isBenignRollbackCleanupError(dialect.sqlToQuery(query).sql, err, isDatabaseInTransaction(sqlite))) {
             return undefined
           }
           throw err
@@ -87,7 +93,7 @@ export function init(path: string) {
 
   session.transaction = (transaction, config = {}) =>
     withRollbackGuard(() => {
-      if (!sqlite.isTransaction) {
+      if (!isDatabaseInTransaction(sqlite)) {
         return rawTransaction(transaction, config)
       }
       const sp = `mimo_sp_${++savepointSeq}`

@@ -125,7 +125,7 @@ export function createHistoryFtsRecovery(options: HistoryFtsRecoveryOptions = {}
           }
 
           const countRow = tx.select({ n: sql<number>`count(*)` }).from(HistoryFtsTable).get()
-          const rows = Number(countRow?.n ?? 0)
+          const rows = countRow?.n ?? 0
 
           if (rows > syncRebuildRowLimit) {
             rawExec(tx, DROP_FTS_TRIGGERS)
