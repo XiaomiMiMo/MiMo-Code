@@ -39,7 +39,7 @@ function isBusyLockError(error: unknown): boolean {
   return false
 }
 
-type Job = { type: "upsert"; part: MessageV2.Part; time: number } | { type: "delete"; partID: string }
+export type WriterJob = { type: "upsert"; part: MessageV2.Part; time: number } | { type: "delete"; partID: string }
 
 type PreparedWrite =
   | { type: "delete"; partID: string }
@@ -50,6 +50,134 @@ type PreparedWrite =
       extracted: Extracted
       time: number
     }
+
+type TimerKind = "none" | "debounce" | "immediate" | "backoff"
+
+export function createWriterScheduler<TJob>(deps: {
+  commit: (jobs: readonly TJob[]) => "ok" | "busy"
+  canFlush: () => boolean
+  debounceMs?: number
+  maxBatch?: number
+  maxBusyRetries?: number
+  busyBackoffMs?: number
+  onDropBusy?: (count: number) => void
+}) {
+  const debounceMs = deps.debounceMs ?? DEBOUNCE_MS
+  const maxBatch = deps.maxBatch ?? MAX_BATCH
+  const maxBusyRetries = deps.maxBusyRetries ?? MAX_BUSY_RETRIES
+  const busyBackoffMs = deps.busyBackoffMs ?? BUSY_BACKOFF_MS
+
+  const pending = new Map<string, TJob>()
+  let timer: ReturnType<typeof setTimeout> | undefined
+  let timerKind: TimerKind = "none"
+  let busyAttempt = 0
+  let disposed = false
+
+  const clearTimer = () => {
+    if (timer !== undefined) {
+      clearTimeout(timer)
+      timer = undefined
+      timerKind = "none"
+    }
+  }
+
+  const schedule = (delayMs: number, kind: Exclude<TimerKind, "none">) => {
+    if (disposed) return
+    // Never let incoming streaming bursts or deletes preempt an active busy-backoff timer.
+    if (timerKind === "backoff" && kind !== "backoff") return
+    if (kind === "immediate") {
+      if (timerKind === "immediate") return
+      clearTimer()
+      timerKind = "immediate"
+      timer = setTimeout(() => flush({ drainAll: false, allowReschedule: true }), 0)
+      timer.unref()
+      return
+    }
+    if (kind === "debounce") {
+      if (timer !== undefined) return
+      timerKind = "debounce"
+      timer = setTimeout(() => flush({ drainAll: false, allowReschedule: true }), delayMs)
+      timer.unref()
+      return
+    }
+    clearTimer()
+    timerKind = "backoff"
+    timer = setTimeout(() => flush({ drainAll: false, allowReschedule: true }), delayMs)
+    timer.unref()
+  }
+
+  const flush = (opts: { drainAll?: boolean; allowReschedule?: boolean } = {}) => {
+    const drainAll = opts.drainAll === true
+    const allowReschedule = opts.allowReschedule !== false
+    clearTimer()
+    if (pending.size === 0 || !deps.canFlush()) return
+    const batchEntries: Array<[string, TJob]> = []
+    for (const entry of pending.entries()) {
+      batchEntries.push(entry)
+      if (!drainAll && batchEntries.length >= maxBatch) break
+    }
+    for (const [partID] of batchEntries) pending.delete(partID)
+
+    const outcome = deps.commit(batchEntries.map(([, job]) => job))
+    if (outcome === "busy") {
+      busyAttempt++
+      if (allowReschedule && !disposed && busyAttempt <= maxBusyRetries) {
+        // Put un-superseded jobs back so a transient lock does not fan out into MAX_BATCH
+        // serial busy_timeout waits (~160s) on the event loop.
+        for (const [partID, job] of batchEntries) {
+          if (!pending.has(partID)) pending.set(partID, job)
+        }
+        schedule(busyBackoffMs * 2 ** (busyAttempt - 1), "backoff")
+        return
+      }
+      busyAttempt = 0
+      deps.onDropBusy?.(batchEntries.length)
+      return
+    }
+    busyAttempt = 0
+
+    if (pending.size > 0 && allowReschedule && !disposed) {
+      schedule(0, "immediate")
+    }
+  }
+
+  const enqueue = (partID: string, job: TJob, immediate: boolean) => {
+    if (disposed) return
+    pending.set(partID, job)
+    if (immediate || pending.size >= maxBatch) {
+      schedule(0, "immediate")
+      return
+    }
+    schedule(debounceMs, "debounce")
+  }
+
+  const onBeforeClose = () => {
+    // Best-effort single drain while DB is open; never arm a retry timer that would reopen DB after close().
+    flush({ drainAll: true, allowReschedule: false })
+  }
+
+  const onResume = () => {
+    if (pending.size === 0 || disposed) return
+    busyAttempt = 0
+    clearTimer()
+    schedule(0, "immediate")
+  }
+
+  const dispose = () => {
+    disposed = true
+    flush({ drainAll: true, allowReschedule: false })
+  }
+
+  return {
+    enqueue,
+    flush,
+    onBeforeClose,
+    onResume,
+    dispose,
+    pendingSize: () => pending.size,
+    activeTimerKind: () => timerKind,
+  }
+}
 
 export interface Interface {
   readonly init: () => Effect.Effect<void>
@@ -65,103 +193,30 @@ export const layer: Layer.Layer<Service, never, Bus.Service> = Layer.effect(
     const state = yield* InstanceState.make<{ started: boolean }>(
       Effect.fn("History.Writer.state")(function* (_ctx) {
         const resolver = makeResolver()
-        const pending = new Map<string, Job>()
-        let timer: ReturnType<typeof setTimeout> | undefined
-        let timerImmediate = false
-        let busyAttempt = 0
-        let disposed = false
-
-        const clearTimer = () => {
-          if (timer !== undefined) {
-            clearTimeout(timer)
-            timer = undefined
-            timerImmediate = false
-          }
-        }
-
-        const schedule = (delayMs: number) => {
-          if (disposed) return
-          if (delayMs === 0) {
-            if (timer !== undefined && timerImmediate) return
-            clearTimer()
-            timerImmediate = true
-            timer = setTimeout(() => flushPending(false), 0)
-            timer.unref()
-            return
-          }
-          if (timer !== undefined) return
-          timerImmediate = false
-          timer = setTimeout(() => flushPending(false), delayMs)
-          timer.unref()
-        }
-
-        const flushPending = (drainAll = false) => {
-          clearTimer()
-          if (pending.size === 0 || Database.isSuspended()) return
-          const batchEntries: Array<[string, Job]> = []
-          for (const entry of pending.entries()) {
-            batchEntries.push(entry)
-            if (!drainAll && batchEntries.length >= MAX_BATCH) break
-          }
-          for (const [partID] of batchEntries) pending.delete(partID)
-
-          const outcome = commitBatch(
-            batchEntries.map(([, job]) => job),
-            resolver,
-          )
-          if (outcome === "busy") {
-            busyAttempt++
-            if (busyAttempt <= MAX_BUSY_RETRIES && !disposed) {
-              // Put un-superseded jobs back so a transient lock does not fan out into MAX_BATCH
-              // serial busy_timeout waits (~160s) on the event loop.
-              for (const [partID, job] of batchEntries) {
-                if (!pending.has(partID)) pending.set(partID, job)
-              }
-              schedule(BUSY_BACKOFF_MS * 2 ** (busyAttempt - 1))
-              return
-            }
-            busyAttempt = 0
-            log.warn("write batch dropped after repeated busy locks", { count: batchEntries.length })
-          } else {
-            busyAttempt = 0
-          }
-
-          if (pending.size > 0 && !disposed) {
-            schedule(0)
-          }
-        }
-
-        const enqueue = (partID: string, job: Job, immediate: boolean) => {
-          if (disposed) return
-          pending.set(partID, job)
-          if (immediate || pending.size >= MAX_BATCH) {
-            schedule(0)
-            return
-          }
-          schedule(DEBOUNCE_MS)
-        }
+        const scheduler = createWriterScheduler<WriterJob>({
+          commit: (jobs) => commitBatch(jobs, resolver),
+          canFlush: () => !Database.isSuspended() && Database.Client.isLoaded(),
+          onDropBusy: (count) => log.warn("write batch dropped after repeated busy locks", { count }),
+        })
 
         yield* bus.subscribeCallback(MessageV2.Event.PartUpdated, (evt) => {
-          enqueue(
+          scheduler.enqueue(
             evt.properties.part.id,
             { type: "upsert", part: evt.properties.part, time: evt.properties.time },
             false,
           )
         })
         yield* bus.subscribeCallback(MessageV2.Event.PartRemoved, (evt) => {
-          enqueue(evt.properties.partID, { type: "delete", partID: evt.properties.partID }, true)
+          scheduler.enqueue(evt.properties.partID, { type: "delete", partID: evt.properties.partID }, true)
         })
 
-        const removeBeforeClose = Database.onBeforeClose(() => flushPending(true))
-        const removeOnResume = Database.onResume(() => {
-          if (pending.size > 0 && !disposed) schedule(0)
-        })
+        const removeBeforeClose = Database.onBeforeClose(scheduler.onBeforeClose)
+        const removeOnResume = Database.onResume(scheduler.onResume)
         yield* Effect.addFinalizer(() =>
           Effect.sync(() => {
-            disposed = true
             removeBeforeClose()
             removeOnResume()
-            flushPending(true)
+            scheduler.dispose()
           }),
         )
 
@@ -177,7 +232,7 @@ export const layer: Layer.Layer<Service, never, Bus.Service> = Layer.effect(
   }),
 )
 
-function prepareJob(job: Job, resolver: Resolver): PreparedWrite {
+function prepareJob(job: WriterJob, resolver: Resolver): PreparedWrite {
   if (job.type === "delete") return { type: "delete", partID: job.partID }
   const part = job.part
   const role = Effect.runSync(resolver.role(part.messageID))
@@ -216,12 +271,13 @@ function writeBatchTransaction(items: readonly PreparedWrite[]) {
   )
 }
 
-function commitBatch(jobs: readonly Job[], resolver: Resolver): "ok" | "busy" {
+export function commitBatch(jobs: readonly WriterJob[], resolver: Resolver): "ok" | "busy" {
   const prepared: PreparedWrite[] = []
   for (const job of jobs) {
     try {
       prepared.push(prepareJob(job, resolver))
     } catch (error) {
+      if (isBusyLockError(error)) return "busy"
       log.warn("prepare failed", { error: String(error) })
     }
   }

@@ -1,5 +1,6 @@
 import { sql } from "drizzle-orm"
 import type { Database } from "../storage"
+import { isSqliteConnectionInTransaction } from "../storage/sqlite-tx"
 import { isHistoryFtsCorruption } from "../history/recovery"
 import { Log } from "../util"
 import { MemoryFtsTable } from "./fts.sql"
@@ -182,7 +183,7 @@ export function withMemoryFtsRecovery<T>(db: ReturnType<typeof Database.Client>,
   try {
     return fn()
   } catch (error) {
-    if (!isMemoryFtsCorruption(error)) throw error
+    if (!isMemoryFtsCorruption(error) || isSqliteConnectionInTransaction(db)) throw error
     const result = getMemoryFtsRecovery(db).recover(db, error)
     if (!result.healed) throw error
     return fn()

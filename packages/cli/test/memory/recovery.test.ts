@@ -135,4 +135,33 @@ describe("Memory FTS5 self-healing", () => {
       sqlite.close()
     }
   })
+
+  test("withMemoryFtsRecovery rethrows without rebuilding when already inside an active transaction", () => {
+    const { sqlite, db } = makeMemoryDb()
+    try {
+      sqlite
+        .prepare(
+          "INSERT INTO memory_fts(path,scope,scope_id,type,body,body_idx,fingerprint,last_indexed_at) VALUES('/m1','global','','free','alpha','alpha','fp1',1)",
+        )
+        .run()
+      sqlite.exec("INSERT INTO memory_fts_idx(memory_fts_idx) VALUES('delete-all')")
+      sqlite.exec("BEGIN IMMEDIATE")
+      try {
+        expect(() =>
+          withMemoryFtsRecovery(db, () => {
+            sqlite.prepare("UPDATE memory_fts SET body='beta', body_idx='beta' WHERE path='/m1'").run()
+          }),
+        ).toThrow(/malformed|corrupt/i)
+      } finally {
+        if (sqlite.inTransaction) sqlite.exec("ROLLBACK")
+      }
+      // Index should remain untouched while inside outer tx; top-level call then heals it.
+      withMemoryFtsRecovery(db, () => {
+        sqlite.prepare("UPDATE memory_fts SET body='beta', body_idx='beta' WHERE path='/m1'").run()
+      })
+      expect(() => sqlite.exec("INSERT INTO memory_fts_idx(memory_fts_idx) VALUES('integrity-check')")).not.toThrow()
+    } finally {
+      sqlite.close()
+    }
+  })
 })

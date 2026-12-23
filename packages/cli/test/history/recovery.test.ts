@@ -498,6 +498,33 @@ describe("History FTS5 corruption detection & self-healing", () => {
       sqlite.close()
     }
   })
+
+  test("recover() returns Failed (not healed: true) when DROP_FTS_TRIGGERS throws during pending migration", () => {
+    const { sqlite, db } = makeTestDb()
+    try {
+      sqlite
+        .prepare("INSERT OR REPLACE INTO history_index_migration(version,phase,cursor,fts_end,part_end) VALUES(?, 'repair', 0, 10, 0)")
+        .run(MIGRATION_VERSION)
+      // Triggers are still active on history_fts; simulate SQLITE_BUSY when attempting DROP_FTS_TRIGGERS.
+      const busyOnTxDb = Object.create(db) as ReturnType<typeof import("../../src/storage").Database.Client>
+      busyOnTxDb.transaction = (() => {
+        throw Object.assign(new Error("SQLITE_BUSY: database is locked"), { code: "SQLITE_BUSY" })
+      }) as typeof db.transaction
+      let scheduled = 0
+      const recovery = createHistoryFtsRecovery({
+        onScheduleMigration: () => {
+          scheduled++
+        },
+      })
+      const err = new Error('fts5: corruption found reading blob 77 from table "history_fts_idx"')
+      const res = recovery.recover(busyOnTxDb, err)
+      expect(res.healed).toBe(false)
+      expect(res.status).toBe(HistoryFtsHealStatus.Failed)
+      expect(scheduled).toBe(1)
+    } finally {
+      sqlite.close()
+    }
+  })
 })
 
 describe("Model-based state machine property test (MBT) for history_fts invariants", () => {

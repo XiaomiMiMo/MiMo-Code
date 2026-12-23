@@ -40,6 +40,9 @@ try {
     throw new Error(`expected unmasked corruption error from nested tx, got: ${nestedError}`)
   }
 }
+if (!nestedError) {
+  throw new Error("expected nested transaction to throw on corrupted history_fts_idx")
+}
 
 try {
   // Exercise the exact History.Writer transaction shape (single outer BEGIN IMMEDIATE;
@@ -73,7 +76,8 @@ const oldHits = (sqlite.prepare("SELECT count(*) AS n FROM history_fts_idx WHERE
 
 // Verify JsonMigration-style manual BEGIN TRANSACTION + SAVEPOINT wrapping top-level
 // upsertHistoryBody(db) and db.transaction(...) works cleanly under node:sqlite without
-// "cannot start a transaction within a transaction".
+// "cannot start a transaction within a transaction", passes a real NodeSQLiteTransaction
+// (with nestedIndex and rollback()), and releases downgraded savepoints on rollback.
 sqlite.exec("BEGIN TRANSACTION")
 sqlite.exec("SAVEPOINT import_batch")
 upsertHistoryBody(db as never, {
@@ -82,6 +86,27 @@ upsertHistoryBody(db as never, {
   body: "manual_tx_needle_ok",
   body_idx: "manual_tx_needle_ok",
 })
+let sawNestedIndex: number | undefined
+let sawRollbackFn = false
+let rollbackThrew = false
+try {
+  db.transaction((tx) => {
+    sawNestedIndex = (tx as unknown as { nestedIndex?: number }).nestedIndex
+    sawRollbackFn = typeof (tx as unknown as { rollback?: () => never }).rollback === "function"
+    upsertHistoryBody(tx as never, {
+      ...payload,
+      part_id: "prt_manual_tx_rolled_back",
+      body: "manual_tx_should_rollback",
+      body_idx: "manual_tx_should_rollback",
+    })
+    tx.rollback()
+  })
+} catch {
+  rollbackThrew = true
+}
+if (!rollbackThrew || sawNestedIndex !== 1 || !sawRollbackFn) {
+  throw new Error(`unexpected downgraded tx handle: nestedIndex=${String(sawNestedIndex)} rollbackFn=${sawRollbackFn} threw=${rollbackThrew}`)
+}
 db.transaction((tx) => {
   upsertHistoryBody(tx as never, {
     ...payload,
@@ -98,6 +123,12 @@ const manualTxHits = (
 const manualNestedHits = (
   sqlite.prepare("SELECT count(*) AS n FROM history_fts_idx WHERE history_fts_idx MATCH 'manual_tx_nested_ok'").get() as { n: number }
 ).n
+const rolledBackHits = (
+  sqlite.prepare("SELECT count(*) AS n FROM history_fts WHERE part_id = 'prt_manual_tx_rolled_back'").get() as { n: number }
+).n
+if (rolledBackHits !== 0) {
+  throw new Error(`expected rolled-back savepoint row to be absent, got ${rolledBackHits}`)
+}
 sqlite.close()
 
-console.log(JSON.stringify({ ok: true, firstError, newHits, oldHits, manualTxHits, manualNestedHits }))
+console.log(JSON.stringify({ ok: true, firstError, newHits, oldHits, manualTxHits, manualNestedHits, rolledBackHits }))

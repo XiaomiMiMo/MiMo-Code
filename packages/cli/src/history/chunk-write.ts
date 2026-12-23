@@ -1,5 +1,6 @@
 import { and, eq, gte, lt, or } from "drizzle-orm"
 import type { BaseSQLiteDatabase } from "drizzle-orm/sqlite-core"
+import { isSqliteConnectionInTransaction } from "../storage/sqlite-tx"
 import { HistoryFtsTable } from "./fts.sql"
 import { basePartId } from "./chunk"
 
@@ -50,14 +51,8 @@ export function upsertHistoryBody(
     deleteHistoryRows(tx, base)
     tx.insert(HistoryFtsTable).values(data).onConflictDoUpdate({ target: HistoryFtsTable.part_id, set: data }).run()
   }
-  const txHost = db as {
-    transaction?: <T>(cb: (tx: DbLike) => T) => T
-    nestedIndex?: number
-    $client?: { isTransaction?: boolean; inTransaction?: boolean }
-  }
-  const alreadyInTransaction =
-    txHost.nestedIndex !== undefined || txHost.$client?.isTransaction === true || txHost.$client?.inTransaction === true
-  if (typeof txHost.transaction === "function" && !alreadyInTransaction) {
+  const txHost = db as { transaction?: <T>(cb: (tx: DbLike) => T) => T }
+  if (typeof txHost.transaction === "function" && !isSqliteConnectionInTransaction(db)) {
     txHost.transaction(write)
     return
   }

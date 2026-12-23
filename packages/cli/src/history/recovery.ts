@@ -1,5 +1,6 @@
 import { eq, sql } from "drizzle-orm"
 import type { Database } from "../storage"
+import { isSqliteConnectionInTransaction } from "../storage/sqlite-tx"
 import { HistoryFtsTable, HistoryIndexMigrationTable as State } from "./fts.sql"
 import { CREATE_FTS_TRIGGERS, DROP_FTS_TRIGGERS, MIGRATION_VERSION, rawExec } from "./migration-batch"
 
@@ -98,8 +99,11 @@ export function createHistoryFtsRecovery(options: HistoryFtsRecoveryOptions = {}
               },
               { behavior: "immediate" },
             )
-          } catch {
-            /* best effort: migration loop will also drop triggers */
+          } catch (dropError) {
+            // Triggers are still installed, so retrying a write immediately would hit the same
+            // corrupt trigger again; report Failed instead of falsely claiming healed: true.
+            onScheduleMigration?.(db)
+            return { healed: false, status: HistoryFtsHealStatus.Failed, error: dropError }
           }
         }
         onScheduleMigration?.(db)
@@ -196,11 +200,6 @@ export function getHistoryFtsRecovery(
   return instance
 }
 
-function isConnectionInTransaction(db: ReturnType<typeof Database.Client>): boolean {
-  const client = (db as { $client?: { isTransaction?: boolean; inTransaction?: boolean } }).$client
-  return client?.isTransaction === true || client?.inTransaction === true
-}
-
 /**
  * Run a top-level DB operation (such as SyncEvent delete projection or external history import)
  * with automatic History FTS5 corruption self-healing and one retry. If already inside an outer
@@ -214,7 +213,7 @@ export function withHistoryFtsRecovery<T>(
   try {
     return fn()
   } catch (error) {
-    if (!isHistoryFtsCorruption(error) || isConnectionInTransaction(db)) throw error
+    if (!isHistoryFtsCorruption(error) || isSqliteConnectionInTransaction(db)) throw error
     const result = getHistoryFtsRecovery(db, options).recover(db, error)
     if (!result.healed) throw error
     return fn()

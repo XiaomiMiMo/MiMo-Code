@@ -1,5 +1,5 @@
 // [TP-SE-R5-04] History.Writer batching, debounce coalescing, resume flush, and FTS5 auto-heal.
-import { afterEach, describe, expect } from "bun:test"
+import { afterEach, describe, expect, test } from "bun:test"
 import { Effect, Layer } from "effect"
 import { Database, eq } from "../../src/storage"
 import { HistoryFtsTable } from "../../src/history/fts.sql"
@@ -310,4 +310,84 @@ describe("History.Writer", () => {
       }),
     ),
   )
+
+  test("scheduler preserves active busy-backoff timer across bursts/deletes, drains on resume, and never reschedules onBeforeClose", async () => {
+    let busyMode = true
+    let canFlush = true
+    const commits: Array<readonly string[]> = []
+    let dropped = 0
+    const scheduler = Writer.createWriterScheduler<string>({
+      commit: (jobs) => {
+        commits.push(jobs)
+        return busyMode ? "busy" : "ok"
+      },
+      canFlush: () => canFlush,
+      debounceMs: 10,
+      maxBatch: 2,
+      maxBusyRetries: 3,
+      busyBackoffMs: 120,
+      onDropBusy: (count) => {
+        dropped += count
+      },
+    })
+    try {
+      // Fill a full batch and trigger immediate flush -> hits busy -> arms 120ms backoff timer
+      scheduler.enqueue("p1", "v1", false)
+      scheduler.enqueue("p2", "v2", false)
+      await Bun.sleep(25)
+      expect(commits).toHaveLength(1)
+      expect(scheduler.activeTimerKind()).toBe("backoff")
+
+      // Incoming burst and immediate PartRemoved while backed off MUST NOT preempt backoff timer
+      scheduler.enqueue("p3", "v3", false)
+      scheduler.enqueue("p4", "v4", true)
+      await Bun.sleep(30)
+      expect(commits).toHaveLength(1)
+      expect(scheduler.activeTimerKind()).toBe("backoff")
+      expect(dropped).toBe(0)
+
+      // Release busy lock; backoff timer fires and drains all buffered items
+      busyMode = false
+      await Bun.sleep(160)
+      expect(scheduler.pendingSize()).toBe(0)
+      expect(commits.flat().sort()).toEqual(["v1", "v1", "v2", "v2", "v3", "v4"].sort())
+
+      // Suspend retains buffered writes and onResume flushes them
+      canFlush = false
+      scheduler.enqueue("p5", "v5", true)
+      await Bun.sleep(25)
+      expect(scheduler.pendingSize()).toBe(1)
+      canFlush = true
+      scheduler.onResume()
+      await Bun.sleep(25)
+      expect(scheduler.pendingSize()).toBe(0)
+
+      // onBeforeClose hitting busy must NOT schedule a retry timer after close
+      busyMode = true
+      scheduler.enqueue("p6", "v6", false)
+      scheduler.onBeforeClose()
+      expect(scheduler.activeTimerKind()).toBe("none")
+    } finally {
+      scheduler.dispose()
+    }
+  })
+
+  test("commitBatch returns 'busy' when prepareJob resolver throws SQLITE_BUSY instead of dropping", () => {
+    const busyResolver = {
+      role: () => Effect.die(Object.assign(new Error("SQLITE_BUSY: database is locked"), { code: "SQLITE_BUSY" })),
+      summary: () => Effect.succeed(false),
+      projectID: () => Effect.succeed("proj_1"),
+    } as never
+    const outcome = Writer.commitBatch(
+      [
+        {
+          type: "upsert",
+          part: { id: "prt_busy", sessionID: "ses_1", messageID: "msg_1", type: "text", text: "hi" } as never,
+          time: 1,
+        },
+      ],
+      busyResolver,
+    )
+    expect(outcome).toBe("busy")
+  })
 })

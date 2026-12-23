@@ -1,36 +1,7 @@
 import { Database } from "bun:sqlite"
 import { drizzle } from "drizzle-orm/bun-sqlite"
 import type { SQL } from "drizzle-orm"
-
-function isBenignRollbackCleanupError(sqlText: string, err: unknown, inTransaction: boolean): boolean {
-  const normalized = sqlText.trim().toLowerCase()
-  const msg = collectErrorMessage(err)
-  if (normalized === "rollback") {
-    return !inTransaction && /no transaction is active/i.test(msg)
-  }
-  if (/^rollback\s+to\s+savepoint\s+\w+$/.test(normalized)) {
-    return /no such savepoint/i.test(msg)
-  }
-  return false
-}
-
-function collectErrorMessage(err: unknown): string {
-  const parts: string[] = []
-  const seen = new Set<unknown>()
-  let cur: unknown = err
-  while (cur != null && !seen.has(cur)) {
-    seen.add(cur)
-    if (typeof cur === "object") {
-      const rec = cur as { message?: unknown; cause?: unknown }
-      if (typeof rec.message === "string") parts.push(rec.message)
-      cur = rec.cause
-      continue
-    }
-    if (typeof cur === "string") parts.push(cur)
-    break
-  }
-  return parts.join(" ")
-}
+import { isBenignRollbackCleanupError } from "./sqlite-tx"
 
 export function init(path: string) {
   const sqlite = new Database(path, { create: true })
