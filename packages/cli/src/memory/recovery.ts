@@ -1,7 +1,15 @@
 import { sql } from "drizzle-orm"
 import type { Database } from "../storage"
-import { isSqliteConnectionInTransaction } from "../storage/sqlite-tx"
-import { isHistoryFtsCorruption } from "../history/recovery"
+import {
+  createFtsRecoveryGuard,
+  DEFAULT_FTS_SYNC_REBUILD_ROW_LIMIT,
+  isFtsCorruptionError,
+  perConnectionRecovery,
+  rebuildFtsIndex,
+  withFtsRecovery,
+  type FtsRecoveryGuardOptions,
+} from "../storage/fts-recovery"
+import { collectErrorMessage } from "../storage/sqlite-tx"
 import { Log } from "../util"
 import { MemoryFtsTable } from "./fts.sql"
 
@@ -29,16 +37,9 @@ export type MemoryFtsHealResult =
   | { healed: false; status: MemoryFtsHealStatus.BaseTableCorrupt | MemoryFtsHealStatus.Failed; error: unknown }
   | { healed: true; status: MemoryFtsHealStatus.Rebuilt; rows: number }
 
-export interface MemoryFtsRecoveryOptions {
-  now?: () => number
-  baseCooldownMs?: number
-  maxCooldownMs?: number
+export interface MemoryFtsRecoveryOptions extends FtsRecoveryGuardOptions {
   syncRebuildRowLimit?: number
 }
-
-const DEFAULT_BASE_COOLDOWN_MS = 30_000
-const DEFAULT_MAX_COOLDOWN_MS = 300_000
-const DEFAULT_SYNC_REBUILD_ROW_LIMIT = 20_000
 
 const DROP_MEMORY_FTS_TRIGGERS = [
   "DROP TRIGGER IF EXISTS memory_fts_ai",
@@ -59,35 +60,15 @@ const CREATE_MEMORY_FTS_TRIGGERS = [
   END`,
 ]
 
-export const isMemoryFtsCorruption = isHistoryFtsCorruption
+export const isMemoryFtsCorruption = isFtsCorruptionError
 
 function isMemoryBaseTableCorrupt(error: unknown): boolean {
-  if (isMemoryFtsCorruption(error)) return true
-  const seen = new Set<unknown>()
-  let cur: unknown = error
-  while (cur != null && !seen.has(cur)) {
-    seen.add(cur)
-    if (typeof cur === "object") {
-      const rec = cur as { message?: unknown; cause?: unknown }
-      if (typeof rec.message === "string" && /no such table:\s*memory_fts/i.test(rec.message)) return true
-      cur = rec.cause
-      continue
-    }
-    if (typeof cur === "string" && /no such table:\s*memory_fts/i.test(cur)) return true
-    break
-  }
-  return false
+  return isMemoryFtsCorruption(error) || /no such table:\s*memory_fts/i.test(collectErrorMessage(error))
 }
 
 export function createMemoryFtsRecovery(options: MemoryFtsRecoveryOptions = {}) {
-  const now = options.now ?? Date.now
-  const baseCooldownMs = options.baseCooldownMs ?? DEFAULT_BASE_COOLDOWN_MS
-  const maxCooldownMs = options.maxCooldownMs ?? DEFAULT_MAX_COOLDOWN_MS
-  let syncRebuildRowLimit = options.syncRebuildRowLimit ?? DEFAULT_SYNC_REBUILD_ROW_LIMIT
-
-  let inFlight = false
-  let failures = 0
-  let nextAllowedAt = 0
+  const guard = createFtsRecoveryGuard(options)
+  let syncRebuildRowLimit = options.syncRebuildRowLimit ?? DEFAULT_FTS_SYNC_REBUILD_ROW_LIMIT
 
   function setOptions(next: MemoryFtsRecoveryOptions) {
     if (next.syncRebuildRowLimit !== undefined) syncRebuildRowLimit = next.syncRebuildRowLimit
@@ -97,15 +78,14 @@ export function createMemoryFtsRecovery(options: MemoryFtsRecoveryOptions = {}) 
     if (!isMemoryFtsCorruption(error)) {
       return { healed: false, status: MemoryFtsHealStatus.NotCorruption }
     }
-    if (inFlight) {
+    if (guard.isInFlight()) {
       return { healed: false, status: MemoryFtsHealStatus.InFlight }
     }
-    const ts = now()
-    if (ts < nextAllowedAt) {
+    if (guard.isInCooldown()) {
       return { healed: false, status: MemoryFtsHealStatus.Cooldown }
     }
 
-    inFlight = true
+    guard.begin()
     try {
       // Probe base table first so main-table page corruption is distinguished from FTS shadow
       // corruption without misclassifying transient lock errors (e.g. SQLITE_BUSY).
@@ -114,78 +94,42 @@ export function createMemoryFtsRecovery(options: MemoryFtsRecoveryOptions = {}) 
         const countRow = db.select({ n: sql<number>`count(*)` }).from(MemoryFtsTable).get()
         rows = countRow?.n ?? 0
       } catch (baseError) {
-        failures++
-        nextAllowedAt = now() + Math.min(maxCooldownMs, baseCooldownMs * 2 ** (failures - 1))
+        guard.recordFailure()
         if (isMemoryBaseTableCorrupt(baseError)) {
           log.warn("memory_fts base table unreadable; skipping shadow rebuild", { error: String(baseError) })
           return { healed: false, status: MemoryFtsHealStatus.BaseTableCorrupt, error: baseError }
         }
-        log.warn("memory_fts base table probe failed transiently", { error: String(baseError), failures })
+        log.warn("memory_fts base table probe failed transiently", { error: String(baseError) })
         return { healed: false, status: MemoryFtsHealStatus.Failed, error: baseError }
       }
 
       if (rows > syncRebuildRowLimit) {
-        nextAllowedAt = now() + baseCooldownMs
+        guard.armBaseCooldown()
         log.warn("memory_fts exceeds synchronous rebuild limit", { rows, limit: syncRebuildRowLimit })
         return { healed: false, status: MemoryFtsHealStatus.SkippedTooLarge, rows }
       }
 
       db.transaction(
-        (tx) => {
-          for (const stmt of DROP_MEMORY_FTS_TRIGGERS) tx.run(sql.raw(stmt))
-          tx.run(sql.raw(`INSERT INTO memory_fts_idx(memory_fts_idx) VALUES('rebuild')`))
-          for (const stmt of CREATE_MEMORY_FTS_TRIGGERS) tx.run(sql.raw(stmt))
-        },
+        (tx) => rebuildFtsIndex(tx, "memory_fts_idx", DROP_MEMORY_FTS_TRIGGERS, CREATE_MEMORY_FTS_TRIGGERS),
         { behavior: "immediate" },
       )
-      failures = 0
-      nextAllowedAt = now() + baseCooldownMs
+      guard.recordSuccess(true)
       log.warn("memory fts index recovered", { rows })
       return { healed: true, status: MemoryFtsHealStatus.Rebuilt, rows }
     } catch (healError) {
-      failures++
-      nextAllowedAt = now() + Math.min(maxCooldownMs, baseCooldownMs * 2 ** (failures - 1))
-      log.warn("memory fts recovery failed", { error: String(healError), failures })
+      guard.recordFailure()
+      log.warn("memory fts recovery failed", { error: String(healError) })
       return { healed: false, status: MemoryFtsHealStatus.Failed, error: healError }
     } finally {
-      inFlight = false
+      guard.end()
     }
   }
 
-  return {
-    recover,
-    setOptions,
-    reset() {
-      inFlight = false
-      failures = 0
-      nextAllowedAt = 0
-    },
-  }
+  return { recover, setOptions, reset: guard.reset }
 }
 
-const sharedRecoveries = new WeakMap<ReturnType<typeof Database.Client>, ReturnType<typeof createMemoryFtsRecovery>>()
-
-export function getMemoryFtsRecovery(
-  db: ReturnType<typeof Database.Client>,
-  options: MemoryFtsRecoveryOptions = {},
-) {
-  let instance = sharedRecoveries.get(db)
-  if (!instance) {
-    instance = createMemoryFtsRecovery(options)
-    sharedRecoveries.set(db, instance)
-  } else if (options.syncRebuildRowLimit !== undefined) {
-    instance.setOptions(options)
-  }
-  return instance
-}
+export const getMemoryFtsRecovery = perConnectionRecovery(createMemoryFtsRecovery)
 
 export function withMemoryFtsRecovery<T>(db: ReturnType<typeof Database.Client>, fn: () => T): T {
-  try {
-    return fn()
-  } catch (error) {
-    if (!isMemoryFtsCorruption(error) || isSqliteConnectionInTransaction(db)) throw error
-    const result = getMemoryFtsRecovery(db).recover(db, error)
-    if (!result.healed) throw error
-    return fn()
-  }
+  return withFtsRecovery(db, fn, (client, error) => getMemoryFtsRecovery(client).recover(client, error).healed)
 }

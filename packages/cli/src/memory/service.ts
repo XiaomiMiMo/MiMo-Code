@@ -6,7 +6,6 @@ import { Database } from "../storage"
 import { Config } from "../config"
 import { reconcileMemory } from "./reconcile"
 import { buildFtsQuery } from "./fts-query"
-import { withMemoryFtsRecovery } from "./recovery"
 import { restoreSearchSnippet, SNIPPET_START, SNIPPET_END, SNIPPET_ELLIPSIS } from "./search-text"
 
 type SearchRow = {
@@ -121,11 +120,14 @@ export const layer: Layer.Layer<Service, never, Config.Service> = Layer.effect(
       // same `.all(...positionalParams)` shape, so this path works under either driver
       // (`#db` resolves to node:sqlite outside Bun). `query`'s statement cache is Bun-only,
       // and caching buys little here — the SQL varies with the filter clause.
-      const rows = withMemoryFtsRecovery(Database.Client(), () =>
-        Database.Client()
-          .$client.prepare(sql)
-          .all(SNIPPET_START, SNIPPET_END, SNIPPET_ELLIPSIS, ftsQuery, ...params, fetchLimit) as SearchRow[],
-      )
+      const rows = Database.use(() => {
+        const statement = Database.Client().$client.prepare<SearchRow, (string | number)[]>(sql)
+        try {
+          return statement.all(SNIPPET_START, SNIPPET_END, SNIPPET_ELLIPSIS, ftsQuery, ...params, fetchLimit)
+        } finally {
+          statement.finalize?.()
+        }
+      })
 
       // FTS5 bm25() returns lower = better; convert to higher = better for caller
       const mapped = rows.map((r) => ({

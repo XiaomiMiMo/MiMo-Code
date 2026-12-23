@@ -177,8 +177,7 @@ export const layer: Layer.Layer<
       Effect.catch(() => Effect.succeed({ code: 1, text: "", stderr: "" } satisfies GitResult)),
     )
 
-    const db = <T>(fn: (d: Parameters<typeof Database.use>[0] extends (trx: infer D) => any ? D : never) => T) =>
-      Effect.sync(() => Database.use(fn))
+    const db = <T>(fn: Parameters<typeof Database.use<T>>[0]) => Effect.sync(() => Database.use<T>(fn))
 
     const emitUpdated = (data: Info) =>
       Effect.sync(() =>

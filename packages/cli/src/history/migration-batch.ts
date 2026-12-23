@@ -14,6 +14,7 @@ import { and, asc, eq, gt, lte, sql } from "drizzle-orm"
 import type { Database } from "../storage"
 import type { PartID } from "../session/schema"
 import { PartTable } from "../session/session.sql"
+import { rebuildFtsIndex } from "../storage/fts-recovery"
 import { HistoryFtsTable, HistoryIndexMigrationTable as State } from "./fts.sql"
 import { indexImportedParts } from "./import"
 import { basePartId } from "./chunk"
@@ -61,10 +62,7 @@ export function migrateIndexBatch(db: ReturnType<typeof Database.Client>) {
       if (!state || state.phase === "done") return false
 
       if (state.phase === "finalize") {
-        rawExec(tx, DROP_FTS_TRIGGERS)
-        // external-content FTS：从 content 全量重建，一次对齐 body_idx。
-        rawExec(tx, [`INSERT INTO history_fts_idx(history_fts_idx) VALUES('rebuild')`])
-        rawExec(tx, CREATE_FTS_TRIGGERS)
+        rebuildFtsIndex(tx, "history_fts_idx", DROP_FTS_TRIGGERS, CREATE_FTS_TRIGGERS)
         tx.update(State).set({ phase: "done" }).where(eq(State.version, MIGRATION_VERSION)).run()
         return false
       }

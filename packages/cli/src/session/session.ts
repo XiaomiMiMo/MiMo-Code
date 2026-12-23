@@ -710,8 +710,7 @@ export class Service extends Context.Service<Service, Interface>()("@opencode/Se
 
 type Patch = Omit<z.infer<typeof Event.Updated.schema>["info"], "title" | "titleSource" | "titleRevision">
 
-const db = <T>(fn: (d: Parameters<typeof Database.use>[0] extends (trx: infer D) => any ? D : never) => T) =>
-  Effect.sync(() => Database.use(fn))
+const db = <T>(fn: Parameters<typeof Database.use<T>>[0]) => Effect.sync(() => Database.use<T>(fn))
 
 export const layer: Layer.Layer<Service, never, Bus.Service | Storage.Service | ActorRegistry.Service | SessionRunState.Service> = Layer.effect(
   Service,

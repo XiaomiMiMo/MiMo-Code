@@ -1,4 +1,5 @@
 import { init } from "../../../src/storage/db.node"
+import { recoverCorruptedFtsIndexes, withFtsRecovery } from "../../../src/storage/fts-recovery"
 import { createHistoryFtsRecovery, HistoryFtsHealStatus, isHistoryFtsCorruption } from "../../../src/history/recovery"
 import { upsertHistoryBody } from "../../../src/history/chunk-write"
 
@@ -44,31 +45,26 @@ if (!nestedError) {
   throw new Error("expected nested transaction to throw on corrupted history_fts_idx")
 }
 
-try {
-  // Exercise the exact History.Writer transaction shape (single outer BEGIN IMMEDIATE;
-  // upsertHistoryBody skips redundant savepoint inside an active transaction).
-  db.transaction(
-    (tx) => {
-      upsertHistoryBody(tx as never, payload)
-    },
-    { behavior: "immediate" },
-  )
-} catch (error) {
+// Exercise the writer's outer BEGIN IMMEDIATE and storage retry boundary on the Node driver.
+const write = () => db.transaction((tx) => upsertHistoryBody(tx as never, payload), { behavior: "immediate" })
+withFtsRecovery(db, write, (client, error) => {
   firstError = error instanceof Error ? `${error.message} ${(error as { cause?: Error }).cause?.message ?? ""}`.trim() : String(error)
   if (!isHistoryFtsCorruption(error)) {
     throw new Error(`expected corruption error, got: ${firstError}`)
   }
-  const healed = recovery.recover(db as never, error)
-  if (!healed.healed || healed.status !== HistoryFtsHealStatus.Rebuilt) {
-    throw new Error(`expected Rebuilt heal result, got: ${JSON.stringify(healed)}`)
-  }
-  db.transaction(
-    (tx) => {
-      upsertHistoryBody(tx as never, payload)
+  return recoverCorruptedFtsIndexes(client, error, [
+    {
+      table: "history_fts_idx",
+      recover(target, cause) {
+        const result = recovery.recover(target as never, cause)
+        if (!result.healed || result.status !== HistoryFtsHealStatus.Rebuilt) {
+          throw new Error(`expected Rebuilt heal result, got: ${JSON.stringify(result)}`)
+        }
+        return result
+      },
     },
-    { behavior: "immediate" },
-  )
-}
+  ])
+})
 
 sqlite.exec("INSERT INTO history_fts_idx(history_fts_idx) VALUES('integrity-check')")
 const newHits = (sqlite.prepare("SELECT count(*) AS n FROM history_fts_idx WHERE history_fts_idx MATCH 'needle_new_ok'").get() as { n: number }).n

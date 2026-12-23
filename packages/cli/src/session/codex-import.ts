@@ -1,6 +1,4 @@
 import { indexImportedParts } from "../history/import"
-import { startIndexMigration } from "../history/migration"
-import { withHistoryFtsRecovery } from "../history/recovery"
 import path from "path"
 import { existsSync } from "fs"
 import { readFile } from "fs/promises"
@@ -330,10 +328,7 @@ export async function run(opts?: { force?: boolean }): Promise<ImportStats> {
       const now = Date.now()
       const messageIds = parsed.messages.map((m) => m.info.id)
 
-      withHistoryFtsRecovery(
-        Database.Client(),
-        () =>
-          Database.transaction((tx) => {
+      Database.transaction((tx) => {
         tx.insert(ProjectTable)
           .values({
             id: project.id,
@@ -413,9 +408,7 @@ export async function run(opts?: { force?: boolean }): Promise<ImportStats> {
             set: { session_id: sessionId, source_path: file, source_mtime: mtime, time_imported: now, message_ids: messageIds },
           })
           .run()
-          }),
-        { onScheduleMigration: startIndexMigration },
-      )
+      })
 
       if (existing) stats.resynced++
       else stats.imported++

@@ -4,7 +4,6 @@ import { Database, eq } from "../storage"
 import { Log } from "../util"
 import { MemoryFtsTable } from "./fts.sql"
 import { parsePath, parseCcPath, parseCcFrontmatterType, type MemoryLocator } from "./paths"
-import { withMemoryFtsRecovery } from "./recovery"
 import { buildSearchIndexText } from "./search-text"
 
 const log = Log.create({ service: "memory.reconcile" })
@@ -66,12 +65,22 @@ export async function indexFromDisk(
   const finalType =
     bodyType === "cc" ? (parseCcFrontmatterType(body) ?? "free") : loc.type
 
-  withMemoryFtsRecovery(Database.Client(), () =>
-    Database.use((db) =>
-      db
-        .insert(MemoryFtsTable)
-        .values({
-          path: absPath,
+  Database.use((db) =>
+    db
+      .insert(MemoryFtsTable)
+      .values({
+        path: absPath,
+        scope: loc.scope,
+        scope_id: loc.scope_id,
+        type: finalType,
+        body,
+        body_idx,
+        fingerprint,
+        last_indexed_at: Date.now(),
+      })
+      .onConflictDoUpdate({
+        target: MemoryFtsTable.path,
+        set: {
           scope: loc.scope,
           scope_id: loc.scope_id,
           type: finalType,
@@ -79,21 +88,9 @@ export async function indexFromDisk(
           body_idx,
           fingerprint,
           last_indexed_at: Date.now(),
-        })
-        .onConflictDoUpdate({
-          target: MemoryFtsTable.path,
-          set: {
-            scope: loc.scope,
-            scope_id: loc.scope_id,
-            type: finalType,
-            body,
-            body_idx,
-            fingerprint,
-            last_indexed_at: Date.now(),
-          },
-        })
-        .run(),
-    ),
+        },
+      })
+      .run(),
   )
   return "updated"
 }
@@ -121,9 +118,7 @@ export async function reconcileMemory(
   let pruned = 0
   for (const p of indexed.keys()) {
     if (!diskPaths.has(p)) {
-      withMemoryFtsRecovery(Database.Client(), () =>
-        Database.use((db) => db.delete(MemoryFtsTable).where(eq(MemoryFtsTable.path, p)).run()),
-      )
+      Database.use((db) => db.delete(MemoryFtsTable).where(eq(MemoryFtsTable.path, p)).run())
       pruned++
     }
   }

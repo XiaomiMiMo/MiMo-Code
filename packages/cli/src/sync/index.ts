@@ -10,8 +10,6 @@ import { WorkspaceContext } from "@/control-plane/workspace-context"
 import { EventID } from "./schema"
 import { Flag } from "@/flag/flag"
 import { AttachmentBlob } from "../session/attachment-blob"
-import { startIndexMigration } from "../history/migration"
-import { withHistoryFtsRecovery } from "../history/recovery"
 
 export type Definition = {
   type: string
@@ -199,33 +197,28 @@ export function replay(event: SerializedEvent, options?: { publish: boolean }) {
     throw new ReplayValidationError(`Replay aggregate mismatch for "${event.type}": payload "${def.aggregate}" must equal "${event.aggregateID}"`)
   }
 
-  return withHistoryFtsRecovery(
-    Database.Client(),
-    () =>
-      Database.transaction(
-        (db) => {
-          const row = db
-            .select({ seq: EventSequenceTable.seq })
-            .from(EventSequenceTable)
-            .where(eq(EventSequenceTable.aggregate_id, event.aggregateID))
-            .get()
-          const latest = row?.seq ?? -1
-          if (event.seq <= latest) return
-          const expected = latest + 1
-          if (event.seq !== expected)
-            throw new ReplayValidationError(
-              `Sequence mismatch for aggregate "${event.aggregateID}": expected ${expected}, got ${event.seq}`,
-            )
-          process(def, event, { publish: !!options?.publish, replay: true })
-        },
-        { behavior: "immediate" },
-      ),
-    { onScheduleMigration: startIndexMigration },
+  return Database.transaction(
+    (db) => {
+      const row = db
+        .select({ seq: EventSequenceTable.seq })
+        .from(EventSequenceTable)
+        .where(eq(EventSequenceTable.aggregate_id, event.aggregateID))
+        .get()
+      const latest = row?.seq ?? -1
+      if (event.seq <= latest) return
+      const expected = latest + 1
+      if (event.seq !== expected)
+        throw new ReplayValidationError(
+          `Sequence mismatch for aggregate "${event.aggregateID}": expected ${expected}, got ${event.seq}`,
+        )
+      process(def, event, { publish: !!options?.publish, replay: true })
+    },
+    { behavior: "immediate" },
   )
 }
 
 export function replayAll(events: SerializedEvent[], options?: { publish: boolean }) {
-  if (events.length === 0) return
+  if (events.length === 0) return undefined
   const source = events[0].aggregateID
   if (events.some((item) => item.aggregateID !== source)) {
     throw new ReplayValidationError("Replay events must belong to the same aggregate")
@@ -237,19 +230,14 @@ export function replayAll(events: SerializedEvent[], options?: { publish: boolea
       throw new ReplayValidationError(`Replay sequence mismatch at index ${i}: expected ${seq}, got ${item.seq}`)
     }
   }
-  return withHistoryFtsRecovery(
-    Database.Client(),
-    () =>
-      Database.transaction(
-        () => {
-          for (const item of events) {
-            replay(item, options)
-          }
-          return source
-        },
-        { behavior: "immediate" },
-      ),
-    { onScheduleMigration: startIndexMigration },
+  return Database.transaction(
+    () => {
+      for (const item of events) {
+        replay(item, options)
+      }
+      return source
+    },
+    { behavior: "immediate" },
   )
 }
 
@@ -270,27 +258,22 @@ export function run<Def extends Definition>(def: Def, data: Event<Def>["data"], 
   // Note that this is an "immediate" transaction which is critical.
   // We need to make sure we can safely read and write with nothing
   // else changing the data from under us
-  withHistoryFtsRecovery(
-    Database.Client(),
-    () =>
-      Database.transaction(
-        (tx) => {
-          const id = EventID.ascending()
-          const row = tx
-            .select({ seq: EventSequenceTable.seq })
-            .from(EventSequenceTable)
-            .where(eq(EventSequenceTable.aggregate_id, agg))
-            .get()
-          const seq = row?.seq != null ? row.seq + 1 : 0
+  Database.transaction(
+    (tx) => {
+      const id = EventID.ascending()
+      const row = tx
+        .select({ seq: EventSequenceTable.seq })
+        .from(EventSequenceTable)
+        .where(eq(EventSequenceTable.aggregate_id, agg))
+        .get()
+      const seq = row?.seq != null ? row.seq + 1 : 0
 
-          const event = { id, seq, aggregateID: agg, data }
-          process(def, event, { publish })
-        },
-        {
-          behavior: "immediate",
-        },
-      ),
-    { onScheduleMigration: startIndexMigration },
+      const event = { id, seq, aggregateID: agg, data }
+      process(def, event, { publish })
+    },
+    {
+      behavior: "immediate",
+    },
   )
 }
 

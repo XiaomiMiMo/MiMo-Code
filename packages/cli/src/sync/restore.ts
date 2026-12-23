@@ -7,8 +7,6 @@ import { EventSequenceTable, EventTable } from "./event.sql"
 import { SyncEvent } from "."
 import * as QueueSync from "@/inbox/sync"
 import { AttachmentBlob } from "../session/attachment-blob"
-import { startIndexMigration } from "../history/migration"
-import { withHistoryFtsRecovery } from "../history/recovery"
 
 export const ReplayEventSchema = z.object({
   id: z.string(),
@@ -52,11 +50,8 @@ export function installRestore(input: {
     if (payload[definition.aggregate] !== sessionID)
       throw new RestorePayloadError("Event payload belongs to another session")
   }
-  return withHistoryFtsRecovery(
-    Database.Client(),
-    () =>
-      Database.transaction((db) => {
-        if (!input.isIdle()) throw new RestoreConflict("Cannot restore into an active session")
+  return Database.transaction((db) => {
+    if (!input.isIdle()) throw new RestoreConflict("Cannot restore into an active session")
     const existing = db.select().from(SessionTable).where(eq(SessionTable.id, sessionID)).get()
     const sequence = db.select().from(EventSequenceTable).where(eq(EventSequenceTable.aggregate_id, sessionID)).get()
     if (existing || sequence) {
@@ -100,9 +95,7 @@ export function installRestore(input: {
     const restored = db.select().from(SessionTable).where(eq(SessionTable.id, sessionID)).get()
     if (!restored || restored.workspace_id !== input.workspaceID)
       throw new RestorePayloadError("Restored session does not belong to the target workspace")
-        QueueSync.applySnapshot(snapshot, db)
-        return SessionID.make(sessionID)
-      }, { behavior: "immediate" }),
-    { onScheduleMigration: startIndexMigration },
-  )
+    QueueSync.applySnapshot(snapshot, db)
+    return SessionID.make(sessionID)
+  }, { behavior: "immediate" })
 }

@@ -15,9 +15,13 @@ import { InstanceState } from "@/effect"
 import { iife } from "@/util/iife"
 import { init } from "#db"
 import { startIndexMigration, stopIndexMigration } from "../history/migration"
+import { getHistoryFtsRecovery } from "../history/recovery"
 import { migrateReplaySafe } from "./migrate-replay-safe"
 import { startMemoryIndexMigration, stopMemoryIndexMigration } from "../memory/migration"
+import { getMemoryFtsRecovery } from "../memory/recovery"
 import { startAttachmentBlobMigration, stopAttachmentBlobMigration } from "../session/attachment-blob-migration"
+import { recoverCorruptedFtsIndexes, withFtsRecovery, type FtsRecoveryTarget } from "./fts-recovery"
+import { isSqliteConnectionInTransaction } from "./sqlite-tx"
 
 declare const MIMOCODE_MIGRATIONS: { sql: string; timestamp: number; name: string }[] | undefined
 
@@ -171,6 +175,23 @@ function runResumeHooks() {
   }
 }
 
+type LoadedClient = ReturnType<typeof Client>
+
+function stopBackgroundMigrations(db: LoadedClient) {
+  stopMemoryIndexMigration(db)
+  stopIndexMigration(db)
+  stopAttachmentBlobMigration(db)
+}
+
+function checkpointWal(db: LoadedClient, mode: "PASSIVE" | "TRUNCATE") {
+  const stmt = db.$client.prepare<{ busy: number }, []>(`PRAGMA wal_checkpoint(${mode})`)
+  try {
+    return stmt.get()
+  } finally {
+    stmt.finalize?.()
+  }
+}
+
 export function close(options?: { suspend?: boolean }) {
   if (Client.isLoaded()) {
     runBeforeCloseHooks()
@@ -180,16 +201,9 @@ export function close(options?: { suspend?: boolean }) {
   }
   if (!Client.isLoaded()) return
   const db = Client()
-  stopMemoryIndexMigration(db)
-  stopIndexMigration(db)
-  stopAttachmentBlobMigration(db)
+  stopBackgroundMigrations(db)
   try {
-    const stmt = db.$client.prepare("PRAGMA wal_checkpoint(PASSIVE)")
-    try {
-      stmt.get()
-    } finally {
-      ;(stmt as { finalize?: () => void }).finalize?.()
-    }
+    checkpointWal(db, "PASSIVE")
   } catch (error) {
     log.warn("wal checkpoint on close failed", { error: String(error) })
   }
@@ -207,16 +221,8 @@ export function suspend(): { closed: boolean } {
   if (!Client.isLoaded()) return { closed: false }
   const db = Client()
   try {
-    stopMemoryIndexMigration(db)
-    stopIndexMigration(db)
-    stopAttachmentBlobMigration(db)
-    const stmt = db.$client.prepare("PRAGMA wal_checkpoint(TRUNCATE)")
-    let checkpoint: { busy?: number } | undefined
-    try {
-      checkpoint = stmt.get() as { busy?: number } | undefined
-    } finally {
-      ;(stmt as { finalize?: () => void }).finalize?.()
-    }
+    stopBackgroundMigrations(db)
+    const checkpoint = checkpointWal(db, "TRUNCATE")
     if (checkpoint && typeof checkpoint.busy === "number" && checkpoint.busy !== 0) {
       throw new Error(`sqlite wal_checkpoint busy (${checkpoint.busy})`)
     }
@@ -241,54 +247,70 @@ export function isSuspended(): boolean {
 
 export type TxOrDb = Transaction | Client
 
-const ctx = LocalContext.create<{
-  tx: TxOrDb
-  effects: (() => void | Promise<void>)[]
-}>("database")
+type DbContext = { tx: TxOrDb; effects: (() => unknown)[] }
+type TransactionOptions = { behavior?: "deferred" | "immediate" | "exclusive" }
 
-export function use<T>(callback: (trx: TxOrDb) => T): T {
+const ctx = LocalContext.create<DbContext>("database")
+const ftsRecoveryTargets: readonly FtsRecoveryTarget<LoadedClient>[] = [
+  {
+    table: "history_fts_idx",
+    recover: (db, error) => getHistoryFtsRecovery(db, { onScheduleMigration: startIndexMigration }).recover(db, error),
+  },
+  {
+    table: "memory_fts_idx",
+    recover: (db, error) => getMemoryFtsRecovery(db).recover(db, error),
+  },
+]
+
+function currentContext() {
+  try {
+    return ctx.use()
+  } catch (error) {
+    if (error instanceof LocalContext.NotFound) return undefined
+    throw error
+  }
+}
+
+function run<T>(callback: (tx: TxOrDb) => T, options?: TransactionOptions): T {
   if (suspended) throw new DatabaseSuspendedError()
-  try {
-    return callback(ctx.use().tx)
-  } catch (err) {
-    if (err instanceof LocalContext.NotFound) {
-      const effects: (() => void | Promise<void>)[] = []
-      const result = ctx.provide({ effects, tx: Client() }, () => callback(Client()))
-      for (const effect of effects) effect()
-      return result
-    }
-    throw err
+  const current = currentContext()
+  if (current) return callback(current.tx)
+
+  const db = Client()
+  const invoke = (tx: TxOrDb) => {
+    const effects: DbContext["effects"] = []
+    const result = ctx.provide({ tx, effects }, () => callback(tx))
+    return { result, effects }
   }
+  const attempt = () => {
+    // Even use() can contain several statements. A retry must not replay an already committed prefix.
+    if (!options && isSqliteConnectionInTransaction(db)) return invoke(db)
+    return db.transaction(options ? InstanceState.bind(invoke) : invoke, options)
+  }
+  const { result, effects } = withFtsRecovery(db, attempt, (client, error) =>
+    recoverCorruptedFtsIndexes(client, error, ftsRecoveryTargets),
+  )
+  for (const effect of effects) void effect()
+  return result
 }
 
-export function effect(fn: () => any | Promise<any>) {
+type NotPromise<T> = T extends Promise<unknown> ? never : T
+
+/** Synchronous work may be retried once. Queue non-database side effects with effect(). */
+export function use<T>(callback: (trx: TxOrDb) => NotPromise<T>): NotPromise<T> {
+  return run(callback)
+}
+
+export function effect(fn: () => unknown) {
   const bound = InstanceState.bind(fn)
-  try {
-    ctx.use().effects.push(bound)
-  } catch {
-    bound()
-  }
+  const current = currentContext()
+  if (current) current.effects.push(bound)
+  else void bound()
 }
-
-type NotPromise<T> = T extends Promise<any> ? never : T
 
 export function transaction<T>(
   callback: (tx: TxOrDb) => NotPromise<T>,
-  options?: {
-    behavior?: "deferred" | "immediate" | "exclusive"
-  },
+  options: TransactionOptions = {},
 ): NotPromise<T> {
-  if (suspended) throw new DatabaseSuspendedError()
-  try {
-    return callback(ctx.use().tx)
-  } catch (err) {
-    if (err instanceof LocalContext.NotFound) {
-      const effects: (() => void | Promise<void>)[] = []
-      const txCallback = InstanceState.bind((tx: TxOrDb) => ctx.provide({ tx, effects }, () => callback(tx)))
-      const result = Client().transaction(txCallback, { behavior: options?.behavior })
-      for (const effect of effects) effect()
-      return result as NotPromise<T>
-    }
-    throw err
-  }
+  return run(callback, options)
 }

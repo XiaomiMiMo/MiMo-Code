@@ -6,8 +6,7 @@ import { InstanceState } from "../effect"
 import { extract, type Extracted } from "./extract"
 import { makeResolver, type Resolver } from "./resolve"
 import { deleteHistoryRows, upsertHistoryBody } from "./chunk-write"
-import { startIndexMigration } from "./migration"
-import { getHistoryFtsRecovery, HistoryFtsHealStatus, isHistoryFtsCorruption } from "./recovery"
+import { isFtsCorruptionError } from "../storage/fts-recovery"
 import { Log } from "../util"
 
 const log = Log.create({ service: "history.writer" })
@@ -296,28 +295,10 @@ export function commitBatch(jobs: readonly WriterJob[], resolver: Resolver): "ok
     if (isBusyLockError(error)) {
       return "busy"
     }
-    if (isHistoryFtsCorruption(error)) {
-      const db = Database.Client()
-      const result = getHistoryFtsRecovery(db, { onScheduleMigration: startIndexMigration }).recover(db, error)
-      if (result.healed) {
-        log.warn("history fts index recovered", {
-          status: HistoryFtsHealStatus[result.status],
-          rows: "rows" in result ? result.rows : undefined,
-        })
-        try {
-          writeBatchTransaction(prepared)
-          return "ok"
-        } catch (retryError) {
-          if (isBusyLockError(retryError)) return "busy"
-          log.warn("write failed after recovery", { error: String(retryError) })
-          return "ok"
-        }
-      }
-      log.warn("write failed", {
-        error: String(error),
-        recovery: HistoryFtsHealStatus[result.status],
-        recoveryError: result.status === HistoryFtsHealStatus.Failed ? String(result.error) : undefined,
-      })
+    if (isFtsCorruptionError(error)) {
+      // Database.transaction() already attempted top-level FTS5 self-healing and retry;
+      // if corruption still surfaces (e.g. cooldown / failed rebuild), skip per-item fan-out.
+      log.warn("write failed after top-level fts recovery", { error: String(error) })
       return "ok"
     }
 
