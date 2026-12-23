@@ -147,7 +147,7 @@ To let the agent search the web, either set `MIMOCODE_ENABLE_EXA=1` to enable th
 }
 ```
 
-Run `mimo mcp` to check that the server connects. For Ateve, set `ATEVE_API_KEY` in the shell before starting MiMo and look for `ateve_web_search` after connecting. Keep only the search entries you need to avoid duplicate tools.
+Keep only the search entries you need to avoid duplicate tools. If you use Ateve, export `ATEVE_API_KEY` in the shell where you start MiMo. Run `mimo mcp list` to check the connection status, then ask the agent to search the web using Ateve to verify the setup.
 </details>
 
 ---

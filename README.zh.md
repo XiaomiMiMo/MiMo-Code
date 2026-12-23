@@ -142,7 +142,7 @@ mimo attach http://127.0.0.1:4096
 }
 ```
 
-只保留需要的搜索服务。使用 Ateve 时，先在启动 MiMo 的终端设置 `ATEVE_API_KEY`。运行 `mimo mcp` 检查连接，再确认 `ateve_web_search` 是否可用。
+只保留需要的搜索服务，避免重复启用同类工具。使用 Ateve 时，先在启动 MiMo 的终端设置环境变量 `ATEVE_API_KEY`。运行 `mimo mcp list` 检查连接状态，然后让 Agent 使用 Ateve 执行一次联网搜索，验证配置是否生效。
 </details>
 
 ---
