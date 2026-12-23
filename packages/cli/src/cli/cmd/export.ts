@@ -209,7 +209,7 @@ export function captureExportData(sessionID: SessionID) {
         })),
       queue: QueueSync.capture(sessionID, tx),
     }
-  })
+  }, { behavior: "deferred" })
 }
 
 export function sanitize(data: ReturnType<typeof captureExportData>) {
