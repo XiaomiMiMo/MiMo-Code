@@ -130,6 +130,11 @@ To let the agent search the web, either set `MIMOCODE_ENABLE_EXA=1` to enable th
       "url": "https://mcp.tavily.com/mcp/",
       "headers": { "Authorization": "Bearer {env:TAVILY_API_KEY}" }
     },
+    "ateve": {
+      "type": "remote",
+      "url": "https://mcp.ateve.ai/mcp",
+      "headers": { "Authorization": "Bearer {env:ATEVE_API_KEY}" }
+    },
     // Volcengine Doubao Search (needs uv with Python 3.12/3.13;
     // key from https://console.volcengine.com/search-infinity/api-key)
     "doubao-search": {
@@ -141,7 +146,7 @@ To let the agent search the web, either set `MIMOCODE_ENABLE_EXA=1` to enable th
 }
 ```
 
-Run `mimo mcp` to check that the server connects.
+Run `mimo mcp` to check that the server connects. For Ateve, set `ATEVE_API_KEY` in the shell before starting MiMo and look for `ateve_web_search` after connecting. Keep only the search entries you need to avoid duplicate tools.
 </details>
 
 ---
