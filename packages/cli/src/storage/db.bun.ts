@@ -1,7 +1,7 @@
 import { Database } from "bun:sqlite"
 import { drizzle } from "drizzle-orm/bun-sqlite"
 import type { SQL } from "drizzle-orm"
-import { isBenignRollbackCleanupError } from "./sqlite-tx"
+import { enterJsTransaction, isBenignRollbackCleanupError, leaveJsTransaction } from "./sqlite-tx"
 
 export function init(path: string) {
   const sqlite = new Database(path, { create: true })
@@ -38,9 +38,11 @@ export function init(path: string) {
       }
     }
     guardDepth++
+    enterJsTransaction(sqlite)
     try {
       return rawTransaction(transaction, config)
     } finally {
+      leaveJsTransaction(sqlite)
       guardDepth--
       if (guardDepth === 0 && originalRun) {
         session.run = originalRun

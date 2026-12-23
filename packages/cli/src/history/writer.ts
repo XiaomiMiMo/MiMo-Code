@@ -56,6 +56,7 @@ type TimerKind = "none" | "debounce" | "immediate" | "backoff"
 export function createWriterScheduler<TJob>(deps: {
   commit: (jobs: readonly TJob[]) => "ok" | "busy"
   canFlush: () => boolean
+  canFlushOnClose?: () => boolean
   debounceMs?: number
   maxBatch?: number
   maxBusyRetries?: number
@@ -66,6 +67,7 @@ export function createWriterScheduler<TJob>(deps: {
   const maxBatch = deps.maxBatch ?? MAX_BATCH
   const maxBusyRetries = deps.maxBusyRetries ?? MAX_BUSY_RETRIES
   const busyBackoffMs = deps.busyBackoffMs ?? BUSY_BACKOFF_MS
+  const canFlushOnClose = deps.canFlushOnClose ?? deps.canFlush
 
   const pending = new Map<string, TJob>()
   let timer: ReturnType<typeof setTimeout> | undefined
@@ -106,11 +108,12 @@ export function createWriterScheduler<TJob>(deps: {
     timer.unref()
   }
 
-  const flush = (opts: { drainAll?: boolean; allowReschedule?: boolean } = {}) => {
+  const flush = (opts: { drainAll?: boolean; allowReschedule?: boolean; closing?: boolean } = {}) => {
     const drainAll = opts.drainAll === true
     const allowReschedule = opts.allowReschedule !== false
+    const allowed = opts.closing ? canFlushOnClose() : deps.canFlush()
     clearTimer()
-    if (pending.size === 0 || !deps.canFlush()) return
+    if (pending.size === 0 || !allowed) return
     const batchEntries: Array<[string, TJob]> = []
     for (const entry of pending.entries()) {
       batchEntries.push(entry)
@@ -152,8 +155,8 @@ export function createWriterScheduler<TJob>(deps: {
   }
 
   const onBeforeClose = () => {
-    // Best-effort single drain while DB is open; never arm a retry timer that would reopen DB after close().
-    flush({ drainAll: true, allowReschedule: false })
+    // Best-effort single drain while DB is open; never arm a retry timer or reopen a closed DB.
+    flush({ drainAll: true, allowReschedule: false, closing: true })
   }
 
   const onResume = () => {
@@ -165,7 +168,7 @@ export function createWriterScheduler<TJob>(deps: {
 
   const dispose = () => {
     disposed = true
-    flush({ drainAll: true, allowReschedule: false })
+    flush({ drainAll: true, allowReschedule: false, closing: true })
   }
 
   return {
@@ -195,7 +198,10 @@ export const layer: Layer.Layer<Service, never, Bus.Service> = Layer.effect(
         const resolver = makeResolver()
         const scheduler = createWriterScheduler<WriterJob>({
           commit: (jobs) => commitBatch(jobs, resolver),
-          canFlush: () => !Database.isSuspended() && Database.Client.isLoaded(),
+          // Normal and onResume flushes must allow lazy Database.Client() open after Client.reset().
+          canFlush: () => !Database.isSuspended(),
+          // Close/dispose must never reopen an already-closed handle.
+          canFlushOnClose: () => !Database.isSuspended() && Database.Client.isLoaded(),
           onDropBusy: (count) => log.warn("write batch dropped after repeated busy locks", { count }),
         })
 

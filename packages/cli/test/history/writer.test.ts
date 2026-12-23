@@ -390,4 +390,52 @@ describe("History.Writer", () => {
     )
     expect(outcome).toBe("busy")
   })
+
+  it.live("flushes writes buffered during real Database.suspend() upon Database.resume() even while Client.isLoaded() is false", () =>
+    provideTmpdirInstance(() =>
+      Effect.gen(function* () {
+        const writer = yield* Writer.Service
+        const bus = yield* Bus.Service
+        yield* writer.init()
+
+        // Ensure DB is initialized, then suspend (resets Database.Client so isLoaded() === false).
+        Database.Client()
+        Database.suspend()
+        try {
+          expect(Database.isSuspended()).toBe(true)
+          expect(Database.Client.isLoaded()).toBe(false)
+
+          const sessionID = SessionID.descending()
+          yield* bus.publish(MessageV2.Event.PartUpdated, {
+            sessionID: sessionID as any,
+            part: {
+              id: "prt_after_resume",
+              sessionID,
+              messageID: "msg_after_resume",
+              type: "text",
+              text: "flushed_after_real_resume_needle",
+            } as any,
+            time: 777,
+          })
+          // Wait past debounce window while suspended: DB must remain closed and unloaded.
+          yield* Effect.sleep("120 millis")
+          expect(Database.Client.isLoaded()).toBe(false)
+
+          // Resume clears suspended without eagerly opening Database.Client();
+          // onResume must lazily open the DB and flush the buffered part into history_fts.
+          Database.resume()
+          expect(Database.Client.isLoaded()).toBe(false)
+          yield* Effect.sleep("120 millis")
+
+          expect(Database.Client.isLoaded()).toBe(true)
+          const row = Database.use((db) =>
+            db.select().from(HistoryFtsTable).where(eq(HistoryFtsTable.part_id, "prt_after_resume")).get(),
+          )
+          expect(row?.body).toBe("flushed_after_real_resume_needle")
+        } finally {
+          if (Database.isSuspended()) Database.resume()
+        }
+      }),
+    ),
+  )
 })

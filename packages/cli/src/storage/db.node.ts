@@ -4,9 +4,11 @@ import { NodeSQLiteTransaction } from "drizzle-orm/node-sqlite/session"
 import { sql, type SQL } from "drizzle-orm"
 import {
   collectErrorMessage,
+  enterJsTransaction,
   getDriverTransactionState,
   isBenignRollbackCleanupError,
   isSqliteConnectionInTransaction,
+  leaveJsTransaction,
   setTrackedManualTransaction,
 } from "./sqlite-tx"
 
@@ -107,6 +109,7 @@ export function init(path: string) {
   session.transaction = (transaction, config = {}) => {
     const alreadyActive = inTransaction()
     guardDepth++
+    enterJsTransaction(sqlite)
     try {
       if (alreadyActive) {
         return runDowngradedSavepoint(transaction)
@@ -120,13 +123,14 @@ export function init(path: string) {
       } catch (err) {
         // Fallback for Node < 22.16 when a manual transaction was opened via raw sqlite.exec("BEGIN"):
         // rawTransaction fails on `begin` before the callback runs, so downgrading to a savepoint is safe.
+        // Do NOT latch MANUAL_TX_STATE here because raw sqlite.exec("COMMIT") is not intercepted.
         if (!callbackEntered && isBeginWithinTransactionError(err)) {
-          setTrackedManualTransaction(sqlite, true)
           return runDowngradedSavepoint(transaction)
         }
         throw err
       }
     } finally {
+      leaveJsTransaction(sqlite)
       guardDepth--
     }
   }

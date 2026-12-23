@@ -1,9 +1,11 @@
 const MANUAL_TX_STATE = Symbol("mimo.sqliteManualTx")
+const JS_TX_DEPTH = Symbol("mimo.sqliteJsTxDepth")
 
 type TrackedSqlite = {
   isTransaction?: boolean
   inTransaction?: boolean
   [MANUAL_TX_STATE]?: boolean
+  [JS_TX_DEPTH]?: number
 }
 
 type DbWithClient = {
@@ -56,16 +58,32 @@ export function setTrackedManualTransaction(client: unknown, active: boolean): v
   }
 }
 
+export function enterJsTransaction(client: unknown): void {
+  if (typeof client === "object" && client !== null) {
+    const tracked = client as TrackedSqlite
+    tracked[JS_TX_DEPTH] = (tracked[JS_TX_DEPTH] ?? 0) + 1
+  }
+}
+
+export function leaveJsTransaction(client: unknown): void {
+  if (typeof client === "object" && client !== null) {
+    const tracked = client as TrackedSqlite
+    tracked[JS_TX_DEPTH] = Math.max(0, (tracked[JS_TX_DEPTH] ?? 0) - 1)
+  }
+}
+
 /**
  * Detect whether a Drizzle SQLite DB/transaction or underlying driver client is already inside
- * an active SQLite transaction across bun:sqlite (`inTransaction`), node:sqlite >= 22.16
- * (`isTransaction`), and older Node 22.5-22.15 fallback tracking (`MANUAL_TX_STATE`).
+ * an active SQLite transaction across JS transaction frames (including after a mid-transaction
+ * SQLite auto-abort before the outermost frame exits), bun:sqlite (`inTransaction`),
+ * node:sqlite >= 22.16 (`isTransaction`), and older Node 22.5-22.15 fallback tracking (`MANUAL_TX_STATE`).
  */
 export function isSqliteConnectionInTransaction(dbOrClient: unknown): boolean {
   if (typeof dbOrClient !== "object" || dbOrClient === null) return false
   const asDb = dbOrClient as DbWithClient
   if (asDb.nestedIndex !== undefined) return true
   const client = asDb.$client ?? (dbOrClient as TrackedSqlite)
+  if ((client[JS_TX_DEPTH] ?? 0) > 0) return true
   if (typeof client.isTransaction === "boolean") return client.isTransaction
   if (typeof client.inTransaction === "boolean") return client.inTransaction
   return client[MANUAL_TX_STATE] === true
