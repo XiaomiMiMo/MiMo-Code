@@ -398,9 +398,8 @@ export const layer: Layer.Layer<Service, never, Bus.Service> = Layer.effect(
             eq(InboxTable.epoch, epoch),
           )).returning().all()
           if (rows.length === 0) return undefined
-          // Registered inside the transaction so no reconciliation can run between the
-          // commit and the registration; a rollback leaves an entry that settling removes.
-          liveClaimRuns.add(claimRunKey(lane.sessionID, lane.agentID, runId))
+          // Register after commit, before sync observers can reconcile the claim.
+          Database.effect(() => liveClaimRuns.add(claimRunKey(lane.sessionID, lane.agentID, runId)))
           InboxSync.record({ sessionID: lane.sessionID, receipts: rows })
           return {
             receipts: rows.map(toReceipt).sort((a, b) => a.id.localeCompare(b.id)),

@@ -3,6 +3,8 @@ import { spawnSync } from "node:child_process"
 import { Effect, Layer } from "effect"
 import { Database } from "../../src/storage"
 import { HistoryFtsTable } from "../../src/history/fts.sql"
+import { DROP_FTS_TRIGGERS, MIGRATION_VERSION, migrateIndexBatch } from "../../src/history/migration-batch"
+import { stopIndexMigration } from "../../src/history/migration"
 import { MessageTable, PartTable, SessionTable } from "../../src/session/session.sql"
 import { ProjectTable } from "../../src/project/project.sql"
 import { History } from "../../src/history"
@@ -84,6 +86,37 @@ describe("History.search", () => {
           db.close()
         `], { cwd: new URL("../../", import.meta.url), input: JSON.stringify({ query, project }), encoding: "utf8", timeout: 10000 })
         expect(result.status, result.stderr).toBe(0)
+      }),
+    ),
+  )
+
+  it.live("a search failure during triggerless migration returns no hits without replaying MATCH", () =>
+    provideTmpdirInstance(() =>
+      Effect.gen(function* () {
+        const svc = yield* History.Service
+        const db = Database.Client()
+        stopIndexMigration(db)
+        const client = db.$client
+        client.exec(`INSERT OR REPLACE INTO history_index_migration(version, phase, cursor, fts_end, part_end)
+          VALUES (${MIGRATION_VERSION}, 'finalize', 0, 0, 0)`)
+        client.exec(DROP_FTS_TRIGGERS.join(";"))
+        const prepare = client.prepare.bind(client)
+        let attempts = 0
+        const capture = spyOn(client, "prepare").mockImplementation((sql, ...args) => {
+          if (sql.includes("history_fts_idx MATCH")) {
+            attempts++
+            throw new Error('fts5: checksum mismatch for table "history_fts_idx"')
+          }
+          return prepare(sql, ...args)
+        })
+        try {
+          expect(yield* svc.search({ query: "needle", scope: "global" })).toEqual([])
+          expect(attempts).toBe(1)
+        } finally {
+          capture.mockRestore()
+          stopIndexMigration(db)
+          migrateIndexBatch(db)
+        }
       }),
     ),
   )

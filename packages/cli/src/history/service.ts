@@ -148,8 +148,8 @@ export const layer = Layer.effect(
         if (!isHistoryFtsCorruption(error)) throw error
         const db = Database.Client()
         const healed = getHistoryFtsRecovery(db, { onScheduleMigration: startIndexMigration }).recover(db, error)
+        if (healed.status === HistoryFtsHealStatus.DeferredToMigration || healed.status === HistoryFtsHealStatus.ScheduledFinalize) return []
         if (!healed.healed) throw error
-        if (healed.status !== HistoryFtsHealStatus.Rebuilt) return []
         rows = runQuery()
       }
       const seen = new Set<string>()

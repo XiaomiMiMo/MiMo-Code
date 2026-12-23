@@ -30,7 +30,6 @@ const PROCESS_INSTANCE_ID = randomUUID()
  */
 export function sweepAbandonedZombies(): void {
   const cutoff = Date.now() - DEFAULT_LIVENESS_ABANDON_MS
-  // Keep this a top-level transaction; Database.use would bypass its boundary.
   Database.transaction((tx) => {
     tx.update(ActorRegistryTable)
       .set({

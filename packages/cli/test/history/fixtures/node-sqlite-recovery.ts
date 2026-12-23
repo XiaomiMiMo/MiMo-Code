@@ -1,3 +1,5 @@
+import assert from "node:assert/strict"
+import { DatabaseSync } from "node:sqlite"
 import { init } from "../../../src/storage/db.node"
 import { recoverCorruptedFtsIndexes, withFtsRecovery } from "../../../src/storage/fts-recovery"
 import { createHistoryFtsRecovery, HistoryFtsHealStatus, isHistoryFtsCorruption } from "../../../src/history/recovery"
@@ -5,6 +7,44 @@ import { upsertHistoryBody } from "../../../src/history/chunk-write"
 
 const dbPath = process.argv[2]
 if (!dbPath) throw new Error("dbPath required")
+
+// Node 22.5–22.15 lacks the non-configurable isTransaction getter. Keep native SQLite methods bound.
+const legacy = new DatabaseSync(":memory:")
+const legacyDb = init(
+  new Proxy(legacy, {
+    get(target, key) {
+      if (key === "isTransaction") return undefined
+      const value = Reflect.get(target, key)
+      return typeof value === "function" ? value.bind(target) : value
+    },
+  }),
+)
+const corruption = new Error('fts5: corruption found reading blob 1 from table "history_fts_idx"')
+let attempts = 0
+let heals = 0
+const recover = () => {
+  heals++
+  return true
+}
+const attempt = (error: Error) => legacyDb.transaction(() => {
+  attempts++
+  if (!heals) throw error
+})
+legacy.exec("BEGIN")
+assert.throws(() => withFtsRecovery(legacyDb, () => attempt(corruption), recover), (error) => error === corruption)
+assert.equal(attempts, 1)
+assert.equal(heals, 0)
+assert.equal(
+  recoverCorruptedFtsIndexes(legacyDb, corruption, [
+    { table: "history_fts_idx", canProbe: () => true, recover: () => ({ healed: true }) },
+  ]),
+  false,
+)
+legacy.exec("ROLLBACK")
+withFtsRecovery(legacyDb, () => attempt(new Error(corruption.message)), recover)
+assert.equal(attempts, 3)
+assert.equal(heals, 1)
+legacy.close()
 
 const db = init(dbPath)
 const sqlite = db.$client
@@ -55,6 +95,8 @@ withFtsRecovery(db, write, (client, error) => {
   return recoverCorruptedFtsIndexes(client, error, [
     {
       table: "history_fts_idx",
+      // The real driver names this index; the anonymous probe must not be necessary.
+      canProbe: () => false,
       recover(target, cause) {
         const result = recovery.recover(target as never, cause)
         if (!result.healed || result.status !== HistoryFtsHealStatus.Rebuilt) {

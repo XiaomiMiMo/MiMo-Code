@@ -25,7 +25,7 @@ export enum HistoryFtsHealStatus {
 export type HistoryFtsHealResult =
   | { healed: false; status: HistoryFtsHealStatus.NotCorruption | HistoryFtsHealStatus.InFlight | HistoryFtsHealStatus.Cooldown }
   | { healed: false; status: HistoryFtsHealStatus.Failed; error: unknown }
-  | { healed: true; status: HistoryFtsHealStatus.DeferredToMigration }
+  | { healed: boolean; status: HistoryFtsHealStatus.DeferredToMigration }
   | { healed: true; status: HistoryFtsHealStatus.Rebuilt; rows: number }
   | { healed: true; status: HistoryFtsHealStatus.ScheduledFinalize; rows: number }
 
@@ -36,7 +36,7 @@ export interface HistoryFtsRecoveryOptions extends FtsRecoveryGuardOptions {
 
 export const isHistoryFtsCorruption = isFtsCorruptionError
 
-function hasActiveHistoryFtsTriggers(db: ReturnType<typeof Database.Client>): boolean {
+function hasActiveHistoryFtsTriggers(db: Database.TxOrDb): boolean {
   const row = db.get<{ present?: number }>(
     sql`SELECT 1 AS present FROM sqlite_master WHERE type = 'trigger' AND name IN ('history_fts_ai', 'history_fts_ad', 'history_fts_au') LIMIT 1`,
   )
@@ -45,11 +45,19 @@ function hasActiveHistoryFtsTriggers(db: ReturnType<typeof Database.Client>): bo
 
 export function createHistoryFtsRecovery(options: HistoryFtsRecoveryOptions = {}) {
   const guard = createFtsRecoveryGuard(options)
-  const syncRebuildRowLimit = options.syncRebuildRowLimit ?? DEFAULT_FTS_SYNC_REBUILD_ROW_LIMIT
+  let syncRebuildRowLimit = options.syncRebuildRowLimit ?? DEFAULT_FTS_SYNC_REBUILD_ROW_LIMIT
   let onScheduleMigration = options.onScheduleMigration
 
   function setOptions(next: HistoryFtsRecoveryOptions) {
     onScheduleMigration ??= next.onScheduleMigration
+    if (next.syncRebuildRowLimit !== undefined) syncRebuildRowLimit = next.syncRebuildRowLimit
+  }
+
+  function canProbe(db: ReturnType<typeof Database.Client>) {
+    if (guard.isInFlight() || guard.isInCooldown()) return false
+    const state = db.select().from(State).where(eq(State.version, MIGRATION_VERSION)).get()
+    if (state && state.phase !== "done" && !hasActiveHistoryFtsTriggers(db)) return false
+    return db.get(sql`SELECT 1 FROM ${HistoryFtsTable} LIMIT 1 OFFSET ${syncRebuildRowLimit}`) == null
   }
 
   function recover(db: ReturnType<typeof Database.Client>, error: unknown): HistoryFtsHealResult {
@@ -60,48 +68,28 @@ export function createHistoryFtsRecovery(options: HistoryFtsRecoveryOptions = {}
       return { healed: false, status: HistoryFtsHealStatus.InFlight }
     }
 
-    // Check active migration state BEFORE cooldown so searches/writes during an unfinished
-    // v8 migration or ScheduledFinalize keep receiving DeferredToMigration instead of falling
-    // into Cooldown and re-throwing fts5: corrupt.
-    try {
-      const pendingState = db.select().from(State).where(eq(State.version, MIGRATION_VERSION)).get()
-      if (pendingState && pendingState.phase !== "done") {
-        // Read-only probe first so concurrent searches during finalize never wait on a write lock
-        // or bump schema_cookie when triggers have already been dropped.
-        if (hasActiveHistoryFtsTriggers(db)) {
-          try {
-            db.transaction(
-              (tx) => {
-                rawExec(tx, DROP_FTS_TRIGGERS)
-              },
-              { behavior: "immediate" },
-            )
-          } catch (dropError) {
-            // Triggers are still installed, so retrying a write immediately would hit the same
-            // corrupt trigger again; report Failed instead of falsely claiming healed: true.
-            onScheduleMigration?.(db)
-            return { healed: false, status: HistoryFtsHealStatus.Failed, error: dropError }
-          }
-        }
-        onScheduleMigration?.(db)
-        return { healed: true, status: HistoryFtsHealStatus.DeferredToMigration }
-      }
-    } catch {
-      /* fall through to full recovery path */
-    }
-
-    if (guard.isInCooldown()) {
-      return { healed: false, status: HistoryFtsHealStatus.Cooldown }
-    }
-
+    let pending = false
     guard.begin()
     try {
+      // Searches may return an empty result during migration, but a write needs an actual repair to retry.
+      const before = db.select().from(State).where(eq(State.version, MIGRATION_VERSION)).get()
+      pending = !!before && before.phase !== "done"
+      if (pending && !hasActiveHistoryFtsTriggers(db)) {
+        onScheduleMigration?.(db)
+        return { healed: false, status: HistoryFtsHealStatus.DeferredToMigration }
+      }
+      if (!pending && guard.isInCooldown()) {
+        return { healed: false, status: HistoryFtsHealStatus.Cooldown }
+      }
+
       const outcome = db.transaction(
         (tx) => {
+          // Another connection may have completed migration while we waited for the writer lock.
           const state = tx.select().from(State).where(eq(State.version, MIGRATION_VERSION)).get()
           if (state && state.phase !== "done") {
-            rawExec(tx, DROP_FTS_TRIGGERS)
-            return { kind: "deferred" as const, rows: 0 }
+            const active = hasActiveHistoryFtsTriggers(tx)
+            if (active) rawExec(tx, DROP_FTS_TRIGGERS)
+            return { kind: "deferred" as const, changed: active }
           }
 
           const countRow = tx.select({ n: sql<number>`count(*)` }).from(HistoryFtsTable).get()
@@ -128,7 +116,7 @@ export function createHistoryFtsRecovery(options: HistoryFtsRecoveryOptions = {}
       if (outcome.kind === "deferred") {
         guard.recordSuccess(false)
         onScheduleMigration?.(db)
-        return { healed: true, status: HistoryFtsHealStatus.DeferredToMigration }
+        return { healed: outcome.changed, status: HistoryFtsHealStatus.DeferredToMigration }
       }
       if (outcome.kind === "scheduled") {
         guard.recordSuccess(false)
@@ -140,13 +128,14 @@ export function createHistoryFtsRecovery(options: HistoryFtsRecoveryOptions = {}
       return { healed: true, status: HistoryFtsHealStatus.Rebuilt, rows: outcome.rows }
     } catch (healError) {
       guard.recordFailure()
+      if (pending) onScheduleMigration?.(db)
       return { healed: false, status: HistoryFtsHealStatus.Failed, error: healError }
     } finally {
       guard.end()
     }
   }
 
-  return { recover, setOptions, reset: guard.reset }
+  return { canProbe, recover, setOptions, reset: guard.reset }
 }
 
 export const getHistoryFtsRecovery = perConnectionRecovery(createHistoryFtsRecovery)

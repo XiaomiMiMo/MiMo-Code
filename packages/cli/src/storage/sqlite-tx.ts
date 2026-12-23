@@ -1,5 +1,14 @@
 const MANUAL_TX_STATE = Symbol("mimo.sqliteManualTx")
 const JS_TX_DEPTH = Symbol("mimo.sqliteJsTxDepth")
+const externalTransactionErrors = new WeakSet<object>()
+
+export function markExternalTransactionError(error: unknown): void {
+  if (typeof error === "object" && error !== null) externalTransactionErrors.add(error)
+}
+
+export function isExternalTransactionError(error: unknown): boolean {
+  return typeof error === "object" && error !== null && externalTransactionErrors.has(error)
+}
 
 type TrackedSqlite = {
   isTransaction?: boolean

@@ -9,6 +9,7 @@ import {
   isBenignRollbackCleanupError,
   isSqliteConnectionInTransaction,
   leaveJsTransaction,
+  markExternalTransactionError,
   setTrackedManualTransaction,
 } from "./sqlite-tx"
 
@@ -27,8 +28,8 @@ function trackManualTransactionSql(sqlite: DatabaseSync, sqlText: string): void 
   }
 }
 
-export function init(path: string) {
-  const sqlite = new DatabaseSync(path)
+export function init(source: string | DatabaseSync) {
+  const sqlite = typeof source === "string" ? new DatabaseSync(source) : source
   const db = drizzle({ client: sqlite })
   // Two Drizzle node-sqlite safeguards:
   // 1) When an outer manual SQLite transaction (e.g. JsonMigration's `BEGIN TRANSACTION`) is
@@ -123,9 +124,14 @@ export function init(path: string) {
       } catch (err) {
         // Fallback for Node < 22.16 when a manual transaction was opened via raw sqlite.exec("BEGIN"):
         // rawTransaction fails on `begin` before the callback runs, so downgrading to a savepoint is safe.
-        // Do NOT latch MANUAL_TX_STATE here because raw sqlite.exec("COMMIT") is not intercepted.
+        // Mark the failure, not the connection: raw COMMIT/ROLLBACK bypasses session.run.
         if (!callbackEntered && isBeginWithinTransactionError(err)) {
-          return runDowngradedSavepoint(transaction)
+          try {
+            return runDowngradedSavepoint(transaction)
+          } catch (error) {
+            markExternalTransactionError(error)
+            throw error
+          }
         }
         throw err
       }

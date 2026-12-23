@@ -21,7 +21,7 @@ import { startMemoryIndexMigration, stopMemoryIndexMigration } from "../memory/m
 import { getMemoryFtsRecovery } from "../memory/recovery"
 import { startAttachmentBlobMigration, stopAttachmentBlobMigration } from "../session/attachment-blob-migration"
 import { recoverCorruptedFtsIndexes, withFtsRecovery, type FtsRecoveryTarget } from "./fts-recovery"
-import { isSqliteConnectionInTransaction } from "./sqlite-tx"
+import { getDriverTransactionState } from "./sqlite-tx"
 
 declare const MIMOCODE_MIGRATIONS: { sql: string; timestamp: number; name: string }[] | undefined
 
@@ -177,10 +177,16 @@ function runResumeHooks() {
 
 type LoadedClient = ReturnType<typeof Client>
 
-function stopBackgroundMigrations(db: LoadedClient) {
+const changeCount = lazy(() => Client().$client.prepare<{ n: number }, []>("SELECT total_changes() AS n"))
+
+function releaseClientResources(db: LoadedClient) {
   stopMemoryIndexMigration(db)
   stopIndexMigration(db)
   stopAttachmentBlobMigration(db)
+  if (changeCount.isLoaded()) {
+    changeCount().finalize?.()
+    changeCount.reset()
+  }
 }
 
 function checkpointWal(db: LoadedClient, mode: "PASSIVE" | "TRUNCATE") {
@@ -201,7 +207,7 @@ export function close(options?: { suspend?: boolean }) {
   }
   if (!Client.isLoaded()) return
   const db = Client()
-  stopBackgroundMigrations(db)
+  releaseClientResources(db)
   try {
     checkpointWal(db, "PASSIVE")
   } catch (error) {
@@ -221,7 +227,7 @@ export function suspend(): { closed: boolean } {
   if (!Client.isLoaded()) return { closed: false }
   const db = Client()
   try {
-    stopBackgroundMigrations(db)
+    releaseClientResources(db)
     const checkpoint = checkpointWal(db, "TRUNCATE")
     if (checkpoint && typeof checkpoint.busy === "number" && checkpoint.busy !== 0) {
       throw new Error(`sqlite wal_checkpoint busy (${checkpoint.busy})`)
@@ -247,13 +253,18 @@ export function isSuspended(): boolean {
 
 export type TxOrDb = Transaction | Client
 
-type DbContext = { tx: TxOrDb; effects: (() => unknown)[] }
+type DbContext = {
+  tx: TxOrDb
+  effects: (() => unknown)[]
+  autocommit?: { before: number | undefined; startedTransaction: boolean }
+}
 type TransactionOptions = { behavior?: "deferred" | "immediate" | "exclusive" }
 
 const ctx = LocalContext.create<DbContext>("database")
 const ftsRecoveryTargets: readonly FtsRecoveryTarget<LoadedClient>[] = [
   {
     table: "history_fts_idx",
+    canProbe: (db) => getHistoryFtsRecovery(db).canProbe(db),
     recover(db, error) {
       const result = getHistoryFtsRecovery(db, { onScheduleMigration: startIndexMigration }).recover(db, error)
       if (result.status === HistoryFtsHealStatus.Failed) {
@@ -266,6 +277,7 @@ const ftsRecoveryTargets: readonly FtsRecoveryTarget<LoadedClient>[] = [
   },
   {
     table: "memory_fts_idx",
+    canProbe: (db) => getMemoryFtsRecovery(db).canProbe(db),
     recover: (db, error) => getMemoryFtsRecovery(db).recover(db, error),
   },
 ]
@@ -282,29 +294,40 @@ function currentContext() {
 function run<T>(callback: (tx: TxOrDb) => T, options?: TransactionOptions): T {
   if (suspended) throw new DatabaseSuspendedError()
   const current = currentContext()
-  if (current) return callback(current.tx)
+  if (current) {
+    if (!options || !current.autocommit) return callback(current.tx)
+    // A transaction inside use() owns its lock mode, retry and commit. Never replay it from the caller.
+    current.autocommit.startedTransaction = true
+  }
 
   const db = Client()
+  const autocommit = options ? undefined : {
+    before: getDriverTransactionState(db) === false ? changeCount().get()?.n : undefined,
+    startedTransaction: false,
+  }
   const invoke = (tx: TxOrDb) => {
     const effects: DbContext["effects"] = []
-    const result = ctx.provide({ tx, effects }, () => callback(tx))
+    const result = ctx.provide({ tx, effects, autocommit }, () => callback(tx))
     return { result, effects }
   }
-  const attempt = () => {
-    // Even use() can contain several statements. A retry must not replay an already committed prefix.
-    if (!options && isSqliteConnectionInTransaction(db)) return invoke(db)
-    return db.transaction(options ? InstanceState.bind(invoke) : invoke, options)
-  }
-  const { result, effects } = withFtsRecovery(db, attempt, (client, error) =>
-    recoverCorruptedFtsIndexes(client, error, ftsRecoveryTargets),
-  )
+  const attempt = () => options ? db.transaction(InstanceState.bind(invoke), options) : invoke(db)
+  const { result, effects } = withFtsRecovery(db, attempt, (client, error) => {
+    // total_changes() is connection-local and does not pin a WAL snapshot. If prior writes are
+    // possible, or the driver cannot prove autocommit, preserve the original failure instead.
+    if (!Client.isLoaded() || Client() !== client) return false
+    if (autocommit) {
+      if (autocommit.startedTransaction || autocommit.before == null) return false
+      if (autocommit.before !== changeCount().get()?.n) return false
+    }
+    return recoverCorruptedFtsIndexes(client, error, ftsRecoveryTargets)
+  })
   for (const effect of effects) void effect()
   return result
 }
 
 type NotPromise<T> = T extends Promise<unknown> ? never : T
 
-/** Synchronous work may be retried once. Queue non-database side effects with effect(). */
+/** Autocommit reads or a single write. Use transaction() for multi-statement writes and effect() for side effects. */
 export function use<T>(callback: (trx: TxOrDb) => NotPromise<T>): NotPromise<T> {
   return run(callback)
 }

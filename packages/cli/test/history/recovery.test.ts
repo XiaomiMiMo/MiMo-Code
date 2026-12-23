@@ -434,7 +434,7 @@ describe("History FTS5 corruption detection & self-healing", () => {
       // or bump schema_version once triggers are already dropped.
       const cookieBefore = (sqlite.prepare("PRAGMA schema_version").get() as { schema_version: number }).schema_version
       const second = recovery.recover(db as never, err)
-      expect(second.healed).toBe(true)
+      expect(second.healed).toBe(false)
       expect(second.status).toBe(HistoryFtsHealStatus.DeferredToMigration)
       expect(scheduled).toBe(2)
       const cookieAfter = (sqlite.prepare("PRAGMA schema_version").get() as { schema_version: number }).schema_version

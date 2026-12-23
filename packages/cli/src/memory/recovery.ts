@@ -74,6 +74,11 @@ export function createMemoryFtsRecovery(options: MemoryFtsRecoveryOptions = {}) 
     if (next.syncRebuildRowLimit !== undefined) syncRebuildRowLimit = next.syncRebuildRowLimit
   }
 
+  function canProbe(db: ReturnType<typeof Database.Client>) {
+    if (guard.isInFlight() || guard.isInCooldown()) return false
+    return db.get(sql`SELECT 1 FROM ${MemoryFtsTable} LIMIT 1 OFFSET ${syncRebuildRowLimit}`) == null
+  }
+
   function recover(db: ReturnType<typeof Database.Client>, error: unknown): MemoryFtsHealResult {
     if (!isMemoryFtsCorruption(error)) {
       return { healed: false, status: MemoryFtsHealStatus.NotCorruption }
@@ -125,7 +130,7 @@ export function createMemoryFtsRecovery(options: MemoryFtsRecoveryOptions = {}) 
     }
   }
 
-  return { recover, setOptions, reset: guard.reset }
+  return { canProbe, recover, setOptions, reset: guard.reset }
 }
 
 export const getMemoryFtsRecovery = perConnectionRecovery(createMemoryFtsRecovery)

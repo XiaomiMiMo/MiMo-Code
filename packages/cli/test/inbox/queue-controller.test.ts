@@ -1,5 +1,6 @@
 import { afterEach, beforeEach, describe, expect } from "bun:test"
-import { Deferred, Effect, Fiber, Layer } from "effect"
+import { Cause, Effect, Exit, Fiber, Layer } from "effect"
+import { QueueValidationError } from "../../src/inbox/sync"
 import { Bus } from "../../src/bus"
 import { Session as SessionNs } from "../../src/session"
 import { MessageID, PartID } from "../../src/session/schema"
@@ -379,6 +380,27 @@ describe("Inbox controller", () => {
         senderSessionID: foreign.id, senderActorID: "child",
       })
       expect(yield* Fiber.join(wait).pipe(Effect.timeout("5 seconds"))).toBe(4)
+    })),
+  )
+
+  it.live(
+    "claimNext registers a live run only if the claim commits",
+    provideTmpdirInstance(() => Effect.gen(function* () {
+      const sessions = yield* SessionNs.Service
+      const tq = yield* InboxController.Service
+      const session = yield* sessions.create({ title: "claim-rollback" })
+      const lane = { sessionID: session.id, agentID: "main" }
+      const receipt = yield* tq.accept({ lane, ...userMessage(session.id), type: "prompt" })
+      // SQLite accepts a fractional run ID, but sync validation rejects the updated row.
+      const exit = yield* Effect.exit(tq.claimNext(lane, 1.5))
+      expect(Exit.isFailure(exit) && Cause.squash(exit.cause)).toBeInstanceOf(QueueValidationError)
+      expect((yield* tq.getReceipt(receipt.id)).state).toBe("accepted")
+      expect(liveClaimRuns.has(claimRunKey(session.id, "main", 1.5))).toBe(false)
+
+      const claim = yield* tq.claimNext(lane, 2)
+      expect(claim?.receipts.map((r) => r.id)).toEqual([receipt.id])
+      expect(liveClaimRuns.has(claimRunKey(session.id, "main", 2))).toBe(true)
+      yield* tq.ack(lane, claim!.claimFrontier, [{ receiptId: receipt.id, outcome: "success" }], 2)
     })),
   )
 

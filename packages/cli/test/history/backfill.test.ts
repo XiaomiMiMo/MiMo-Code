@@ -435,10 +435,12 @@ it.live("database startup finishes once and directory initialization does not re
       Database.close()
       const db = Database.Client()
       for (let i = 0; i < 20; i++) startIndexMigration(db)
-      yield* Effect.sleep("1500 millis")
-      expect(
-        db.select().from(HistoryIndexMigrationTable).where(eq(HistoryIndexMigrationTable.version, MIGRATION_VERSION)).get()?.phase,
-      ).toBe("done")
+      // Each background batch rests in proportion to its measured cost; wait for convergence, not a fixed tick.
+      const phase = () => db.select().from(HistoryIndexMigrationTable)
+        .where(eq(HistoryIndexMigrationTable.version, MIGRATION_VERSION)).get()?.phase
+      const deadline = performance.now() + 4_000
+      while (phase() !== "done" && performance.now() < deadline) yield* Effect.sleep("50 millis")
+      expect(phase()).toBe("done")
       // Deliberately bypass all normal writers to detect an unwanted historical scan.
       seed(textParts(1))
       for (let i = 0; i < 3; i++) {
@@ -452,9 +454,7 @@ it.live("database startup finishes once and directory initialization does not re
       }
       yield* Effect.sleep("30 millis")
       expect(db.select().from(HistoryFtsTable).all()).toHaveLength(0)
-      expect(
-        db.select().from(HistoryIndexMigrationTable).where(eq(HistoryIndexMigrationTable.version, MIGRATION_VERSION)).get()?.phase,
-      ).toBe("done")
+      expect(phase()).toBe("done")
     }),
   ),
 )

@@ -1,13 +1,14 @@
 import { sql, type SQL } from "drizzle-orm"
 import type { Client } from "./db"
-import { isSqliteConnectionInTransaction } from "./sqlite-tx"
+import { isExternalTransactionError, isSqliteConnectionInTransaction } from "./sqlite-tx"
 
 const DEFAULT_FTS_BASE_COOLDOWN_MS = 30_000
 const DEFAULT_FTS_MAX_COOLDOWN_MS = 300_000
 export const DEFAULT_FTS_SYNC_REBUILD_ROW_LIMIT = 20_000
 
 const SQLITE_CORRUPT_VTAB = 267
-const CORRUPT_MESSAGE_RE = /^(?:SQLiteError:\s*|SQLITE_CORRUPT:\s*)?(?:fts5:\s*(?:corrupt|checksum mismatch)|SQLITE_CORRUPT_VTAB\b|database disk image is malformed)/i
+const DRIVER_PREFIX_RE = /^(?:SQLiteError|SQLITE_CORRUPT(?:_VTAB)?):\s*/i
+const CORRUPT_MESSAGE_RE = /^(?:fts5:\s*(?:corrupt|checksum mismatch)|SQLITE_CORRUPT_VTAB\b|database disk image is malformed)/i
 const FTS_TABLE_RE = /^fts5:\s*(?:corrupt|checksum mismatch).*?\btable\s+["'`]?(\w+)/i
 
 type Runner = { run: (query: SQL) => unknown }
@@ -20,6 +21,7 @@ export interface FtsRecoveryGuardOptions {
 
 export interface FtsRecoveryTarget<TDb> {
   readonly table: string
+  readonly canProbe: (db: TDb) => boolean
   readonly recover: (db: TDb, error: unknown) => { healed: boolean }
 }
 
@@ -41,10 +43,11 @@ function corruption(error: unknown): { table?: string } | undefined {
       matched = true
     }
     // Drizzle includes SQL and bound values in wrapper messages. Only SQLite's own diagnostic can name an index.
-    if (typeof rec.message === "string" && CORRUPT_MESSAGE_RE.test(rec.message)) {
-      const table = FTS_TABLE_RE.exec(rec.message)?.[1]
+    if (typeof rec.message === "string") {
+      const message = rec.message.replace(DRIVER_PREFIX_RE, "")
+      const table = FTS_TABLE_RE.exec(message)?.[1]
       if (table) return { table: table.toLowerCase() }
-      matched = true
+      if (CORRUPT_MESSAGE_RE.test(message) || /^SQLITE_CORRUPT_VTAB:/i.test(rec.message)) matched = true
     }
     cur = rec.cause
   }
@@ -138,11 +141,22 @@ export function recoverCorruptedFtsIndexes<TDb extends Runner>(
   targets: readonly FtsRecoveryTarget<TDb>[],
 ): boolean {
   const failure = corruption(error)
-  if (!failure || isSqliteConnectionInTransaction(db)) return false
+  if (!failure || isExternalTransactionError(error) || isSqliteConnectionInTransaction(db)) return false
 
   let healed = false
   for (const target of targets) {
-    if (failure.table ? target.table !== failure.table : !isFtsVirtualTableCorrupt(db, target.table)) continue
+    if (failure.table) {
+      if (target.table !== failure.table) continue
+    } else {
+      // The integrity command takes a write lock and re-tokenizes the external table.
+      try {
+        if (!target.canProbe(db)) continue
+      } catch {
+        // A busy or unreadable base table is not evidence of shadow index corruption.
+        continue
+      }
+      if (!isFtsVirtualTableCorrupt(db, target.table)) continue
+    }
     if (target.recover(db, error).healed) healed = true
   }
   return healed
@@ -163,7 +177,8 @@ export function withFtsRecovery<TDb, T>(
   try {
     return fn()
   } catch (error) {
-    if (isSqliteConnectionInTransaction(db) || !recover(db, error)) throw error
+    if (!isFtsCorruptionError(error) || isExternalTransactionError(error) || isSqliteConnectionInTransaction(db)) throw error
+    if (!recover(db, error)) throw error
     return fn()
   }
 }

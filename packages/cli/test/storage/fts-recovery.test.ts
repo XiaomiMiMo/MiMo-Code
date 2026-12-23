@@ -1,7 +1,9 @@
 // [TP-SE-R5-04] FTS5 recovery at the outermost database boundary.
-import { afterEach, beforeEach, describe, expect, test } from "bun:test"
+import { afterEach, beforeEach, describe, expect, spyOn, test } from "bun:test"
 import { Database as BunDatabase } from "bun:sqlite"
 import { drizzle } from "drizzle-orm/bun-sqlite"
+import { join } from "node:path"
+import { tmpdir } from "../fixture/fixture"
 import { Database, eq } from "../../src/storage"
 import {
   isFtsVirtualTableCorrupt,
@@ -9,9 +11,10 @@ import {
   type FtsRecoveryTarget,
 } from "../../src/storage/fts-recovery"
 import { HistoryFtsTable, HistoryIndexMigrationTable } from "../../src/history/fts.sql"
-import { MIGRATION_VERSION } from "../../src/history/migration-batch"
+import { DROP_FTS_TRIGGERS, MIGRATION_VERSION } from "../../src/history/migration-batch"
 import { getHistoryFtsRecovery, HistoryFtsHealStatus } from "../../src/history/recovery"
 import { MemoryFtsTable } from "../../src/memory/fts.sql"
+import { getMemoryFtsRecovery, MemoryFtsHealStatus } from "../../src/memory/recovery"
 import { MessageTable, PartTable, SessionTable } from "../../src/session/session.sql"
 import type { MessageV2 } from "../../src/session/message-v2"
 import { MessageID, PartID, SessionID } from "../../src/session/schema"
@@ -50,16 +53,19 @@ describe("storage/fts-recovery dispatcher", () => {
     const db = { run: () => calls.push("probe") }
     const targets = ["history_fts_idx", "memory_fts_idx"].map((table) => ({
       table,
+      canProbe: () => true,
       recover() {
         calls.push(table)
         return { healed: true }
       },
     }))
-    const err = new Error("Failed query: select * from history_fts_idx", {
-      cause: new Error('fts5: corruption found reading blob 42 from table "memory_fts_idx"'),
-    })
-    expect(recoverCorruptedFtsIndexes(db, err, targets)).toBe(true)
-    expect(calls).toEqual(["memory_fts_idx"])
+    for (const prefix of ["", "SQLiteError: ", "SQLITE_CORRUPT: ", "SQLITE_CORRUPT_VTAB: "]) {
+      const err = new Error("Failed query: select * from history_fts_idx", {
+        cause: new Error(`${prefix}fts5: corruption found reading blob 42 from table "memory_fts_idx"`),
+      })
+      expect(recoverCorruptedFtsIndexes(db, err, targets)).toBe(true)
+      expect(calls.splice(0)).toEqual(["memory_fts_idx"])
+    }
   })
 
   test("probes targets on generic malformed errors and only heals corrupted tables", () => {
@@ -82,6 +88,7 @@ describe("storage/fts-recovery dispatcher", () => {
       const recovered: string[] = []
       const targets: FtsRecoveryTarget<typeof db>[] = ["h_idx", "m_idx"].map((table) => ({
         table,
+        canProbe: () => true,
         recover() {
           recovered.push(table)
           return { healed: true }
@@ -143,7 +150,7 @@ describe("Database top-level FTS5 recovery", () => {
       text: "to be deleted",
     }
     const { id: _partId, sessionID: _partSid, messageID: _partMid, ...partData } = partInfo
-    Database.use((tx) => {
+    Database.transaction((tx) => {
       tx.insert(ProjectTable)
         .values({ id: projectID, worktree: "/tmp", sandboxes: [], time_created: now, time_updated: now })
         .run()
@@ -220,6 +227,48 @@ describe("Database top-level FTS5 recovery", () => {
     expect(() => db.$client.exec("INSERT INTO history_fts_idx(history_fts_idx) VALUES('integrity-check')")).not.toThrow()
   })
 
+  for (const mode of ["autocommit", "immediate", "exclusive"] as const) {
+    test(`Database.use preserves ${mode} semantics with a concurrent WAL writer`, async () => {
+      await using tmp = await tmpdir()
+      const file = join(tmp.path, "shared.db")
+      const peer = new BunDatabase(file, { create: true })
+      const client = Database.Client().$client
+      try {
+        peer.exec("PRAGMA journal_mode=WAL; PRAGMA busy_timeout=0; CREATE TABLE audit(n INTEGER); INSERT INTO audit VALUES (0)")
+        client.prepare("ATTACH DATABASE ? AS shared").run(file)
+        Database.use((db) => {
+          if (mode === "autocommit") {
+            expect(db.get<{ n: number }>("SELECT n FROM shared.audit")?.n).toBe(0)
+            peer.exec("UPDATE audit SET n=n+1")
+            db.run("UPDATE shared.audit SET n=n+1")
+            return
+          }
+          Database.transaction((tx) => {
+            expect(() => peer.exec("UPDATE audit SET n=n+1")).toThrow(/locked|busy/i)
+            tx.run("UPDATE shared.audit SET n=n+1")
+          }, { behavior: mode })
+        })
+        expect(peer.prepare("SELECT n FROM audit").get()).toEqual({ n: mode === "autocommit" ? 2 : 1 })
+      } finally {
+        peer.close()
+        Database.close()
+      }
+    })
+  }
+
+  test("Database.use never replays a committed prefix on an unwrapped second write", () => {
+    const db = seedMemory()
+    db.$client.exec("CREATE TEMP TABLE audit (n INTEGER); INSERT INTO audit VALUES (0)")
+    let attempts = 0
+    expect(() => Database.use((tx) => {
+      attempts++
+      tx.run("UPDATE audit SET n=n+1")
+      updateMemory(tx)
+    })).toThrow(/malformed|corrupt/i)
+    expect(attempts).toBe(1)
+    expect(db.$client.prepare("SELECT n FROM audit").get()).toEqual({ n: 1 })
+  })
+
   test("Database.use does not duplicate earlier writes or deferred effects when FTS5 fails", () => {
     const db = seedMemory()
     db.$client.exec("CREATE TEMP TABLE audit (n INTEGER); INSERT INTO audit VALUES (0)")
@@ -253,6 +302,75 @@ describe("Database top-level FTS5 recovery", () => {
     Database.use(updateMemory)
     expect(db.$client.prepare("SELECT count(*) AS n FROM sqlite_master WHERE type='trigger' AND name IN ('history_fts_ai','history_fts_ad','history_fts_au')").get()).toEqual({ n: 3 })
     expect(db.$client.prepare("SELECT count(*) AS n FROM memory_fts_idx WHERE memory_fts_idx MATCH 'updated'").get()).toEqual({ n: 1 })
+  })
+
+  test("triggerless migration drift and oversized memory never probe or replay unrelated failures", () => {
+    const db = seedMemory()
+    db.update(HistoryIndexMigrationTable)
+      .set({ phase: "repair" })
+      .where(eq(HistoryIndexMigrationTable.version, MIGRATION_VERSION))
+      .run()
+    db.$client.exec(DROP_FTS_TRIGGERS.join(";"))
+    db.$client.exec(`INSERT INTO history_fts(part_id, session_id, message_id, project_id, kind, body, body_idx, time_created)
+      VALUES ('part', 'session', 'message', 'project', 'user', 'pending', 'pending', 1)`)
+    expect(isFtsVirtualTableCorrupt(db, "history_fts_idx")).toBe(true)
+    getMemoryFtsRecovery(db, { syncRebuildRowLimit: 0 })
+    const probe = spyOn(db, "run")
+    try {
+      let writes = 0
+      expect(() => Database.use((tx) => {
+        writes++
+        updateMemory(tx)
+      })).toThrow(/malformed|corrupt/i)
+      expect(writes).toBe(1)
+      for (const text of ["database disk image is malformed", 'fts5: checksum mismatch for table "history_fts_idx"']) {
+        let attempts = 0
+        const error = new Error(text)
+        expect(() => Database.transaction(() => {
+          attempts++
+          throw error
+        })).toThrow(error)
+        expect(attempts).toBe(1)
+      }
+      expect(probe).not.toHaveBeenCalled()
+    } finally {
+      probe.mockRestore()
+    }
+  })
+
+  test("late row limits guard probes; named damage preserves per-index large-table policies", () => {
+    const db = seedMemory()
+    db.$client.exec(`INSERT INTO history_fts(part_id, session_id, message_id, project_id, kind, body, body_idx, time_created)
+      VALUES ('part', 'session', 'message', 'project', 'user', 'pending', 'pending', 1)`)
+    const history = getHistoryFtsRecovery(db)
+    const memory = getMemoryFtsRecovery(db)
+    getHistoryFtsRecovery(db, { syncRebuildRowLimit: 0 })
+    getMemoryFtsRecovery(db, { syncRebuildRowLimit: 0 })
+    const probe = spyOn(db, "run")
+    try {
+      expect(() => Database.use(updateMemory)).toThrow(/malformed|corrupt/i)
+      expect(probe).not.toHaveBeenCalled()
+    } finally {
+      probe.mockRestore()
+    }
+    expect(history.recover(db, new Error('fts5: checksum mismatch for table "history_fts_idx"')).status)
+      .toBe(HistoryFtsHealStatus.ScheduledFinalize)
+    expect(memory.recover(db, new Error('fts5: checksum mismatch for table "memory_fts_idx"')).status)
+      .toBe(MemoryFtsHealStatus.SkippedTooLarge)
+  })
+
+  test("anonymous errors skip both indexes while their guards are cooling down", () => {
+    const db = Database.Client()
+    const err = new Error("database disk image is malformed")
+    expect(getHistoryFtsRecovery(db).recover(db, err).healed).toBe(true)
+    expect(getMemoryFtsRecovery(db).recover(db, err).healed).toBe(true)
+    const probe = spyOn(db, "run")
+    try {
+      expect(() => Database.transaction(() => { throw err })).toThrow(err)
+      expect(probe).not.toHaveBeenCalled()
+    } finally {
+      probe.mockRestore()
+    }
   })
 
   test("manual transactions own recovery even after a rollback clears the driver flag", () => {
@@ -299,14 +417,17 @@ describe("Database top-level FTS5 recovery", () => {
     expect(Database.Client().select().from(MemoryFtsTable).get()?.body).toBe("original")
   })
 
-  test("errors from committed effects never retry database work", () => {
-    seedMemory()
-    const error = new Error('fts5: checksum mismatch for table "memory_fts_idx"')
-    let attempts = 0
-    expect(() => Database.transaction(() => {
-      attempts++
-      Database.effect(() => { throw error })
-    })).toThrow(error)
-    expect(attempts).toBe(1)
-  })
+  for (const outerUse of [false, true]) {
+    test(`committed effect errors never replay a transaction (outer use: ${outerUse})`, () => {
+      seedMemory()
+      const error = new Error('fts5: checksum mismatch for table "memory_fts_idx"')
+      let attempts = 0
+      const commit = () => Database.transaction(() => {
+        attempts++
+        Database.effect(() => { throw error })
+      })
+      expect(() => outerUse ? Database.use(commit) : commit()).toThrow(error)
+      expect(attempts).toBe(1)
+    })
+  }
 })
