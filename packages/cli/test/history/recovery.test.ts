@@ -3,7 +3,7 @@ import { afterEach, describe, expect, test } from "bun:test"
 import { Database as BunDatabase } from "bun:sqlite"
 import { drizzle } from "drizzle-orm/bun-sqlite"
 import { spawnSync } from "node:child_process"
-import { mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs"
+import { existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs"
 import { tmpdir } from "node:os"
 import { join } from "node:path"
 import { fileURLToPath } from "node:url"
@@ -381,8 +381,15 @@ describe("History FTS5 corruption detection & self-healing", () => {
       { cwd, encoding: "utf8" },
     )
     expect(build.status, build.stderr).toBe(0)
-    const run = spawnSync("node", [outfile, dbPath], { cwd, encoding: "utf8" })
+    const home = join(dir, "engine-home")
+    const run = spawnSync("node", [outfile, dbPath], {
+      cwd,
+      encoding: "utf8",
+      env: { ...process.env, MIMOCODE_HOME: home },
+    })
     expect(run.status, run.stderr).toBe(0)
+    // Standalone SQLite recovery must not initialize the engine's cache or log directories.
+    expect(existsSync(home)).toBe(false)
     const parsed = JSON.parse(run.stdout.trim().split("\n").filter(Boolean).pop()!)
     expect(parsed.ok).toBe(true)
     expect(parsed.firstError).toMatch(/fts5: corruption found reading blob \d+ from table "history_fts_idx"/)

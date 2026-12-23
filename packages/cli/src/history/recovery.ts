@@ -9,11 +9,8 @@ import {
   withFtsRecovery,
   type FtsRecoveryGuardOptions,
 } from "../storage/fts-recovery"
-import { Log } from "../util"
 import { HistoryFtsTable, HistoryIndexMigrationTable as State } from "./fts.sql"
 import { CREATE_FTS_TRIGGERS, DROP_FTS_TRIGGERS, MIGRATION_VERSION, rawExec } from "./migration-batch"
-
-const log = Log.create({ service: "history.recovery" })
 
 export enum HistoryFtsHealStatus {
   NotCorruption,
@@ -136,16 +133,13 @@ export function createHistoryFtsRecovery(options: HistoryFtsRecoveryOptions = {}
       if (outcome.kind === "scheduled") {
         guard.recordSuccess(false)
         onScheduleMigration?.(db)
-        log.warn("history fts index recovery scheduled for background finalize", { rows: outcome.rows })
         return { healed: true, status: HistoryFtsHealStatus.ScheduledFinalize, rows: outcome.rows }
       }
       // Short post-heal cooldown prevents a rebuild storm if underlying storage keeps corrupting immediately.
       guard.recordSuccess(true)
-      log.warn("history fts index recovered", { rows: outcome.rows })
       return { healed: true, status: HistoryFtsHealStatus.Rebuilt, rows: outcome.rows }
     } catch (healError) {
       guard.recordFailure()
-      log.warn("history fts recovery failed", { error: String(healError) })
       return { healed: false, status: HistoryFtsHealStatus.Failed, error: healError }
     } finally {
       guard.end()

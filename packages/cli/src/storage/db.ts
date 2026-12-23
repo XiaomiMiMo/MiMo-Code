@@ -15,7 +15,7 @@ import { InstanceState } from "@/effect"
 import { iife } from "@/util/iife"
 import { init } from "#db"
 import { startIndexMigration, stopIndexMigration } from "../history/migration"
-import { getHistoryFtsRecovery } from "../history/recovery"
+import { getHistoryFtsRecovery, HistoryFtsHealStatus } from "../history/recovery"
 import { migrateReplaySafe } from "./migrate-replay-safe"
 import { startMemoryIndexMigration, stopMemoryIndexMigration } from "../memory/migration"
 import { getMemoryFtsRecovery } from "../memory/recovery"
@@ -254,7 +254,15 @@ const ctx = LocalContext.create<DbContext>("database")
 const ftsRecoveryTargets: readonly FtsRecoveryTarget<LoadedClient>[] = [
   {
     table: "history_fts_idx",
-    recover: (db, error) => getHistoryFtsRecovery(db, { onScheduleMigration: startIndexMigration }).recover(db, error),
+    recover(db, error) {
+      const result = getHistoryFtsRecovery(db, { onScheduleMigration: startIndexMigration }).recover(db, error)
+      if (result.status === HistoryFtsHealStatus.Failed) {
+        log.warn("history fts recovery failed", { error: String(result.error) })
+      } else if ("rows" in result) {
+        log.warn("history fts recovery", { status: HistoryFtsHealStatus[result.status], rows: result.rows })
+      }
+      return result
+    },
   },
   {
     table: "memory_fts_idx",

@@ -2,6 +2,9 @@ import { createHash, randomBytes } from "node:crypto"
 import fs from "node:fs"
 import path from "node:path"
 import { Global } from "../global"
+import { isBlobUrl, referenceOf, SCHEME } from "./attachment-reference"
+
+export { isBlobUrl, referenceOf, SCHEME }
 
 /**
  * Content-addressed store for tool-result media that used to sit inline in
@@ -20,8 +23,6 @@ import { Global } from "../global"
  */
 export const ROOT = path.join(Global.Path.data, "attachments")
 
-export const SCHEME = "mimo-blob:"
-const REFERENCE = /^mimo-blob:\/\/([0-9a-f]{64})$/i
 const DATA_URL = /^data:([^;,]+);base64,/i
 const BASE64 = /^[a-z0-9+/]+={0,2}$/i
 
@@ -29,15 +30,6 @@ const BASE64 = /^[a-z0-9+/]+={0,2}$/i
 export function blobPath(sha256: string, root = ROOT) {
   const sha = sha256.toLowerCase()
   return path.join(root, "blobs", sha.slice(0, 2), sha.slice(2, 4), sha)
-}
-
-/** The sha256 a `mimo-blob://` reference names, or undefined for any other URL. */
-export function referenceOf(url: string) {
-  return REFERENCE.exec(url)?.[1]?.toLowerCase()
-}
-
-export function isBlobUrl(url: string) {
-  return referenceOf(url) !== undefined
 }
 
 function prepareRoot(root: string) {
