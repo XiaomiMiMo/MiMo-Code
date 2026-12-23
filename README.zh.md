@@ -125,6 +125,7 @@ mimo attach http://127.0.0.1:4096
       "url": "https://mcp.tavily.com/mcp/",
       "headers": { "Authorization": "Bearer {env:TAVILY_API_KEY}" }
     },
+    // Ateve（在 https://ateve.ai/keys 获取 API Key，每日免费 1,000 次搜索）
     "ateve": {
       "type": "remote",
       "url": "https://mcp.ateve.ai/mcp",
