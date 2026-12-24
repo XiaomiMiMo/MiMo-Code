@@ -38,7 +38,6 @@ import { Instruction } from "@/session/instruction"
 import { LLM } from "@/session/llm"
 import { LSP } from "@/lsp"
 import { MCP } from "@/mcp"
-import { McpAuth } from "@/mcp/auth"
 import { Command } from "@/command"
 import { Truncate } from "@/tool"
 import { ToolRegistry } from "@/tool"
@@ -99,7 +98,6 @@ export const AppLayer = Layer.suspend(() =>
     Instruction.defaultLayer,
     LLM.defaultLayer,
     LSP.defaultLayer,
-    McpAuth.defaultLayer,
     Truncate.defaultLayer,
     ToolRegistry.defaultLayer,
     Format.defaultLayer,

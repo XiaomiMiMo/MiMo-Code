@@ -1,4 +1,5 @@
 import { ConfigMCP } from "../config/mcp"
+import { McpOAuth } from "./remote-oauth"
 
 /** Process-local embedder connections. Never persisted to user configuration. */
 export namespace HostMcp {
@@ -8,14 +9,21 @@ export namespace HostMcp {
   let nextGen = 0
 
   export function set(input: Record<string, unknown>) {
-    const next = Object.fromEntries(Object.entries(input).map(([name, value]) => [name, ConfigMCP.Info.zod.parse(value)]))
+    const next = Object.fromEntries(
+      Object.entries(input).map(([name, value]) => [name, ConfigMCP.Info.zod.parse(value)]),
+    )
     if (JSON.stringify(entries) === JSON.stringify(next)) return
     for (const name of new Set([...Object.keys(entries), ...Object.keys(next)])) {
-      const prev = JSON.stringify(entries[name])
-      const cur = JSON.stringify(next[name])
+      const prevEntry = entries[name]
+      const nextEntry = next[name]
+      const prev = JSON.stringify(prevEntry)
+      const cur = JSON.stringify(nextEntry)
       if (prev !== cur) {
         // Content change, removal, or restore after removal → new lifecycle for this name only.
         nameGen.set(name, ++nextGen)
+        if (prevEntry?.type === "remote") {
+          void McpOAuth.configurationChanged(name, prevEntry, nextEntry).catch(() => {})
+        }
       }
     }
     entries = structuredClone(next)

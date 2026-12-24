@@ -1,12 +1,8 @@
 import { cmd } from "./cmd"
-import { Client } from "@modelcontextprotocol/sdk/client/index.js"
-import { StreamableHTTPClientTransport } from "@modelcontextprotocol/sdk/client/streamableHttp.js"
-import { UnauthorizedError } from "@modelcontextprotocol/sdk/client/auth.js"
 import * as prompts from "@clack/prompts"
 import { UI } from "../ui"
 import { MCP } from "../../mcp"
-import { McpAuth } from "../../mcp/auth"
-import { McpOAuthProvider } from "../../mcp/oauth-provider"
+import { McpOAuth, enabled as allowsOAuth, type Registration } from "../../mcp/remote-oauth"
 import { Config } from "../../config"
 import { ConfigMCP } from "../../config/mcp"
 import { Instance } from "../../project/instance"
@@ -68,7 +64,7 @@ function sourceLabel(config: Config.Info, name: string) {
 
 function oauthServers(config: Config.Info) {
   return configuredServers(config).filter(
-    (entry): entry is [string, McpRemote] => isMcpRemote(entry[1]) && entry[1].oauth !== false,
+    (entry): entry is [string, McpRemote] => allowsOAuth(entry[1]),
   )
 }
 
@@ -198,6 +194,16 @@ export const McpAuthCommand = cmd({
         describe: "name of the MCP server",
         type: "string",
       })
+      .option("registration", {
+        describe: "OAuth client registration strategy",
+        choices: ["auto", "cimd", "dcr"] as const,
+        default: "auto" as const,
+      })
+      .option("no-browser", {
+        describe: "print the authorization URL instead of opening a browser",
+        type: "boolean",
+        default: false,
+      })
       .command(McpAuthListCommand),
   async handler(args) {
     await Instance.provide({
@@ -254,7 +260,7 @@ export const McpAuthCommand = cmd({
           return
         }
 
-        if (!isMcpRemote(serverConfig) || serverConfig.oauth === false) {
+        if (!isMcpConfigured(serverConfig) || !allowsOAuth(serverConfig)) {
           prompts.log.error(`MCP server ${serverName} is not an OAuth-capable remote server`)
           prompts.outro("Done")
           return
@@ -278,10 +284,10 @@ export const McpAuthCommand = cmd({
         const spinner = prompts.spinner()
         spinner.start("Starting OAuth flow...")
 
-        // Subscribe to browser open failure events to show URL for manual opening
+        // Subscribe to browser open failure / no-browser events to show URL for manual opening
         const unsubscribe = Bus.subscribe(MCP.BrowserOpenFailed, (evt) => {
           if (evt.properties.mcpName === serverName) {
-            spinner.stop("Could not open browser automatically")
+            spinner.stop(args.noBrowser ? "Open this URL to authorize" : "Could not open browser automatically")
             prompts.log.warn("Please open this URL in your browser to authenticate:")
             prompts.log.info(evt.properties.url)
             spinner.start("Waiting for authorization...")
@@ -289,7 +295,12 @@ export const McpAuthCommand = cmd({
         })
 
         try {
-          const status = await AppRuntime.runPromise(MCP.Service.use((mcp) => mcp.authenticate(serverName)))
+          const registrationMode: Registration = args.registration ?? "auto"
+          const status = await AppRuntime.runPromise(
+            MCP.Service.use((mcp) =>
+              mcp.authenticate(serverName, registrationMode, { noBrowser: args.noBrowser === true }),
+            ),
+          )
 
           if (status.status === "connected") {
             spinner.stop("Authentication successful!")
@@ -377,10 +388,10 @@ export const McpLogoutCommand = cmd({
         UI.empty()
         prompts.intro("MCP OAuth Logout")
 
-        const credentials = await AppRuntime.runPromise(McpAuth.Service.use((auth) => auth.all()))
-        const serverNames = Object.keys(credentials)
+        const stored = McpOAuth.current().listStored()
+        const serverNames = Array.from(new Set(stored.map((item) => item.name).filter((n): n is string => Boolean(n))))
 
-        if (serverNames.length === 0) {
+        if (stored.length === 0) {
           prompts.log.warn("No MCP OAuth credentials stored")
           prompts.outro("Done")
           return
@@ -388,16 +399,16 @@ export const McpLogoutCommand = cmd({
 
         let serverName = args.name
         if (!serverName) {
+          if (serverNames.length === 0) {
+            prompts.log.warn("Stored OAuth credentials have no server name; pass a server name explicitly")
+            prompts.outro("Done")
+            return
+          }
           const selected = await prompts.select({
             message: "Select MCP server to logout",
             options: serverNames.map((name) => {
-              const entry = credentials[name]
-              const hasTokens = !!entry.tokens
-              const hasClient = !!entry.clientInfo
-              let hint = ""
-              if (hasTokens && hasClient) hint = "tokens + client"
-              else if (hasTokens) hint = "tokens"
-              else if (hasClient) hint = "client registration"
+              const entry = stored.find((item) => item.name === name)
+              const hint = entry?.hasTokens ? "tokens + client" : "client registration"
               return {
                 label: name,
                 value: name,
@@ -409,7 +420,13 @@ export const McpLogoutCommand = cmd({
           serverName = selected
         }
 
-        if (!credentials[serverName]) {
+        const hasMatch = stored.some((item) => item.name === serverName)
+        const config = await AppRuntime.runPromise(Config.Service.use((cfg) => cfg.get()))
+        const configured = config.mcp?.[serverName]
+        const authorized =
+          hasMatch ||
+          (configured && isMcpRemote(configured) && McpOAuth.current().authorized(serverName, configured))
+        if (!authorized) {
           prompts.log.error(`No credentials found for: ${serverName}`)
           prompts.outro("Done")
           return
@@ -665,34 +682,20 @@ export const McpDebugCommand = cmd({
         prompts.log.info(`URL: ${ConfigMCP.redactString(serverConfig.url)}`)
 
         // Check stored auth status
-        const { authStatus, entry } = await AppRuntime.runPromise(
-          Effect.gen(function* () {
-            const mcp = yield* MCP.Service
-            const auth = yield* McpAuth.Service
-            return {
-              authStatus: yield* mcp.getAuthStatus(serverName),
-              entry: yield* auth.get(serverName),
-            }
-          }),
-        )
+        const authStatus = await AppRuntime.runPromise(MCP.Service.use((mcp) => mcp.getAuthStatus(serverName)))
+        const grantInfo = McpOAuth.current().grantInfo(serverName, serverConfig)
         prompts.log.info(`Auth status: ${getAuthStatusIcon(authStatus)} ${getAuthStatusText(authStatus)}`)
 
-        if (entry?.tokens) {
-          prompts.log.info(`  Access token: ${entry.tokens.accessToken.substring(0, 20)}...`)
-          if (entry.tokens.expiresAt) {
-            const expiresDate = new Date(entry.tokens.expiresAt * 1000)
-            const isExpired = entry.tokens.expiresAt < Date.now() / 1000
+        if (grantInfo) {
+          if (grantInfo.issuer) prompts.log.info(`  Issuer: ${grantInfo.issuer}`)
+          if (grantInfo.clientId) prompts.log.info(`  Client ID: ${grantInfo.clientId}`)
+          if (grantInfo.expiresAt) {
+            const expiresDate = new Date(grantInfo.expiresAt)
+            const isExpired = grantInfo.expiresAt < Date.now()
             prompts.log.info(`  Expires: ${expiresDate.toISOString()} ${isExpired ? "(EXPIRED)" : ""}`)
           }
-          if (entry.tokens.refreshToken) {
+          if (grantInfo.hasRefreshToken) {
             prompts.log.info(`  Refresh token: present`)
-          }
-        }
-        if (entry?.clientInfo) {
-          prompts.log.info(`  Client ID: ${entry.clientInfo.clientId}`)
-          if (entry.clientInfo.clientSecretExpiresAt) {
-            const expiresDate = new Date(entry.clientInfo.clientSecretExpiresAt * 1000)
-            prompts.log.info(`  Client secret expires: ${expiresDate.toISOString()}`)
           }
         }
 
@@ -729,58 +732,23 @@ export const McpDebugCommand = cmd({
 
           if (response.status === 401) {
             prompts.log.warn("Server returned 401 Unauthorized")
-
-            // Try to discover OAuth metadata
-            const oauthConfig = typeof serverConfig.oauth === "object" ? serverConfig.oauth : undefined
-            const auth = await AppRuntime.runPromise(
-              Effect.gen(function* () {
-                return yield* McpAuth.Service
-              }),
-            )
-            const authProvider = new McpOAuthProvider(
-              serverName,
-              serverConfig.url,
-              {
-                clientId: oauthConfig?.clientId,
-                clientSecret: oauthConfig?.clientSecret,
-                scope: oauthConfig?.scope,
-                redirectUri: oauthConfig?.redirectUri,
-              },
-              {
-                onRedirect: async () => {},
-              },
-              auth,
-            )
-
-            prompts.log.info("Testing OAuth flow (without completing authorization)...")
-
-            // Try creating transport with auth provider to trigger discovery
-            const transport = new StreamableHTTPClientTransport(new URL(serverConfig.url), {
-              authProvider,
-            })
+            prompts.log.info("Discovering OAuth metadata (RFC 9728 / RFC 8414)...")
 
             try {
-              const client = new Client({
-                name: "mimocode-debug",
-                version: InstallationVersion,
+              const discovered = await McpOAuth.current().discoverMetadata(serverName, serverConfig, {
+                wwwAuthenticate: wwwAuth,
               })
-              await client.connect(transport)
-              prompts.log.success("Connection successful (already authenticated)")
-              await client.close()
+              prompts.log.info(`  Issuer: ${discovered.issuer}`)
+              prompts.log.info(`  Authorization endpoint: ${discovered.authorizationEndpoint}`)
+              prompts.log.info(`  Token endpoint: ${discovered.tokenEndpoint}`)
+              prompts.log.info(`  PKCE S256: ${discovered.supportsPkceS256 ? "supported" : "not advertised"}`)
+              prompts.log.info(`  CIMD: ${discovered.supportsCimd ? "supported" : "not supported"}`)
+              prompts.log.info(
+                `  DCR: ${discovered.supportsDcr ? `supported (${discovered.registrationEndpoint})` : "not supported"}`,
+              )
+              if (discovered.scope) prompts.log.info(`  Default scope: ${discovered.scope}`)
             } catch (error) {
-              if (error instanceof UnauthorizedError) {
-                prompts.log.info(`OAuth flow triggered: ${error.message}`)
-
-                // Check if dynamic registration would be attempted
-                const clientInfo = await authProvider.clientInformation()
-                if (clientInfo) {
-                  prompts.log.info(`Client ID available: ${clientInfo.client_id}`)
-                } else {
-                  prompts.log.info("No client ID - dynamic registration will be attempted")
-                }
-              } else {
-                prompts.log.error(`Connection error: ${error instanceof Error ? error.message : String(error)}`)
-              }
+              prompts.log.error(`OAuth discovery error: ${error instanceof Error ? error.message : String(error)}`)
             }
           } else if (response.status >= 200 && response.status < 300) {
             prompts.log.success("Server responded successfully (no auth required or already authenticated)")

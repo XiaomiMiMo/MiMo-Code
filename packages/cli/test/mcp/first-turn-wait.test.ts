@@ -4,12 +4,11 @@ import { expect } from "bun:test"
 import { Effect, Layer } from "effect"
 import { MCP } from "../../src/mcp"
 import { HostMcp } from "../../src/mcp/host"
-import { McpAuth } from "../../src/mcp/auth"
 import * as CrossSpawnSpawner from "../../src/effect/cross-spawn-spawner"
 import { provideTmpdirInstance } from "../fixture/fixture"
 import { testEffect } from "../lib/effect"
 
-const it = testEffect(Layer.mergeAll(MCP.defaultLayer, McpAuth.defaultLayer, CrossSpawnSpawner.defaultLayer))
+const it = testEffect(Layer.mergeAll(MCP.defaultLayer, CrossSpawnSpawner.defaultLayer))
 
 it.live("tools() returns ready servers without waiting for a slow one, which appears later", () =>
   Effect.gen(function* () {
