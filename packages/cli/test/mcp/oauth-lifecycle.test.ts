@@ -318,9 +318,13 @@ it.live("401 during tools/list resolves to needs_auth, stale clients are pruned/
       Effect.gen(function* () {
         const mcp = yield* MCP.Service
         const cfg = { type: "remote" as const, url: `${server.url.origin}/mcp`, oauth: { clientId: "client-a" } }
-        // initialize returns 200, tools/list returns 401 -> must resolve to needs_auth, not failed.
+        // initialize returns 200, tools/list returns 401 -> must resolve to needs_auth, not failed,
+        // and 2-step startAuth() must also detect the tools/list 401 and return an authorizationUrl.
         yield* mcp.add("gated", cfg)
         expect((yield* mcp.status()).gated?.status).toBe("needs_auth")
+        const gatedStart = yield* mcp.startAuth("gated")
+        expect(gatedStart.authorizationUrl).toContain(`${server.url.origin}/auth`)
+        yield* Effect.promise(() => MCP.cancelAuth("gated"))
 
         // Authenticate and verify serverTools + clients().
         expect(yield* mcp.authenticate("gated")).toEqual({ status: "connected", oauth: true })
@@ -889,6 +893,73 @@ it.live("interrupting startAuth mid-DCR releases callback lease, and disabling a
         expect(authRes.status).toBe("failed")
         expect(McpOAuth.current().authorized("disable1step", fixedCfg)).toBe(false)
         expect(McpOAuthCallback.isRunning()).toBe(false)
+
+        // 4. Stale user authenticate() failing with needs_client_registration after HostMcp takes over
+        //    mid-discovery must not overwrite the new HostMcp generation's connected status.
+        const { HostMcp } = yield* Effect.promise(() => import("../../src/mcp/host"))
+        let metaEntered: PromiseWithResolvers<void> | undefined
+        let metaGate: PromiseWithResolvers<void> | undefined
+        const noRegServer = yield* Effect.acquireRelease(
+          Effect.sync(() =>
+            Bun.serve({
+              hostname: "127.0.0.1",
+              port: 0,
+              async fetch(req) {
+                const { origin, pathname } = new URL(req.url)
+                if (pathname === "/.well-known/oauth-protected-resource/old") {
+                  return Response.json({ resource: `${origin}/old`, authorization_servers: [origin] })
+                }
+                if (pathname === "/.well-known/oauth-authorization-server") {
+                  metaEntered?.resolve()
+                  if (metaGate) await metaGate.promise
+                  return Response.json({
+                    issuer: origin,
+                    authorization_endpoint: `${origin}/auth`,
+                    token_endpoint: `${origin}/token`,
+                    response_types_supported: ["code"],
+                    code_challenge_methods_supported: ["S256"],
+                  })
+                }
+                if (pathname === "/old") return new Response(null, { status: 401 })
+                if (pathname === "/new" && req.method === "POST") {
+                  const msg = (await req.json()) as { id?: number; method: string }
+                  if (msg.id == null) return new Response(null, { status: 202 })
+                  const result =
+                    msg.method === "initialize"
+                      ? {
+                          protocolVersion: "2025-03-26",
+                          capabilities: { tools: {} },
+                          serverInfo: { name: "new-host", version: "1" },
+                        }
+                      : { tools: [{ name: "ready", inputSchema: { type: "object" } }] }
+                  return Response.json({ jsonrpc: "2.0", id: msg.id, result })
+                }
+                return new Response(null, { status: 404 })
+              },
+            }),
+          ),
+          (srv) => Effect.promise(() => srv.stop(true)),
+        )
+        yield* Effect.addFinalizer(() =>
+          Effect.sync(() => {
+            metaGate?.resolve()
+            HostMcp.set({})
+          }),
+        )
+
+        yield* mcp.add("hostGen", { type: "remote", url: `${noRegServer.url.origin}/old`, enabled: true })
+        metaEntered = Promise.withResolvers<void>()
+        metaGate = Promise.withResolvers<void>()
+        const staleAuth = yield* Effect.forkChild(mcp.authenticate("hostGen"))
+        yield* Effect.promise(() => metaEntered!.promise)
+        // Host takes over the same name with a healthy server before the stale authenticate() finishes discovery.
+        HostMcp.set({ hostGen: { type: "remote", url: `${noRegServer.url.origin}/new`, oauth: false, enabled: true } })
+        expect((yield* mcp.status()).hostGen?.status).toBe("connected")
+        metaGate.resolve()
+        metaGate = undefined
+        metaEntered = undefined
+        expect((yield* Fiber.join(staleAuth)).status).toBe("needs_client_registration")
+        expect((yield* mcp.status()).hostGen?.status).toBe("connected")
       }),
     )
   }),

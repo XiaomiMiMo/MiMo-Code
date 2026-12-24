@@ -1686,7 +1686,9 @@ export const layer = Layer.effect(
           try: async () => {
             const client = createClient()
             try {
-              await client.connect(transport)
+              const probeTimeout = mcpConfig.timeout ?? DEFAULT_TIMEOUT
+              await withTimeout(client.connect(transport), probeTimeout)
+              await withTimeout(client.listTools(), probeTimeout)
             } finally {
               // Public probe never transfers its client to the live connection registry.
               await client.close().catch(() => {})
@@ -1883,8 +1885,22 @@ export const layer = Layer.effect(
       if (login._tag === "Failure") {
         if (login.failure instanceof LoginRequired && login.failure.missing) {
           const next: Status = { status: "needs_client_registration", error: login.failure.message }
-          const s = yield* getState()
-          s.status[mcpName] = next
+          const stillCurrentOwner = resolved.hostOwned
+            ? hostRevisionAtStart === HostMcp.revisionOf(mcpName)
+            : HostMcp.revisionOf(mcpName) == null
+          if (stillCurrentOwner) {
+            const current = yield* getMcpConfig(mcpName)
+            if (
+              current &&
+              current.hostOwned === resolved.hostOwned &&
+              current.mcp.enabled !== false &&
+              allowsOAuth(current.mcp) &&
+              McpOAuth.grantKey(mcpName, current.mcp) === McpOAuth.grantKey(mcpName, config)
+            ) {
+              const s = yield* getState()
+              s.status[mcpName] = next
+            }
+          }
           return next
         }
         log.warn("oauth login failed", {
