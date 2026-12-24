@@ -271,6 +271,7 @@ test("background migration delays startup, rests after expensive work and cancel
     seed(textParts(6))
     db.update(HistoryIndexMigrationTable).set({ phase: "repair", cursor: 0, part_end: 6 })
       .where(eq(HistoryIndexMigrationTable.version, MIGRATION_VERSION)).run()
+    startIndexMigration(db)
     expect(scheduled).toHaveLength(1)
     expect(scheduled[0]!.delay).toBeGreaterThanOrEqual(1000)
     scheduled[0]!.run()
@@ -611,6 +612,182 @@ test("removing classification preserves existing FTS rows, progress and update t
     expect(hits("updatedneedle")).toEqual([])
   } finally {
     db.close()
+  }
+})
+
+test("startIndexMigration completes an empty fresh v8 database immediately without scheduling or dropping FTS triggers", () => {
+  Database.close()
+  const scheduled: number[] = []
+  const timeout = spyOn(globalThis, "setTimeout").mockImplementation(((_run: () => void, delay: number) => {
+    scheduled.push(delay)
+    return { unref() { return this } }
+  }) as typeof setTimeout)
+  try {
+    const db = Database.Client()
+    expect(scheduled).toEqual([])
+    expect(
+      db.select().from(HistoryIndexMigrationTable).where(eq(HistoryIndexMigrationTable.version, MIGRATION_VERSION)).get()?.phase,
+    ).toBe("done")
+    const triggers = (
+      db.$client
+        .prepare("SELECT name FROM sqlite_master WHERE type='trigger' AND name LIKE 'history_fts_%' ORDER BY name")
+        .all() as { name: string }[]
+    ).map((r) => r.name)
+    expect(triggers).toEqual(["history_fts_ad", "history_fts_ai", "history_fts_au"])
+  } finally {
+    timeout.mockRestore()
+  }
+})
+
+test("empty-database clean batch finishes in one tick without dropping active FTS triggers", () => {
+  const db = Database.Client()
+  db.update(HistoryIndexMigrationTable)
+    .set({ phase: "clean", cursor: 0, fts_end: 0, part_end: 0 })
+    .where(eq(HistoryIndexMigrationTable.version, MIGRATION_VERSION))
+    .run()
+
+  expect(migrateIndexBatch(db)).toBe(false)
+  expect(
+    db.select().from(HistoryIndexMigrationTable).where(eq(HistoryIndexMigrationTable.version, MIGRATION_VERSION)).get()?.phase,
+  ).toBe("done")
+  const triggers = (
+    db.$client
+      .prepare("SELECT name FROM sqlite_master WHERE type='trigger' AND name LIKE 'history_fts_%' ORDER BY name")
+      .all() as { name: string }[]
+  ).map((r) => r.name)
+  expect(triggers).toEqual(["history_fts_ad", "history_fts_ai", "history_fts_au"])
+  // Subsequent direct insert into history_fts remains immediately searchable via FTS triggers.
+  db.insert(HistoryFtsTable)
+    .values({
+      part_id: "prt_after_empty_clean",
+      session_id: "ses_empty",
+      message_id: "msg_empty",
+      project_id: "proj_empty",
+      kind: "assistant_text",
+      tool_name: null,
+      body: "empty_clean_needle",
+      body_idx: "empty_clean_needle",
+      time_created: 1,
+    })
+    .run()
+  expect(
+    db.$client.prepare("SELECT count(*) AS n FROM history_fts_idx WHERE history_fts_idx MATCH 'empty_clean_needle'").get(),
+  ).toEqual({ n: 1 })
+})
+
+test("empty-clean state with missing FTS triggers (e.g. after recovery deferral) rebuilds and restores all triggers instead of marking done", () => {
+  const db = Database.Client()
+  // Simulate HistoryFtsRecovery having dropped FTS triggers while migration was still (clean, 0, 0)
+  // and a row having been inserted into history_fts while triggers were absent.
+  db.$client.exec(
+    "DROP TRIGGER IF EXISTS history_fts_ai; DROP TRIGGER IF EXISTS history_fts_ad; DROP TRIGGER IF EXISTS history_fts_au;",
+  )
+  db.insert(HistoryFtsTable)
+    .values({
+      part_id: "prt_deferred_rebuild",
+      session_id: "ses_def",
+      message_id: "msg_def",
+      project_id: "proj_def",
+      kind: "assistant_text",
+      tool_name: null,
+      body: "deferred_rebuild_needle",
+      body_idx: "deferred_rebuild_needle",
+      time_created: 1,
+    })
+    .run()
+  db.update(HistoryIndexMigrationTable)
+    .set({ phase: "clean", cursor: 0, fts_end: 0, part_end: 0 })
+    .where(eq(HistoryIndexMigrationTable.version, MIGRATION_VERSION))
+    .run()
+
+  const scheduled: { run: () => void; delay: number }[] = []
+  const timeout = spyOn(globalThis, "setTimeout").mockImplementation(((run: () => void, delay: number) => {
+    scheduled.push({ run, delay })
+    return { unref() { return this } }
+  }) as typeof setTimeout)
+  try {
+    startIndexMigration(db)
+    // Must NOT mark done early; must schedule background migration to rebuild & restore triggers.
+    expect(scheduled).toHaveLength(1)
+    expect(
+      db.select().from(HistoryIndexMigrationTable).where(eq(HistoryIndexMigrationTable.version, MIGRATION_VERSION)).get()?.phase,
+    ).toBe("clean")
+    finish(db)
+    expect(
+      db.select().from(HistoryIndexMigrationTable).where(eq(HistoryIndexMigrationTable.version, MIGRATION_VERSION)).get()?.phase,
+    ).toBe("done")
+    const triggers = (
+      db.$client
+        .prepare("SELECT name FROM sqlite_master WHERE type='trigger' AND name LIKE 'history_fts_%' ORDER BY name")
+        .all() as { name: string }[]
+    ).map((r) => r.name)
+    expect(triggers).toEqual(["history_fts_ad", "history_fts_ai", "history_fts_au"])
+    expect(
+      db.$client.prepare("SELECT count(*) AS n FROM history_fts_idx WHERE history_fts_idx MATCH 'deferred_rebuild_needle'").get(),
+    ).toEqual({ n: 1 })
+  } finally {
+    stopIndexMigration(db)
+    timeout.mockRestore()
+  }
+})
+
+test("startIndexMigration falls through to trigger drop and scheduling if another connection advances state before lock", () => {
+  const db = Database.Client()
+  db.update(HistoryIndexMigrationTable)
+    .set({ phase: "clean", cursor: 0, fts_end: 0, part_end: 0 })
+    .where(eq(HistoryIndexMigrationTable.version, MIGRATION_VERSION))
+    .run()
+
+  const scheduled: number[] = []
+  let dropped = 0
+  const timeout = spyOn(globalThis, "setTimeout").mockImplementation(((_run: () => void, delay: number) => {
+    scheduled.push(delay)
+    return { unref() { return this } }
+  }) as typeof setTimeout)
+  try {
+    startIndexMigration(db, {
+      completeFresh: () => ({
+        done: false,
+        state: { version: MIGRATION_VERSION, phase: "clean", cursor: 0, fts_end: 5, part_end: 5 },
+      }),
+      dropTriggers: () => {
+        dropped++
+      },
+    })
+    expect(dropped).toBe(1)
+    expect(scheduled).toHaveLength(1)
+  } finally {
+    stopIndexMigration(db)
+    timeout.mockRestore()
+  }
+})
+
+test("startIndexMigration retries fresh-DB completion when SQLITE_BUSY interrupts startup transaction", () => {
+  const db = Database.Client()
+  db.update(HistoryIndexMigrationTable)
+    .set({ phase: "clean", cursor: 0, fts_end: 0, part_end: 0 })
+    .where(eq(HistoryIndexMigrationTable.version, MIGRATION_VERSION))
+    .run()
+
+  const scheduled: { run: () => void; delay: number }[] = []
+  const timeout = spyOn(globalThis, "setTimeout").mockImplementation(((run: () => void, delay: number) => {
+    scheduled.push({ run, delay })
+    return { unref() { return this } }
+  }) as typeof setTimeout)
+  try {
+    startIndexMigration(db, {
+      completeFresh: () => {
+        throw Object.assign(new Error("SQLITE_BUSY: database is locked"), { code: "SQLITE_BUSY" })
+      },
+    })
+    expect(scheduled).toHaveLength(1)
+    scheduled[0]!.run()
+    expect(
+      db.select().from(HistoryIndexMigrationTable).where(eq(HistoryIndexMigrationTable.version, MIGRATION_VERSION)).get()?.phase,
+    ).toBe("done")
+  } finally {
+    stopIndexMigration(db)
+    timeout.mockRestore()
   }
 })
 

@@ -2,7 +2,13 @@ import { eq } from "drizzle-orm"
 import type { Database } from "../storage"
 import { HistoryIndexMigrationTable as State } from "./fts.sql"
 import { Log } from "../util"
-import { dropFtsTriggers, migrateIndexBatch, MIGRATION_VERSION } from "./migration-batch"
+import {
+  dropFtsTriggers,
+  isEmptyFreshCleanState,
+  migrateIndexBatch,
+  MIGRATION_VERSION,
+  tryCompleteFreshMigration,
+} from "./migration-batch"
 
 export { migrateIndexBatch, MIGRATION_VERSION }
 
@@ -33,10 +39,15 @@ function isMissingMigrationSchema(error: unknown): boolean {
 
 export function startIndexMigration(
   db: ReturnType<typeof Database.Client>,
-  deps: { migrate?: (db: ReturnType<typeof Database.Client>) => boolean; dropTriggers?: (db: ReturnType<typeof Database.Client>) => void } = {},
+  deps: {
+    migrate?: (db: ReturnType<typeof Database.Client>) => boolean
+    dropTriggers?: (db: ReturnType<typeof Database.Client>) => void
+    completeFresh?: (db: ReturnType<typeof Database.Client>) => { done: boolean; state: typeof State.$inferSelect | undefined }
+  } = {},
 ) {
   const migrate = deps.migrate ?? migrateIndexBatch
   const dropTriggers = deps.dropTriggers ?? dropFtsTriggers
+  const completeFresh = deps.completeFresh ?? tryCompleteFreshMigration
   if (jobs.has(db)) return
   const abort = new AbortController()
   const entry: { abort: AbortController; timer?: ReturnType<typeof setTimeout> } = { abort }
@@ -44,10 +55,26 @@ export function startIndexMigration(
 
   let initialStateError = false
   try {
-    const state = db.select().from(State).where(eq(State.version, MIGRATION_VERSION)).get()
+    let state = db.select().from(State).where(eq(State.version, MIGRATION_VERSION)).get()
     if (state?.phase === "done") {
       jobs.delete(db)
       return
+    }
+    if (isEmptyFreshCleanState(state)) {
+      // Fresh database: complete synchronously only when still empty-clean AND all 3 FTS triggers
+      // exist under the IMMEDIATE lock. If another connection advanced state or recovery already
+      // dropped triggers, refresh `state` and fall through to the normal background migration loop.
+      try {
+        const result = completeFresh(db)
+        if (result.done) {
+          jobs.delete(db)
+          return
+        }
+        state = result.state
+      } catch (markError) {
+        initialStateError = true
+        log.warn("deferred fresh migration completion due to lock/error", { error: String(markError) })
+      }
     }
     if (state && state.fts_end > 0) {
       // Drop triggers before returning from DB init when pre-existing unindexed rows exist
