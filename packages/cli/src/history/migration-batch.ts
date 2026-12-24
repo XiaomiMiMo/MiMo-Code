@@ -52,6 +52,40 @@ export function dropFtsTriggers(db: ReturnType<typeof Database.Client>) {
   db.transaction((tx) => rawExec(tx, DROP_FTS_TRIGGERS), { behavior: "immediate" })
 }
 
+type MigrationStateRow = typeof State.$inferSelect
+
+export function isEmptyFreshCleanState(state: MigrationStateRow | undefined): boolean {
+  return state?.phase === "clean" && state.fts_end === 0 && state.part_end === 0
+}
+
+function hasAllFtsTriggers(tx: { get: (query: ReturnType<typeof sql>) => unknown }): boolean {
+  const row = tx.get(
+    sql`SELECT count(*) AS n FROM sqlite_master WHERE type = 'trigger' AND name IN ('history_fts_ai', 'history_fts_ad', 'history_fts_au')`,
+  ) as { n?: number } | undefined
+  return row?.n === 3
+}
+
+/**
+ * Atomically complete a fresh empty v8 migration only when all 3 FTS triggers are still intact.
+ * Returns whether migration is now done alongside the latest state observed under the lock.
+ */
+export function tryCompleteFreshMigration(
+  db: ReturnType<typeof Database.Client>,
+): { done: boolean; state: MigrationStateRow | undefined } {
+  return db.transaction(
+    (tx) => {
+      const current = tx.select().from(State).where(eq(State.version, MIGRATION_VERSION)).get()
+      if (!current || current.phase === "done") return { done: true, state: current }
+      if (isEmptyFreshCleanState(current) && hasAllFtsTriggers(tx)) {
+        tx.update(State).set({ phase: "done" }).where(eq(State.version, MIGRATION_VERSION)).run()
+        return { done: true, state: { ...current, phase: "done" } }
+      }
+      return { done: false, state: current }
+    },
+    { behavior: "immediate" },
+  )
+}
+
 /** One bounded, atomic batch. Other processes reread the cursor under the lock. */
 export function migrateIndexBatch(db: ReturnType<typeof Database.Client>) {
   const started = performance.now()
@@ -65,6 +99,13 @@ export function migrateIndexBatch(db: ReturnType<typeof Database.Client>) {
         // external-content FTS：从 content 全量重建，一次对齐 body_idx。
         rawExec(tx, [`INSERT INTO history_fts_idx(history_fts_idx) VALUES('rebuild')`])
         rawExec(tx, CREATE_FTS_TRIGGERS)
+        tx.update(State).set({ phase: "done" }).where(eq(State.version, MIGRATION_VERSION)).run()
+        return false
+      }
+
+      if (isEmptyFreshCleanState(state) && hasAllFtsTriggers(tx)) {
+        // Fresh database: nothing to clean or repair, and all 3 FTS triggers are still active.
+        // Mark done atomically instead of dropping triggers across 3 separate ticks.
         tx.update(State).set({ phase: "done" }).where(eq(State.version, MIGRATION_VERSION)).run()
         return false
       }
