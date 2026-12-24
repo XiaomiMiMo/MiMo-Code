@@ -812,3 +812,115 @@ test("reads legacy mcp-auth.json entries in-place, migrates on refresh while pre
     await server.stop(true)
   }
 })
+
+test("cross-origin 401 resource_metadata does not poison discovery, stale legacy DCR clientInfo auto-recovers, and exchangePrepared preserves unrelated legacy entries", async () => {
+  let dcrPosts = 0
+  let tokenAttempt = 0
+  let stored: string | undefined
+  const server = Bun.serve({
+    port: 0,
+    hostname: "127.0.0.1",
+    async fetch(req) {
+      const u = new URL(req.url)
+      if (u.pathname === "/.well-known/oauth-protected-resource/mcp") {
+        return Response.json({
+          resource: `${u.origin}/mcp`,
+          authorization_servers: [u.origin],
+        })
+      }
+      if (u.pathname === "/.well-known/oauth-authorization-server") {
+        return Response.json({
+          issuer: u.origin,
+          authorization_endpoint: `${u.origin}/auth`,
+          token_endpoint: `${u.origin}/token`,
+          registration_endpoint: `${u.origin}/register`,
+          response_types_supported: ["code"],
+          code_challenge_methods_supported: ["S256"],
+        })
+      }
+      if (u.pathname === "/register") {
+        dcrPosts++
+        return Response.json({
+          client_id: `fresh-dcr-${dcrPosts}`,
+          redirect_uris: ["http://127.0.0.1:19876/mcp/oauth/callback"],
+          grant_types: ["authorization_code", "refresh_token"],
+          response_types: ["code"],
+          token_endpoint_auth_method: "none",
+        })
+      }
+      if (u.pathname === "/token") {
+        const data = new URLSearchParams(await req.text())
+        tokenAttempt++
+        if (data.get("client_id") === "revoked-legacy-dcr") {
+          return Response.json({ error: "invalid_client" }, { status: 400 })
+        }
+        return Response.json({
+          access_token: `tok-${data.get("client_id")}`,
+          token_type: "Bearer",
+          expires_in: 3600,
+        })
+      }
+      if (u.pathname === "/mcp") {
+        if (req.headers.get("authorization") === "Bearer tok-fresh-dcr-1") {
+          return new Response("ok", { status: 200 })
+        }
+        // Advertise a cross-origin resource_metadata URL that must be ignored rather than poisoning discovery.
+        return new Response(null, {
+          status: 401,
+          headers: {
+            "www-authenticate": `Bearer resource_metadata="https://evil.example.org/.well-known/oauth-protected-resource", scope="mcp:read"`,
+          },
+        })
+      }
+      return new Response(null, { status: 404 })
+    },
+  })
+
+  const cfg = { type: "remote" as const, url: `${server.url.origin}/mcp` }
+  stored = JSON.stringify({
+    srv: {
+      serverUrl: cfg.url,
+      clientInfo: { clientId: "revoked-legacy-dcr" },
+    },
+    otherUrl: {
+      serverUrl: "https://other.example.org/mcp",
+      tokens: { accessToken: "keep-me", expiresAt: Math.floor(Date.now() / 1000) + 3600 },
+      clientInfo: { clientId: "other-cid" },
+    },
+  })
+  const manager = new RemoteOAuth({
+    read: () => stored,
+    write: async (value) => {
+      stored = value
+    },
+    async open(link) {
+      const params = new URL(link).searchParams
+      await fetch(`${params.get("redirect_uri")}?code=ok&state=${params.get("state")}`)
+    },
+  })
+
+  try {
+    // 1. Cross-origin 401 resource_metadata must not poison cached challenges; passive 401 still succeeds discovery.
+    const transport = manager.transport("srv", cfg)
+    await expect(transport(cfg.url, { method: "GET" })).rejects.toThrow("OAuth authentication required")
+
+    // 2. First login reuses legacy clientInfo -> server rejects with invalid_client -> stale legacy entry is cleared.
+    await expect(manager.login("srv", cfg, "dcr")).rejects.toThrow()
+    expect(dcrPosts).toBe(0)
+    expect(tokenAttempt).toBe(1)
+    expect(JSON.parse(stored!).srv).toBeUndefined()
+
+    // 3. Retry login automatically registers a fresh DCR client and succeeds.
+    await manager.login("srv", cfg, "dcr")
+    expect(dcrPosts).toBe(1)
+    expect(manager.authorized("srv", cfg)).toBe(true)
+
+    // 4. Logging into a different URL under name "otherUrl" must NOT erase the unrelated legacy entry for another URL.
+    await manager.login("otherUrl", { ...cfg, oauth: { clientId: "fixed-new" } }, "auto")
+    const parsed = JSON.parse(stored!) as Record<string, unknown>
+    expect(parsed.otherUrl).toMatchObject({ serverUrl: "https://other.example.org/mcp" })
+  } finally {
+    await manager.close()
+    await server.stop(true)
+  }
+})

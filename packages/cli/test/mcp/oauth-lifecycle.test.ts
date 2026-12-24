@@ -893,3 +893,81 @@ it.live("interrupting startAuth mid-DCR releases callback lease, and disabling a
     )
   }),
 )
+
+it.live("interrupting finishAuth mid-exchange aborts the token request and prevents persisting a grant", () =>
+  Effect.gen(function* () {
+    let stored: string | undefined
+    let tokenEntered: PromiseWithResolvers<void> | undefined
+    let tokenAborted: PromiseWithResolvers<boolean> | undefined
+    const server = Bun.serve({
+      hostname: "127.0.0.1",
+      port: 0,
+      async fetch(request) {
+        const { origin, pathname } = new URL(request.url)
+        if (pathname === "/.well-known/oauth-protected-resource/mcp") {
+          return Response.json({ resource: `${origin}/mcp`, authorization_servers: [origin] })
+        }
+        if (pathname === "/.well-known/oauth-authorization-server") {
+          return Response.json({
+            issuer: origin,
+            authorization_endpoint: `${origin}/auth`,
+            token_endpoint: `${origin}/token`,
+            response_types_supported: ["code"],
+            code_challenge_methods_supported: ["S256"],
+          })
+        }
+        if (pathname === "/token") {
+          tokenEntered?.resolve()
+          await new Promise<void>((resolve) => {
+            const timer = setTimeout(() => {
+              tokenAborted?.resolve(false)
+              resolve()
+            }, 5000)
+            request.signal.addEventListener(
+              "abort",
+              () => {
+                clearTimeout(timer)
+                tokenAborted?.resolve(true)
+                resolve()
+              },
+              { once: true },
+            )
+          })
+          return Response.json({ access_token: "late-token", token_type: "Bearer", expires_in: 3600 })
+        }
+        return new Response(null, { status: 401 })
+      },
+    })
+
+    McpOAuth.configure({
+      read: () => stored,
+      write: async (value) => {
+        stored = value
+      },
+      async open() {},
+    })
+    yield* Effect.addFinalizer(() =>
+      Effect.promise(async () => {
+        await McpOAuth.reset()
+        await server.stop(true)
+      }),
+    )
+
+    yield* provideTmpdirInstance(() =>
+      Effect.gen(function* () {
+        const mcp = yield* MCP.Service
+        const cfg = { type: "remote" as const, url: `${server.url.origin}/mcp`, oauth: { clientId: "abort-c" } }
+        yield* mcp.add("abortFinish", cfg)
+        yield* mcp.startAuth("abortFinish")
+        tokenEntered = Promise.withResolvers<void>()
+        tokenAborted = Promise.withResolvers<boolean>()
+        const fiber = yield* Effect.forkChild(mcp.finishAuth("abortFinish", "code-abort"))
+        yield* Effect.promise(() => tokenEntered!.promise)
+        yield* Fiber.interrupt(fiber)
+        expect(yield* Effect.promise(() => tokenAborted!.promise)).toBe(true)
+        expect(stored).toBeUndefined()
+        expect(McpOAuthCallback.isRunning()).toBe(false)
+      }),
+    )
+  }),
+)

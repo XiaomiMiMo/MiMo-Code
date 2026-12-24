@@ -257,6 +257,15 @@ function isGrant(value: unknown): value is Grant {
   )
 }
 
+function sameLegacyConfig(entry: LegacyEntry, config: Remote): boolean {
+  if (!sameNormalizedUrl(entry.serverUrl, config.url)) return false
+  const configClientId = (config.oauth || {}).clientId
+  if (configClientId && entry.clientInfo?.clientId && entry.clientInfo.clientId !== configClientId) {
+    return false
+  }
+  return true
+}
+
 function isLegacyEntry(value: unknown): value is LegacyEntry {
   if (!value || typeof value !== "object" || Array.isArray(value) || isGrant(value)) return false
   const record = value as Record<string, unknown>
@@ -602,9 +611,7 @@ export class RemoteOAuth {
     await this.mutate(id, () => undefined, {
       clearLegacy: (raw) => {
         const legacy = raw[name]
-        return isLegacyEntry(legacy) && (!legacy.serverUrl || sameNormalizedUrl(legacy.serverUrl, config.url))
-          ? name
-          : undefined
+        return isLegacyEntry(legacy) && (!legacy.serverUrl || sameLegacyConfig(legacy, config)) ? name : undefined
       },
     })
   }
@@ -835,19 +842,41 @@ export class RemoteOAuth {
   ): Promise<Grant> {
     const signal = opts instanceof AbortSignal ? opts : opts?.signal
     const shouldCommit = opts instanceof AbortSignal ? undefined : opts?.shouldCommit
-    const loopback = safe(new URL(prepared.config.url), true).protocol === "http:"
-    const fetchFn = buildFetchFn(loopback, signal)
-    const tokens = await sdk.exchangeAuthorization(prepared.issuer, {
-      metadata: prepared.metadata,
-      clientInformation: prepared.client,
-      authorizationCode,
-      codeVerifier: prepared.codeVerifier,
-      redirectUri: prepared.redirectUrl,
-      resource: prepared.resource,
-      fetchFn,
-    })
     const id = key(prepared.name, prepared.config)
     const generation = randomBytes(16).toString("hex")
+    const loopback = safe(new URL(prepared.config.url), true).protocol === "http:"
+    const fetchFn = buildFetchFn(loopback, signal)
+    let tokens: OAuthTokens
+    try {
+      tokens = await sdk.exchangeAuthorization(prepared.issuer, {
+        metadata: prepared.metadata,
+        clientInformation: prepared.client,
+        authorizationCode,
+        codeVerifier: prepared.codeVerifier,
+        redirectUri: prepared.redirectUrl,
+        resource: prepared.resource,
+        fetchFn,
+      })
+    } catch (error) {
+      const code = (error as { errorCode?: string } | null)?.errorCode ?? ""
+      if (
+        (code === "invalid_client" || code === "unauthorized_client") &&
+        isLegacyEntry(this.rawAll()[prepared.name])
+      ) {
+        // Drop stale cached legacy DCR clientInfo so the next login re-registers cleanly.
+        await this.mutate(id, (current) => current, {
+          clearLegacy: (raw) => {
+            const legacy = raw[prepared.name]
+            return isLegacyEntry(legacy) &&
+              legacy.clientInfo?.clientId === prepared.client.client_id &&
+              sameLegacyConfig(legacy, prepared.config)
+              ? prepared.name
+              : undefined
+          },
+        }).catch(() => {})
+      }
+      throw error
+    }
     let saved!: Grant
     await this.mutate(
       id,
@@ -874,7 +903,12 @@ export class RemoteOAuth {
       },
       {
         abort: signal,
-        clearLegacy: (raw) => (isLegacyEntry(raw[prepared.name]) ? prepared.name : undefined),
+        clearLegacy: (raw) => {
+          const legacy = raw[prepared.name]
+          return isLegacyEntry(legacy) && (!legacy.serverUrl || sameLegacyConfig(legacy, prepared.config))
+            ? prepared.name
+            : undefined
+        },
       },
     )
     this.invalid.delete(id)
@@ -1062,11 +1096,15 @@ export class RemoteOAuth {
       const response = await send(grant)
       if (response.status !== 401) return response
       const challenge = sdk.extractWWWAuthenticateParams(response)
-      if (challenge.resourceMetadataUrl || challenge.scope) {
+      const trustedMetadataUrl =
+        challenge.resourceMetadataUrl && challenge.resourceMetadataUrl.origin === allowedOrigin
+          ? challenge.resourceMetadataUrl
+          : undefined
+      if (trustedMetadataUrl || challenge.scope) {
         const prev = this.challenges.get(id)
         this.challenges.set(id, {
           ...prev,
-          ...(challenge.resourceMetadataUrl ? { resourceMetadataUrl: challenge.resourceMetadataUrl } : {}),
+          ...(trustedMetadataUrl ? { resourceMetadataUrl: trustedMetadataUrl } : {}),
           ...(challenge.scope ? { scope: challenge.scope } : {}),
           ...(challenge.error ? { error: challenge.error } : {}),
         })

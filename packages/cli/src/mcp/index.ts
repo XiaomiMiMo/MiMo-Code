@@ -1787,6 +1787,15 @@ export const layer = Layer.effect(
       return s.defs[name]?.map(({ name, description }) => ({ name, description }))
     })
 
+    /** Remove a server from all session OAuth expiry incident lists. */
+    function clearServerIncidents(s: State, mcpName: string) {
+      for (const [session, list] of s.incidents) {
+        const remaining = list.filter((item) => item !== mcpName)
+        if (remaining.length) s.incidents.set(session, remaining)
+        else s.incidents.delete(session)
+      }
+    }
+
     const oauthIncidents = Effect.fn("MCP.oauthIncidents")(function* (session: string, dismiss?: string | true) {
       const s = yield* InstanceState.get(state)
       const list = s.incidents.get(session)
@@ -1904,6 +1913,7 @@ export const layer = Layer.effect(
       })
       if (nextStatus.status === "connected") {
         const s = yield* getState()
+        clearServerIncidents(s, mcpName)
         return effectiveStatus(s, mcpName, config)
       }
       return nextStatus
@@ -1933,6 +1943,7 @@ export const layer = Layer.effect(
         pendingOAuthAttempts.get(mcpName) === attempt &&
         (fromHost ? hostRevision === HostMcp.revisionOf(mcpName) : HostMcp.revisionOf(mcpName) == null)
 
+      const exchangeController = new AbortController()
       const exchanged = yield* Effect.gen(function* () {
         const before = yield* getMcpConfig(mcpName)
         if (
@@ -1946,10 +1957,22 @@ export const layer = Layer.effect(
           return { ok: false as const, status: { status: "failed", error: "OAuth configuration changed" } as Status }
         }
 
+        const exchangePromise = oauth.exchangePrepared(prepared, authorizationCode, {
+          signal: exchangeController.signal,
+          shouldCommit: isCurrentAttempt,
+        })
         const exchange = yield* Effect.tryPromise({
-          try: () => oauth.exchangePrepared(prepared, authorizationCode, { shouldCommit: isCurrentAttempt }),
+          try: () => exchangePromise,
           catch: (error) => error,
-        }).pipe(Effect.result)
+        }).pipe(
+          Effect.onInterrupt(() =>
+            Effect.promise(async () => {
+              exchangeController.abort()
+              await exchangePromise.catch(() => {})
+            }),
+          ),
+          Effect.result,
+        )
 
         if (exchange._tag === "Failure") {
           const message = exchange.failure instanceof Error ? exchange.failure.message : String(exchange.failure)
@@ -1984,6 +2007,7 @@ export const layer = Layer.effect(
       })
       if (nextStatus.status === "connected") {
         const s = yield* getState()
+        clearServerIncidents(s, mcpName)
         return effectiveStatus(s, mcpName, resolved.mcp)
       }
       return nextStatus
@@ -1999,11 +2023,7 @@ export const layer = Layer.effect(
         yield* Effect.promise(() => oauth.forgetByName(mcpName))
         yield* disconnect(mcpName)
         const s = yield* getState()
-        for (const [session, list] of s.incidents) {
-          const next = list.filter((item) => item !== mcpName)
-          if (next.length) s.incidents.set(session, next)
-          else s.incidents.delete(session)
-        }
+        clearServerIncidents(s, mcpName)
         s.status[mcpName] = config.enabled === false ? { status: "disabled" } : { status: "needs_auth" }
       } else {
         yield* Effect.promise(() => oauth.forgetByName(mcpName))
