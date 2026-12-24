@@ -22,6 +22,7 @@ const loaders: Partial<Record<Exclude<Locale, "en">, () => Promise<Dictionary>>>
   fr: () => merge(import("../i18n/fr")),
   ja: () => merge(import("../i18n/ja")),
   ru: () => merge(import("../i18n/ru")),
+  tr: () => merge(import("../i18n/tr")),
 }
 
 const cache = new Map<Locale, Dictionary>([["en", base]])
