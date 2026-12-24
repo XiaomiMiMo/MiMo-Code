@@ -130,7 +130,7 @@ To let the agent search the web, either set `MIMOCODE_ENABLE_EXA=1` to enable th
       "url": "https://mcp.tavily.com/mcp/",
       "headers": { "Authorization": "Bearer {env:TAVILY_API_KEY}" }
     },
-    // Ateve (API key from https://ateve.ai/keys; 1,000 free requests/day)
+    // Ateve (API key from https://ateve.ai/keys)
     "ateve": {
       "type": "remote",
       "url": "https://mcp.ateve.ai/mcp",
