@@ -100,7 +100,7 @@ describe("persisted actor model receipt", () => {
         }),
         {
           git: true,
-          config: (url) => ({ ...config(url), experimental: { enable_actor_tool: !mention } }),
+          config: (url) => ({ ...config(url), experimental: mention ? { enable_actor_tool: false } : {} }),
         },
       ),
     )

@@ -348,7 +348,7 @@ export const layer = Layer.effect(
       const flags = (yield* config.get()).experimental
       return (yield* all()).filter((tool) => {
         if (tool.id === TaskTool.id) return flags?.enable_task_tool === true
-        if (tool.id === ActorTool.id) return explicitActor || flags?.enable_actor_tool === true
+        if (tool.id === ActorTool.id) return explicitActor || flags?.enable_actor_tool !== false
         return true
       })
     })

@@ -373,7 +373,7 @@ describe("tool.actor", () => {
     ),
   )
 
-  it.live("execute asks by default and skips checks when bypassed", () =>
+  const checkMentions = (disabled: boolean) =>
     provideTmpdirInstance(() =>
       Effect.gen(function* () {
         yield* installMockSpawn()
@@ -410,10 +410,7 @@ describe("tool.actor", () => {
 
         yield* exec()
         yield* exec({ bypassAgentCheck: true })
-        const denied = yield* Effect.exit(exec({ bypassAgentCheck: true }, ["explore"]))
-        expect(denied._tag).toBe("Failure")
-        if (denied._tag === "Failure") expect(String(denied.cause)).toContain("Only explicitly mentioned agents")
-
+        yield* exec({ bypassAgentCheck: true }, ["general"])
         expect(calls).toHaveLength(1)
         expect(calls[0]).toEqual({
           permission: "actor",
@@ -424,9 +421,23 @@ describe("tool.actor", () => {
             subagent_type: "general",
           },
         })
+
+        const other = yield* Effect.exit(exec({ bypassAgentCheck: true }, ["explore"]))
+        if (disabled) {
+          expect(other._tag).toBe("Failure")
+          if (other._tag === "Failure") expect(String(other.cause)).toContain("Only explicitly mentioned agents")
+          expect(calls).toHaveLength(1)
+        } else {
+          expect(other._tag).toBe("Success")
+          expect(calls).toHaveLength(2)
+          expect(calls[1]).toEqual(calls[0])
+        }
       }),
-    ),
-  )
+      { config: { experimental: disabled ? { enable_actor_tool: false } : {} } },
+    )
+
+  it.live("only bypasses permission for the explicitly mentioned agent by default", () => checkMentions(false))
+  it.live("rejects unmentioned agents when autonomous delegation is disabled", () => checkMentions(true))
 
   it.live("execute creates a fresh actor under the parent session and reports its id", () =>
     provideTmpdirInstance(() =>

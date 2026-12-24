@@ -3064,7 +3064,7 @@ export type Config = {
      */
     enable_task_tool?: boolean
     /**
-     * Allow autonomous actor delegation (default off). Explicit @agent requests remain available.
+     * Allow autonomous actor delegation (default on). Explicit @agent requests remain available.
      */
     enable_actor_tool?: boolean
     disable_paste_summary?: boolean

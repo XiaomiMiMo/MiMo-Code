@@ -379,7 +379,7 @@ const InfoSchema = Schema.Struct({
         description: "Expose the task tool to models (default off).",
       }),
       enable_actor_tool: Schema.optional(Schema.Boolean).annotate({
-        description: "Allow autonomous actor delegation (default off). Explicit @agent requests remain available.",
+        description: "Allow autonomous actor delegation (default on). Explicit @agent requests remain available.",
       }),
       disable_paste_summary: Schema.optional(Schema.Boolean),
       batch_tool: Schema.optional(Schema.Boolean).annotate({ description: "Enable the batch tool" }),

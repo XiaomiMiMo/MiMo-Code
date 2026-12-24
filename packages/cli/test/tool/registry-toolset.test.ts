@@ -16,8 +16,9 @@ const it = testEffect(
 
 describe("ToolRegistry.tools: toolset selection", () => {
   for (const [name, experimental, expected] of [
-    ["default", {}, []],
-    ["task only", { enable_task_tool: true }, ["task"]],
+    ["default", {}, ["actor"]],
+    ["actor disabled", { enable_actor_tool: false }, []],
+    ["task only", { enable_task_tool: true, enable_actor_tool: false }, ["task"]],
     ["actor only", { enable_actor_tool: true }, ["actor"]],
     ["both", { enable_task_tool: true, enable_actor_tool: true }, ["actor", "task"]],
   ] as const) {
@@ -86,7 +87,7 @@ describe("ToolRegistry.tools: toolset selection", () => {
         expect(description.includes("memory(input:")).toBe(Flag.MIMOCODE_ENABLE_MEMORY_TOOL)
         expect(description.includes("history(input:")).toBe(Flag.MIMOCODE_ENABLE_HISTORY_TOOL)
         expect(description.includes("cron(input:")).toBe(Flag.MIMOCODE_EXPERIMENTAL_CRON)
-        expect(description).not.toContain("actor(input:")
+        expect(description).toContain("tools.actor(...)")
         expect(description).not.toContain("task(input:")
         expect(description).toContain("webfetch(input:")
         nested.filter((id) => id !== "bash").forEach((id) => expect(description).toContain(`${id}(input:`))
