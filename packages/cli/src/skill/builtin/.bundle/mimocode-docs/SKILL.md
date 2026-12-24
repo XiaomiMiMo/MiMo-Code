@@ -15,7 +15,7 @@ MiMoCode (CLI binary `mimo`) is an agentic coding tool with a terminal UI, built
 
 | Feature | What it is | How to reach it |
 |---------|-----------|-----------------|
-| **Agents / modes** | `build` (default, full tools), `plan` (read-only analysis), plus custom modes you define. Build and Plan can switch at any time; other custom or special modes lock once the first message is sent. Only the user enters a mode — no tool lets the agent switch into plan, and the agent does not raise plan mode unasked; from inside plan the agent can call `plan_exit` to ask for approval and hand the plan back to build | `Tab` cycles primary agents, or pick one in the agent dialog; add your own via `.mimocode/agent/<name>.md` (see @reference/guide.md) |
+| **Agents / modes** | `build` (default, full tools), `plan` (opt in with `MIMOCODE_ENABLE_PLAN_MODE=1` for read-only analysis), plus custom modes you define. Build and Plan can switch at any time; other custom or special modes lock once the first message is sent. Only the user can enter Plan. Approving `plan_exit` switches back to Build | `Tab` cycles primary agents, or pick one in the agent dialog; add your own via `.mimocode/agent/<name>.md` (see @reference/guide.md) |
 | **Subagents** | Primary agent spawns `general`/`explore` helpers, parallel + background, with lifecycle/cancel | automatic; `actor` tooling |
 | **Persistent memory** | Markdown-backed memory with indexed search across `MEMORY.md`, `checkpoint.md`, `notes.md`, and `tasks/<id>/progress.md` | auto-injected on resume |
 | **Context management** | Auto-checkpoints, context reconstruction near limit, budgeted injection | automatic; tune via `checkpoint`/`compaction` config |
@@ -29,7 +29,7 @@ MiMoCode (CLI binary `mimo`) is an agentic coding tool with a terminal UI, built
 | **Scheduled prompts** | Cron/loop: inject a prompt on a schedule or repeating loop (UTC, 5-field) | `cron` tool · `/loop` · `/loops` |
 | **Dynamic Workflow** | JS scripts that orchestrate many subagents deterministically (fan-out, pipelines, nesting); built-ins include `deep-research`, `fact-check`, and `research-experiment` | `.mimocode/workflows/*.js` + `workflow` tool |
 | **Custom skills** | Add reusable task instructions under `.mimocode/skills/` | see the `skill-creator` skill |
-| **Skill discovery** | `/skill-name` slash invocation (2+ in one message auto-load with an orchestration plan); `skill_search` tool matches by exact name/alias + BM25 and auto-loads high-confidence hits; agent-CLI skills (`claude-code`, `codex`, `grok-build`) ship off by default and appear only with `MIMOCODE_ENABLE_AGENT_CLI_SKILLS=true` | `/` autocomplete · automatic |
+| **Skill discovery** | `/skill-name` slash invocation (2+ in one message auto-load with an orchestration plan); optional `skill_search` tool (enable with `MIMOCODE_ENABLE_SKILL_SEARCH=true`) matches by exact name/alias + BM25 and auto-loads high-confidence hits; agent-CLI skills (`claude-code`, `codex`, `grok-build`) ship off by default and appear only with `MIMOCODE_ENABLE_AGENT_CLI_SKILLS=true` | `/` autocomplete · automatic |
 | **MCP** | Local & remote Model Context Protocol servers | `mcp` config + `mimo mcp` |
 | **Capability API** | Every session already serves this project's chat models over OpenAI-compatible `/v1` on a loopback port, so a skill or subprocess borrows a model instead of a provider key | `mimo llm-server issue` mints a scoped token and prints the base URL (see @reference/capability-api.md) |
 

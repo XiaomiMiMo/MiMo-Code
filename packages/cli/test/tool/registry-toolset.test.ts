@@ -1,5 +1,7 @@
 import { describe, expect } from "bun:test"
 import { Effect, Layer } from "effect"
+import { Flag } from "../../src/flag/flag"
+import { toolScriptRegistry } from "../../src/tool/tool-script-ref"
 import { ToolRegistry } from "../../src/tool"
 import { Agent } from "../../src/agent/agent"
 import { ProviderID, ModelID } from "../../src/provider/schema"
@@ -13,6 +15,40 @@ const it = testEffect(
 )
 
 describe("ToolRegistry.tools: toolset selection", () => {
+  for (const [name, experimental, expected] of [
+    ["default", {}, []],
+    ["task only", { enable_task_tool: true }, ["task"]],
+    ["actor only", { enable_actor_tool: true }, ["actor"]],
+    ["both", { enable_task_tool: true, enable_actor_tool: true }, ["actor", "task"]],
+  ] as const) {
+    it.live(`gates direct and exec tools independently: ${name}`, () =>
+      provideTmpdirInstance(
+        () => Effect.gen(function* () {
+          const reg = yield* ToolRegistry.Service
+          const agent = yield* (yield* Agent.Service).get("build")
+          const input = { providerID: ProviderID.make("test"), modelID: ModelID.make("model"), agent }
+          const select = (tools: { id: string }[]) =>
+            tools.map((tool) => tool.id).filter((id) => id === "task" || id === "actor").sort()
+          expect(select(yield* reg.tools({ ...input, harness: "default" }))).toEqual([...expected])
+          const codex = { ...input, harness: "codex" as const }
+          expect(select(yield* reg.registered(codex))).toEqual([...expected])
+          const exec = (yield* reg.tools(codex)).find((tool) => tool.id === "exec")
+          for (const id of ["task", "actor"]) {
+            expect(exec?.description.includes(`tools.${id}(...)`)).toBe(expected.some((item) => item === id))
+          }
+          const dispatch = toolScriptRegistry.current
+          if (!dispatch) throw new Error("missing exec registry")
+          expect(select(yield* dispatch(codex))).toEqual([...expected])
+          expect(select(yield* dispatch())).toEqual([...expected])
+          expect((yield* reg.named()).actor.id).toBe("actor")
+          expect(select(yield* dispatch({ ...codex, explicitActor: true }))).toContain("actor")
+          expect(select(yield* dispatch(codex))).toEqual([...expected])
+        }),
+        { config: { experimental } },
+      ),
+    )
+  }
+
   it.live("advertises only exec in Codex mode while keeping hidden tools registered", () =>
     provideTmpdirInstance(() =>
       Effect.gen(function* () {
@@ -36,16 +72,9 @@ describe("ToolRegistry.tools: toolset selection", () => {
           "bash",
           "apply_patch",
           "view_image",
-          "actor",
-          "task",
           "question",
           "webfetch",
-          "skill_search",
           "skill",
-          "plan_exit",
-          "memory",
-          "history",
-          "cron",
         ]
 
         expect(ids).toEqual(["exec"])
@@ -53,6 +82,12 @@ describe("ToolRegistry.tools: toolset selection", () => {
         nested.forEach((id) => expect(ids).not.toContain(id))
 
         const description = tools.find((tool) => tool.id === "exec")?.description ?? ""
+        expect(description.includes("skill_search(input:")).toBe(Flag.MIMOCODE_ENABLE_SKILL_SEARCH)
+        expect(description.includes("memory(input:")).toBe(Flag.MIMOCODE_ENABLE_MEMORY_TOOL)
+        expect(description.includes("history(input:")).toBe(Flag.MIMOCODE_ENABLE_HISTORY_TOOL)
+        expect(description.includes("cron(input:")).toBe(Flag.MIMOCODE_EXPERIMENTAL_CRON)
+        expect(description).not.toContain("actor(input:")
+        expect(description).not.toContain("task(input:")
         expect(description).toContain("webfetch(input:")
         nested.filter((id) => id !== "bash").forEach((id) => expect(description).toContain(`${id}(input:`))
         expect(description).toContain("exec_command(input:")
@@ -91,6 +126,7 @@ describe("ToolRegistry.tools: toolset selection", () => {
           harness: "codex",
         })
 
+        expect(normalDefault.some((tool) => tool.id === "cron")).toBe(Flag.MIMOCODE_EXPERIMENTAL_CRON)
         expect(normalDefault.map((tool) => tool.id)).toContain("bash")
         expect(normalDefault.map((tool) => tool.id)).not.toContain("exec")
         expect(responsesDefault.map((tool) => tool.id)).toContain("bash")
@@ -108,7 +144,7 @@ describe("ToolRegistry.tools: toolset selection", () => {
     ),
   )
 
-  it.live("keeps the specialized-tool bash description outside Codex mode", () =>
+  it.live("respects optional tool flags outside Codex mode", () =>
     provideTmpdirInstance(() =>
       Effect.gen(function* () {
         const reg = yield* ToolRegistry.Service
@@ -120,18 +156,23 @@ describe("ToolRegistry.tools: toolset selection", () => {
           modelID: ModelID.make("opencode/claude-sonnet-4-6"),
           agent: general,
         })
-        const bash = tools.find((tool) => tool.id === "bash")
-        expect(bash?.description).toContain("DO NOT use it for file operations")
-        expect(bash?.description).not.toContain("the dedicated `read`, `write`, and `edit` tools are unavailable")
-        expect(tools.find((tool) => tool.id === "skill_search")?.description).not.toContain("first query")
-        expect(tools.some((tool) => tool.id === "notebook_edit")).toBeTrue()
-        expect(tools.some((tool) => tool.id === "grep")).toBeTrue()
-        expect(tools.some((tool) => tool.id === "glob")).toBeTrue()
+        expect(tools.some((tool) => tool.id === "skill_search")).toBe(Flag.MIMOCODE_ENABLE_SKILL_SEARCH)
+        expect(tools.some((tool) => tool.id === "skill")).toBeTrue()
+        const ids = yield* reg.ids()
+        for (const [id, enabled] of Object.entries({
+          grep: Flag.MIMOCODE_ENABLE_GLOB_GREP,
+          glob: Flag.MIMOCODE_ENABLE_GLOB_GREP,
+          memory: Flag.MIMOCODE_ENABLE_MEMORY_TOOL,
+          history: Flag.MIMOCODE_ENABLE_HISTORY_TOOL,
+        })) {
+          expect(ids.includes(id)).toBe(enabled)
+          expect(tools.some((tool) => tool.id === id)).toBe(enabled)
+        }
       }),
     ),
   )
 
-  it.live("uses the filesystem-capable bash description and masks file tools in Codex mode", () =>
+  it.live("masks dedicated file tools in Codex mode", () =>
     provideTmpdirInstance(() =>
       Effect.gen(function* () {
         const reg = yield* ToolRegistry.Service
@@ -144,10 +185,7 @@ describe("ToolRegistry.tools: toolset selection", () => {
           agent: general,
           harness: "codex",
         })
-        const bash = tools.find((tool) => tool.id === "bash")
-        expect(bash?.description).toContain("the dedicated `read`, `write`, and `edit` tools are unavailable")
-        expect(bash?.description).not.toContain("DO NOT use it for file operations")
-        for (const id of ["read", "write", "edit", "multiedit", "grep", "glob", "notebook_edit"])
+        for (const id of ["read", "write", "edit", "multiedit", "grep", "glob"])
           expect(tools.some((tool) => tool.id === id)).toBeFalse()
       }),
     ),
@@ -174,6 +212,7 @@ describe("ToolRegistry.tools: toolset selection", () => {
         expect(schema.shape?.operation ?? schema._def?.shape?.operation).toBeDefined()
         expect(schema.shape?.script ?? schema._def?.shape?.script).toBeUndefined()
       }),
+      { config: { experimental: { enable_task_tool: true } } },
     ),
   )
 

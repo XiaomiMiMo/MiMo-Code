@@ -2,6 +2,7 @@ import * as CrossSpawnSpawner from "../../src/effect/cross-spawn-spawner"
 import { Effect, Layer } from "effect"
 import { afterEach, describe, expect } from "bun:test"
 import path from "path"
+import z from "zod"
 import { pathToFileURL } from "url"
 import type { Permission } from "../../src/permission"
 import type { Tool } from "../../src/tool"
@@ -31,6 +32,25 @@ const node = CrossSpawnSpawner.defaultLayer
 const it = testEffect(Layer.mergeAll(ToolRegistry.defaultLayer, node))
 
 describe("tool.skill", () => {
+  it.live("requires skill and accepts optional string args", () =>
+    provideTmpdirInstance(() =>
+      Effect.gen(function* () {
+        const registry = yield* ToolRegistry.Service
+        const tool = (yield* registry.all()).find((item) => item.id === "skill")
+        if (!tool) throw new Error("Skill tool not found")
+        const schema = z.toJSONSchema(tool.parameters)
+        expect(schema.required).toEqual(["skill"])
+        expect(schema.properties).toEqual({
+          skill: { type: "string", description: "The name of a skill from the available-skills list. Do not guess names." },
+          args: { type: "string", description: "Optional arguments for the skill" },
+        })
+        expect(tool.parameters.safeParse({ skill: "tool-skill" }).success).toBe(true)
+        expect(tool.parameters.safeParse({ name: "tool-skill" }).success).toBe(false)
+        expect(tool.parameters.safeParse({ skill: "tool-skill", args: 1 }).success).toBe(false)
+      }),
+    ),
+  )
+
   it.live("execute returns skill content block with files", () =>
     provideTmpdirInstance(
       (dir) =>
@@ -84,9 +104,10 @@ Use this skill.
 
           const result = yield* tool.execute(
             {
-              code: `const result = await tools.skill({ name: "tool-skill" })
+              code: `const result = await tools.skill({ skill: "tool-skill", args: "review example" })
 return {
   dir: result.metadata.dir,
+  hasArgs: result.output.includes("Arguments: review example"),
   hasContent: result.output.includes('<skill_content name="tool-skill">'),
   hasBase: result.output.includes(${JSON.stringify(`Base directory for this skill: ${pathToFileURL(skill).href}`)}),
   hasFile: result.output.includes(${JSON.stringify(`<file>${path.resolve(skill, "scripts", "demo.txt")}</file>`)}),
@@ -101,6 +122,7 @@ return {
           expect(result.metadata.status).toBe("completed")
           expect(result.output).toContain(`"dir": ${JSON.stringify(skill)}`)
           expect(result.output).toContain('"hasContent": true')
+          expect(result.output).toContain('"hasArgs": true')
           expect(result.output).toContain('"hasBase": true')
           expect(result.output).toContain('"hasFile": true')
         }),
@@ -125,7 +147,7 @@ return {
           const result = yield* tool.execute(
             {
               code: `try {
-  await tools.skill({ name: "fact-check" })
+  await tools.skill({ skill: "fact-check" })
   return "unexpected success"
 } catch (error) {
   return error.message
@@ -197,7 +219,7 @@ description: Anyone may start this one.
           const result = yield* tool.execute(
             {
               code: `try {
-  await tools.skill({ name: "gated-skill" })
+  await tools.skill({ skill: "gated-skill" })
   return "unexpected success"
 } catch (error) {
   return error.message
@@ -218,11 +240,11 @@ description: Anyone may start this one.
           // model-gated catalog. A mistyped name must not leak the gated skill.
           expect(tool.description).not.toContain("gated-skill")
           expect(tool.description).not.toContain("open-skill")
-          expect(tool.description).toContain("skill catalog reminders")
+          expect(tool.description).toContain("skill(input: { skill: string; args?: string })")
           const miss = yield* tool.execute(
             {
               code: `try {
-  await tools.skill({ name: "gated-skil" })
+  await tools.skill({ skill: "gated-skil" })
   return "unexpected success"
 } catch (error) {
   return error.message

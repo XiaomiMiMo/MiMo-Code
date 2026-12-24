@@ -203,7 +203,7 @@ function task(info: ToolProps<typeof ActorTool>) {
 function skill(info: ToolProps<typeof SkillTool>) {
   inline({
     icon: "→",
-    title: `Skill "${info.input.name}"`,
+    title: `Skill "${info.input.skill ?? info.metadata.name}"`,
   })
 }
 

@@ -2,6 +2,7 @@ import fs from "node:fs/promises"
 import path from "node:path"
 import { expect } from "bun:test"
 import { Deferred, Effect, Fiber, Layer } from "effect"
+import { Flag } from "../../src/flag/flag"
 import { Bus } from "../../src/bus"
 import type { Config } from "../../src/config"
 import * as CrossSpawnSpawner from "../../src/effect/cross-spawn-spawner"
@@ -109,6 +110,11 @@ for (const entry of cases)
     entry.title,
     () =>
       Effect.gen(function* () {
+        if (entry.first.name === "grep" || entry.first.name === "glob") {
+          const enabled = Flag.MIMOCODE_ENABLE_GLOB_GREP
+          Flag.MIMOCODE_ENABLE_GLOB_GREP = true
+          yield* Effect.addFinalizer(() => Effect.sync(() => { Flag.MIMOCODE_ENABLE_GLOB_GREP = enabled }))
+        }
         const previous = {
           cascade: process.env.MIMOCODE_DISABLE_FAIL_CASCADE,
           search: process.env.MIMOCODE_MCP_TOOL_SEARCH,
@@ -125,25 +131,8 @@ for (const entry of cases)
             else process.env.MIMOCODE_MCP_TOOL_SEARCH = previous.search
           }),
         )
-        const server = startScriptedLLMServer([
-          {
-            lines: toolCallsResponse([
-              { id: "first", name: entry.first.name, args: JSON.stringify(entry.first.args) },
-              { id: "following", name: entry.next.name, args: JSON.stringify(entry.next.args) },
-              { id: "read-after", name: "read", args: JSON.stringify({ file_path: "source.txt" }) },
-            ]),
-          },
-          {
-            lines: toolCallsResponse([
-              {
-                id: "recovery",
-                name: "write",
-                args: JSON.stringify({ file_path: "recovery.txt", content: "recovered" }),
-              },
-            ]),
-          },
-          { lines: textStopResponse("Recovered") },
-        ])
+        const responses: Parameters<typeof startScriptedLLMServer>[0] = []
+        const server = startScriptedLLMServer(responses)
         yield* Effect.addFinalizer(() => Effect.promise(() => server.stop()))
         const mcp =
           "mcp" in entry && entry.mcp
@@ -179,6 +168,27 @@ for (const entry of cases)
         yield* provideTmpdirInstance(
           (dir) =>
             Effect.gen(function* () {
+              const args = (call: { name: string; args: Record<string, unknown> }) =>
+                JSON.stringify(call.name === "write" ? { ...call.args, file_path: path.join(dir, String(call.args.file_path)) } : call.args)
+              responses.push(
+                {
+                  lines: toolCallsResponse([
+                    { id: "first", name: entry.first.name, args: args(entry.first) },
+                    { id: "following", name: entry.next.name, args: args(entry.next) },
+                    { id: "read-after", name: "read", args: JSON.stringify({ file_path: "source.txt" }) },
+                  ]),
+                },
+                {
+                  lines: toolCallsResponse([
+                    {
+                      id: "recovery",
+                      name: "write",
+                      args: JSON.stringify({ file_path: path.join(dir, "recovery.txt"), content: "recovered" }),
+                    },
+                  ]),
+                },
+                { lines: textStopResponse("Recovered") },
+              )
               yield* Effect.promise(() => Bun.write(path.join(dir, "source.txt"), "original"))
               if ("hook" in entry && entry.hook)
                 yield* Effect.promise(async () => {
@@ -187,7 +197,7 @@ for (const entry of cases)
                     path.join(dir, ".mimocode", "hooks", "cancel-write.ts"),
                     `export default {
   "tool.execute.before": async (input, output) => {
-    if (input.tool !== "write" || output.args.file_path !== "blocked.txt") return
+    if (input.tool !== "write" || output.args.file_path !== ${JSON.stringify(path.join(dir, "blocked.txt"))}) return
     output.cancel = true
     output.cancelReason = "Write rejected by test hook"
   }
@@ -267,19 +277,21 @@ for (const mode of ["deny", "ask"] as const)
             else process.env.MIMOCODE_DISABLE_FAIL_CASCADE = previous
           }),
         )
-        const server = startScriptedLLMServer([
-          {
-            lines: toolCallsResponse([
-              { id: "denied", name: "write", args: JSON.stringify({ file_path: "blocked.txt", content: "blocked" }) },
-              { id: "following", name: bash.name, args: JSON.stringify(bash.args) },
-            ]),
-          },
-          { lines: textStopResponse("Stopped") },
-        ])
+        const responses: Parameters<typeof startScriptedLLMServer>[0] = []
+        const server = startScriptedLLMServer(responses)
         yield* Effect.addFinalizer(() => Effect.promise(() => server.stop()))
         yield* provideTmpdirInstance(
           (dir) =>
             Effect.gen(function* () {
+              responses.push(
+                {
+                  lines: toolCallsResponse([
+                    { id: "denied", name: "write", args: JSON.stringify({ file_path: path.join(dir, "blocked.txt"), content: "blocked" }) },
+                    { id: "following", name: bash.name, args: JSON.stringify(bash.args) },
+                  ]),
+                },
+                { lines: textStopResponse("Stopped") },
+              )
               const sessions = yield* Session.Service
               const prompt = yield* SessionPrompt.Service
               const permission = yield* Permission.Service

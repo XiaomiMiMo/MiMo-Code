@@ -5337,7 +5337,7 @@ it.live("recoverable tool failure flags the error tool state for muted display",
       expect(tool.state.metadata?.recoverable).toBe(true)
       expect(tool.state.error).toContain("task list")
     }),
-    { git: true, config: providerCfg },
+    { git: true, config: (url) => ({ ...providerCfg(url), experimental: { enable_task_tool: true } }) },
   ),
 )
 

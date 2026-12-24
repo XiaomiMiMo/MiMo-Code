@@ -61,32 +61,34 @@ for (const entry of [
             else process.env.MIMOCODE_DISABLE_FAIL_CASCADE = previous.cascade
           }),
         )
-        const server = startScriptedLLMServer([
-          {
-            lines: toolCallsResponse([
-              ...(entry.prefix
-                ? [
-                    {
-                      id: "successful-prefix",
-                      name: "write",
-                      args: JSON.stringify({ file_path: "prefix.txt", content: "prefix retained" }),
-                    },
-                  ]
-                : []),
-              { id: "bad-name", name: entry.name, args: JSON.stringify(entry.args) },
-              {
-                id: "following-call",
-                name: "write",
-                args: JSON.stringify({ file_path: "tail-marker.txt", content: "tail executed" }),
-              },
-            ]),
-          },
-          { lines: textStopResponse("Recovered") },
-        ])
+        const responses: Parameters<typeof startScriptedLLMServer>[0] = []
+        const server = startScriptedLLMServer(responses)
         yield* Effect.addFinalizer(() => Effect.promise(() => server.stop()))
         yield* provideTmpdirInstance(
           (dir) =>
             Effect.gen(function* () {
+              responses.push(
+                {
+                  lines: toolCallsResponse([
+                    ...(entry.prefix
+                      ? [
+                          {
+                            id: "successful-prefix",
+                            name: "write",
+                            args: JSON.stringify({ file_path: path.join(dir, "prefix.txt"), content: "prefix retained" }),
+                          },
+                        ]
+                      : []),
+                    { id: "bad-name", name: entry.name, args: JSON.stringify(entry.args) },
+                    {
+                      id: "following-call",
+                      name: "write",
+                      args: JSON.stringify({ file_path: path.join(dir, "tail-marker.txt"), content: "tail executed" }),
+                    },
+                  ]),
+                },
+                { lines: textStopResponse("Recovered") },
+              )
               yield* Effect.promise(() => Bun.write(path.join(dir, "source.txt"), "original"))
               const sessions = yield* Session.Service
               const prompt = yield* SessionPrompt.Service

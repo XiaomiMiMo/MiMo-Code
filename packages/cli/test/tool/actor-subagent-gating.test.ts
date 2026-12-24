@@ -44,6 +44,7 @@ describe("ToolRegistry.tools: actor tool subagent gating", () => {
       Effect.gen(function* () {
         expect(yield* ids(yield* get("build"))).toContain("actor")
       }),
+      { config: { experimental: { enable_actor_tool: true } } },
     ),
   )
 
@@ -53,6 +54,7 @@ describe("ToolRegistry.tools: actor tool subagent gating", () => {
         expect(yield* ids(yield* get("general"))).not.toContain("actor")
         expect(yield* ids(yield* get("explore"))).not.toContain("actor")
       }),
+      { config: { experimental: { enable_actor_tool: true } } },
     ),
   )
 
@@ -69,7 +71,7 @@ describe("ToolRegistry.tools: actor tool subagent gating", () => {
           expect(tools).toContain("edit")
           expect(tools).toContain("bash")
         }),
-      { config: { agent: { helper: { description: "Helper", mode: "subagent" } } } },
+      { config: { experimental: { enable_actor_tool: true }, agent: { helper: { description: "Helper", mode: "subagent" } } } },
     ),
   )
 
@@ -84,6 +86,7 @@ describe("ToolRegistry.tools: actor tool subagent gating", () => {
         expect(writer.mode).toBe("subagent")
         expect(yield* ids(writer)).toEqual(yield* ids(yield* get("build")))
       }),
+      { config: { experimental: { enable_actor_tool: true } } },
     ),
   )
 
@@ -101,7 +104,7 @@ describe("ToolRegistry.tools: actor tool subagent gating", () => {
             })
           }
         }),
-      { config: { agent: { helper: { description: "Helper", mode: "subagent" } } } },
+      { config: { experimental: { enable_actor_tool: true }, agent: { helper: { description: "Helper", mode: "subagent" } } } },
     ),
   )
 })

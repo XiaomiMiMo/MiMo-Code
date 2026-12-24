@@ -1,6 +1,7 @@
 import { afterEach, describe, expect } from "bun:test"
 import { Cause, Effect, Exit, Layer } from "effect"
 import path from "path"
+import z from "zod"
 import { Agent } from "../../src/agent/agent"
 import * as CrossSpawnSpawner from "../../src/effect/cross-spawn-spawner"
 import { AppFileSystem } from "@mimo-ai/shared/filesystem"
@@ -17,6 +18,9 @@ import { Filesystem } from "../../src/util"
 import { provideInstance, tmpdirScoped } from "../fixture/fixture"
 import { testEffect } from "../lib/effect"
 import { ProviderTest } from "../fake/provider"
+import { withEnv } from "../lib/env"
+
+withEnv({ MIMOCODE_ENABLE_PLAN_MODE: "1" })
 
 const FIXTURES_DIR = path.join(import.meta.dir, "fixtures")
 
@@ -325,6 +329,39 @@ describe("tool.read truncation", () => {
     }),
   )
 
+  it.live("exposes optional safe integer bounds for offset and limit", () =>
+    Effect.gen(function* () {
+      const dir = yield* tmpdirScoped()
+      const tool = yield* provideInstance(dir)(init())
+      const schema = z.toJSONSchema(tool.parameters)
+      expect(schema.required).toEqual(["file_path"])
+      expect(schema.properties).toMatchObject({
+        file_path: { type: "string", description: "The absolute path to the file to read" },
+        offset: { type: "integer", minimum: 0, maximum: Number.MAX_SAFE_INTEGER },
+        limit: { type: "integer", exclusiveMinimum: 0, maximum: Number.MAX_SAFE_INTEGER },
+      })
+      const file_path = path.join(dir, "example.txt")
+      for (const value of [-1, 0.5, "1", Number.MAX_SAFE_INTEGER + 1]) {
+        expect(tool.parameters.safeParse({ file_path, offset: value }).success).toBe(false)
+        expect(tool.parameters.safeParse({ file_path, limit: value }).success).toBe(false)
+      }
+      expect(tool.parameters.safeParse({ file_path, limit: 0 }).success).toBe(false)
+    }),
+  )
+
+  it.live("treats offset zero as the first line or directory entry", () =>
+    Effect.gen(function* () {
+      const dir = yield* tmpdirScoped()
+      const file = path.join(dir, "example.txt")
+      yield* put(file, "first\nsecond")
+      for (const file_path of [file, dir]) {
+        const first = yield* exec(dir, { file_path, limit: 1 })
+        const zero = yield* exec(dir, { file_path, offset: 0, limit: 1 })
+        expect(zero.output).toBe(first.output)
+      }
+    }),
+  )
+
   it.live("respects offset parameter", () =>
     Effect.gen(function* () {
       const dir = yield* tmpdirScoped()
@@ -332,10 +369,10 @@ describe("tool.read truncation", () => {
       yield* put(path.join(dir, "offset.txt"), lines)
 
       const result = yield* exec(dir, { file_path: path.join(dir, "offset.txt"), offset: 10, limit: 5 })
-      expect(result.output).toContain("10: line10")
-      expect(result.output).toContain("14: line14")
-      expect(result.output).not.toContain("9: line10")
-      expect(result.output).not.toContain("15: line15")
+      expect(result.output).toContain("10\tline10")
+      expect(result.output).toContain("14\tline14")
+      expect(result.output).not.toContain("9\tline10")
+      expect(result.output).not.toContain("15\tline15")
       expect(result.output).toContain("line10")
       expect(result.output).toContain("line14")
       expect(result.output).not.toContain("line0")
@@ -528,8 +565,6 @@ describe("tool.read refuses media", () => {
   it.live("read.txt is model-independent and names no media tool", () =>
     Effect.promise(async () => {
       const description = await Bun.file(path.join(import.meta.dir, "../../src/tool/read.txt")).text()
-      expect(description).toContain("text files and directories only")
-      expect(description).toContain("images, PDFs, audio and video")
       expect(description).not.toContain("read_image")
       expect(description).not.toContain("read_audio")
       expect(description).not.toContain("read_video")

@@ -790,7 +790,7 @@ export type QuestionInfo = {
    */
   custom?: boolean
   /**
-   * i18n key for client-side translation (e.g. plan_exit). When set, clients may translate question/options text using this key as a namespace.
+   * i18n key for client-side translation. When set, clients may translate question/options text using this key as a namespace.
    */
   key?: string
   /**
@@ -3059,6 +3059,14 @@ export type Config = {
     control_model?: string
   }
   experimental?: {
+    /**
+     * Expose the task tool to models (default off).
+     */
+    enable_task_tool?: boolean
+    /**
+     * Allow autonomous actor delegation (default off). Explicit @agent requests remain available.
+     */
+    enable_actor_tool?: boolean
     disable_paste_summary?: boolean
     /**
      * Enable the batch tool

@@ -6,7 +6,6 @@ import { Effect, Layer, ManagedRuntime } from "effect"
 import { EditTool } from "../../src/tool/edit"
 import { WriteTool } from "../../src/tool/write"
 import { ApplyPatchTool } from "../../src/tool/apply_patch"
-import { NotebookEditTool } from "../../src/tool/notebook-edit"
 import { Instance } from "../../src/project/instance"
 import { LSP } from "../../src/lsp"
 import { AppFileSystem } from "@mimo-ai/shared/filesystem"
@@ -72,11 +71,6 @@ const write = async (args: Tool.InferParameters<typeof WriteTool>, ctx: Tool.Con
 
 const applyPatchTool = async (args: Tool.InferParameters<typeof ApplyPatchTool>, ctx: Tool.Context) => {
   const tool = await runtime.runPromise(Effect.flatMap(ApplyPatchTool, (info) => info.init()))
-  return Effect.runPromise(tool.execute(args, ctx))
-}
-
-const notebookEdit = async (args: Tool.InferParameters<typeof NotebookEditTool>, ctx: Tool.Context) => {
-  const tool = await runtime.runPromise(Effect.flatMap(NotebookEditTool, (info) => info.init()))
   return Effect.runPromise(tool.execute(args, ctx))
 }
 
@@ -218,63 +212,6 @@ describe("file tools publish applyable diffs", () => {
     })
   })
 
-  test("edit with empty old_string overwriting an existing file", async () => {
-    await using tmp = await tmpdir()
-    const file = path.join(tmp.path, "deep.ts")
-    const before = indentedSource()
-    const requested = indentedSource({ index: 3, value: "30" })
-    await fs.writeFile(file, before, "utf-8")
-    const { ctx, asked } = makeCtx()
-
-    await Instance.provide({
-      directory: tmp.path,
-      fn: async () => {
-        const result = await edit({ file_path: file, old_string: "", new_string: requested }, ctx)
-        const after = await fs.readFile(file, "utf-8")
-        expect(after).toBe(requested)
-        expect(result.metadata.diff).not.toContain("@@ -0,0 ")
-        expectApplies(before, result.metadata.diff, after)
-        expectApplies(before, result.metadata.filediff.patch, after)
-        expectApplies(before, asked[0]?.metadata.diff, requested)
-      },
-    })
-  })
-
-  test("edit with empty old_string reflects the formatted file", async () => {
-    await using tmp = await tmpdir({ config: uppercaseFormatter })
-    const file = path.join(tmp.path, "note.fmt")
-    const { ctx } = makeCtx()
-
-    await Instance.provide({
-      directory: tmp.path,
-      fn: async () => {
-        const result = await edit({ file_path: file, old_string: "", new_string: "created\n" }, ctx)
-        const after = await fs.readFile(file, "utf-8")
-        expect(after).toBe("CREATED\n")
-        expectApplies("", result.metadata.diff, after)
-      },
-    })
-  })
-
-  test("edit with empty old_string keeps line-ending changes in the diff", async () => {
-    await using tmp = await tmpdir()
-    const file = path.join(tmp.path, "crlf.txt")
-    const before = "alpha\r\nbeta\r\n"
-    await fs.writeFile(file, before, "utf-8")
-    const { ctx } = makeCtx()
-
-    await Instance.provide({
-      directory: tmp.path,
-      fn: async () => {
-        const result = await edit({ file_path: file, old_string: "", new_string: "alpha\nbeta\n" }, ctx)
-        const after = await fs.readFile(file, "utf-8")
-        expect(after).toBe("alpha\nbeta\n")
-        expectApplies(before, result.metadata.diff, after)
-        expectApplies(before, result.metadata.filediff.patch, after)
-      },
-    })
-  })
-
   test("apply_patch add, update and delete", async () => {
     await using tmp = await tmpdir({ git: true })
     const updated = path.join(tmp.path, "deep.ts")
@@ -332,39 +269,6 @@ describe("file tools publish applyable diffs", () => {
         expectApplies(before, result.metadata.diff, after)
         expectApplies(before, result.metadata.files[0]?.patch, after)
         expectApplies(before, asked[0]?.metadata.diff, after)
-      },
-    })
-  })
-
-  test("notebook-edit replacing a cell", async () => {
-    await using tmp = await tmpdir()
-    const file = path.join(tmp.path, "demo.ipynb")
-    const notebook = (source: string[]) =>
-      JSON.stringify(
-        {
-          cells: [{ cell_type: "code", id: "cell-a", source, metadata: {}, outputs: [], execution_count: null }],
-          metadata: {},
-          nbformat: 4,
-          nbformat_minor: 5,
-        },
-        null,
-        1,
-      ) + "\n"
-    const before = notebook(Array.from({ length: 12 }, (_, index) => `x${index} = ${index}\n`))
-    await fs.writeFile(file, before, "utf-8")
-    const { ctx } = makeCtx()
-
-    await Instance.provide({
-      directory: tmp.path,
-      fn: async () => {
-        const source = Array.from({ length: 12 }, (_, index) => `x${index} = ${index === 6 ? 60 : index}`).join("\n")
-        const result = await notebookEdit(
-          { notebook_path: file, cell_id: "cell-a", new_source: source, edit_mode: "replace" },
-          ctx,
-        )
-        const after = await fs.readFile(file, "utf-8")
-        expect(after).not.toBe(before)
-        expectApplies(before, result.metadata.diff, after)
       },
     })
   })

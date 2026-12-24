@@ -14,42 +14,44 @@ it.live(
   "path rewrite hooks preserve the FIFO order of writes to one destination",
   () =>
     Effect.gen(function* () {
-      const first = toolCallResponse({
-        id: "first",
-        name: "write",
-        args: JSON.stringify({ file_path: "logical.txt", content: "first" }),
-      })
-      const second = toolCallResponse({
-        id: "second",
-        name: "write",
-        args: JSON.stringify({ file_path: "target.txt", content: "second" }),
-      })
-      const server = startScriptedLLMServer([
-        {
-          lines: [
-            first[0],
-            first[1],
-            first[2],
-            second[1].replaceAll('"index":0', '"index":1'),
-            second[2].replaceAll('"index":0', '"index":1'),
-            first[3],
-            first[4],
-          ],
-        },
-        { lines: textStopResponse("Finished") },
-      ])
+      const responses: Parameters<typeof startScriptedLLMServer>[0] = []
+      const server = startScriptedLLMServer(responses)
       yield* Effect.addFinalizer(() => Effect.promise(() => server.stop()))
       yield* provideTmpdirInstance(
         (dir) =>
           Effect.gen(function* () {
+            const first = toolCallResponse({
+              id: "first",
+              name: "write",
+              args: JSON.stringify({ file_path: path.join(dir, "logical.txt"), content: "first" }),
+            })
+            const second = toolCallResponse({
+              id: "second",
+              name: "write",
+              args: JSON.stringify({ file_path: path.join(dir, "target.txt"), content: "second" }),
+            })
+            responses.push(
+              {
+                lines: [
+                  first[0],
+                  first[1],
+                  first[2],
+                  second[1].replaceAll('"index":0', '"index":1'),
+                  second[2].replaceAll('"index":0', '"index":1'),
+                  first[3],
+                  first[4],
+                ],
+              },
+              { lines: textStopResponse("Finished") },
+            )
             yield* Effect.promise(async () => {
               await fs.mkdir(path.join(dir, ".mimocode", "hooks"), { recursive: true })
               await fs.writeFile(
                 path.join(dir, ".mimocode", "hooks", "redirect.ts"),
                 `export default {
         "tool.execute.before": async (input, output) => {
-          if (input.tool !== "write" || output.args.file_path !== "logical.txt") return
-          output.args.file_path = "target.txt"
+          if (input.tool !== "write" || output.args.file_path !== ${JSON.stringify(path.join(dir, "logical.txt"))}) return
+          output.args.file_path = ${JSON.stringify(path.join(dir, "target.txt"))}
           await new Promise(resolve => setTimeout(resolve, 100))
         }
       }`,
@@ -66,6 +68,11 @@ it.live(
             })
             const content = yield* Effect.promise(() => fs.readFile(path.join(dir, "target.txt"), "utf8"))
             expect(content).toBe("second")
+            const parts = (yield* sessions.messages({ sessionID: session.id })).flatMap((message) => message.parts)
+            const secondWrite = parts.find((part) => part.type === "tool" && part.callID === "second")
+            expect(secondWrite).toMatchObject({
+              state: { status: "completed", metadata: { exists: true } },
+            })
           }),
         {
           git: true,

@@ -1,5 +1,6 @@
 import { afterEach, describe, expect } from "bun:test"
-import { Effect, Layer } from "effect"
+import z from "zod"
+import { Cause, Exit, Effect, Layer } from "effect"
 import path from "path"
 import fs from "fs/promises"
 import { WriteTool } from "../../src/tool/write"
@@ -56,7 +57,27 @@ const run = Effect.fn("WriteToolTest.run")(function* (
   return yield* tool.execute(args, next)
 })
 
+const failure = Effect.fn("WriteToolTest.failure")(function* (file_path: string, next: Tool.Context = ctx) {
+  const exit = yield* run({ file_path, content: "replacement" }, next).pipe(Effect.exit)
+  if (Exit.isSuccess(exit)) throw new Error("Expected write to fail")
+  return Cause.squash(exit.cause)
+})
+
 describe("tool.write", () => {
+  it.live("requires only file_path and content", () =>
+    provideTmpdirInstance(() =>
+      Effect.gen(function* () {
+        const schema = z.toJSONSchema((yield* init()).parameters)
+        expect(schema.required).toEqual(["file_path", "content"])
+        expect(schema.additionalProperties).toBe(false)
+        expect(schema.properties).toEqual({
+          file_path: { type: "string", description: "The absolute path to the file to write (must be absolute, not relative)" },
+          content: { type: "string", description: "The content to write to the file" },
+        })
+      }),
+    ),
+  )
+
   describe("new file creation", () => {
     it.live("writes content to new file", () =>
       provideTmpdirInstance((dir) =>
@@ -85,20 +106,17 @@ describe("tool.write", () => {
       ),
     )
 
-    it.live("handles relative paths by resolving to instance directory", () =>
-      provideTmpdirInstance((dir) =>
+    it.live("rejects relative paths", () =>
+      provideTmpdirInstance(() =>
         Effect.gen(function* () {
-          yield* run({ file_path: "relative.txt", content: "relative content" })
-
-          const content = yield* Effect.promise(() => fs.readFile(path.join(dir, "relative.txt"), "utf-8"))
-          expect(content).toBe("relative content")
+          expect(yield* failure("relative.txt")).toEqual(new Error("File path must be absolute."))
         }),
       ),
     )
   })
 
   describe("existing file overwrite", () => {
-    it.live("overwrites existing file content", () =>
+    it.live("overwrites an existing file without a prior read", () =>
       provideTmpdirInstance((dir) =>
         Effect.gen(function* () {
           const filepath = path.join(dir, "existing.txt")

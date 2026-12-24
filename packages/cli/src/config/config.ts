@@ -375,6 +375,12 @@ const InfoSchema = Schema.Struct({
   ).annotate({ description: "Voice input provider and model configuration." }),
   experimental: Schema.optional(
     Schema.Struct({
+      enable_task_tool: Schema.optional(Schema.Boolean).annotate({
+        description: "Expose the task tool to models (default off).",
+      }),
+      enable_actor_tool: Schema.optional(Schema.Boolean).annotate({
+        description: "Allow autonomous actor delegation (default off). Explicit @agent requests remain available.",
+      }),
       disable_paste_summary: Schema.optional(Schema.Boolean),
       batch_tool: Schema.optional(Schema.Boolean).annotate({ description: "Enable the batch tool" }),
       openTelemetry: Schema.optional(Schema.Boolean).annotate({

@@ -42,7 +42,13 @@ const childPrompt = "ACTOR-RECEIPT-CHILD: Report that the check is complete."
 const task = { description: "Check the receipt fixture", prompt: childPrompt, subagent_type: "general" }
 
 describe("persisted actor model receipt", () => {
-  for (const { name, operation, expected } of [
+  for (const { name, operation, expected, mention } of [
+    {
+      name: "explicit @general still launches with autonomous delegation disabled",
+      operation: { action: "run", ...task },
+      expected: parentModel,
+      mention: true,
+    },
     {
       name: "spawn with no model records the parent turn's route",
       operation: { action: "spawn", ...task },
@@ -75,7 +81,10 @@ describe("persisted actor model receipt", () => {
             sessionID: parent.id,
             agent: "build",
             model: parentModel,
-            parts: [{ type: "text", text: "Delegate a receipt check." }],
+            parts: [
+              ...(mention ? [{ type: "agent" as const, name: "general" }] : []),
+              { type: "text", text: "Delegate a receipt check." },
+            ],
           })
 
           // Read the recorded tool part from SQLite, not from the prompt result.
@@ -89,7 +98,10 @@ describe("persisted actor model receipt", () => {
           expect(part.state.metadata).toMatchObject({ sessionId: parent.id, actorId: expect.any(String) })
           expect(part.state.metadata.model).toEqual(expected)
         }),
-        { git: true, config },
+        {
+          git: true,
+          config: (url) => ({ ...config(url), experimental: { enable_actor_tool: !mention } }),
+        },
       ),
     )
   }

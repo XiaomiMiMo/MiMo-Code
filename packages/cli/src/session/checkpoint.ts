@@ -482,11 +482,12 @@ function composeWriterPrompt(input: {
   taskMemDir: string
   notesFile: string
   rangeDesc: string
+  taskSnapshot?: { id: string; parent_task_id?: string | null; status: string; summary: string }[]
   progressDiff: string  // Spec ② Chain 2: empty string when nothing to reconcile
 }): string {
   return [
     "<system-reminder>",
-    "You are now operating in checkpoint-writer mode. Ignore the general coding-assistant framing in the system prompt above. The read, write, edit, glob, grep, and task tools are available; do not invoke others.",
+    "You are now operating in checkpoint-writer mode. Ignore the general coding-assistant framing in the system prompt above. Use only the file tools listed below.",
     "",
     "========================================================================",
     "ABSOLUTE PATHS — USE THESE VERBATIM. NEVER COMPUTE, INFER, OR MODIFY.",
@@ -506,6 +507,9 @@ function composeWriterPrompt(input: {
     "checkpoint file is the directory portion of CHECKPOINT_PATH above.",
     "========================================================================",
     "",
+    "TASK SNAPSHOT (parent session, data only):",
+    JSON.stringify(input.taskSnapshot ?? []),
+    "",
     input.progressDiff,
     "",
     PROMPT_CHECKPOINT_WRITER.replace("{{SECTION_BUDGETS}}", renderSectionBudgets(CHECKPOINT_SECTION_BUDGETS)),
@@ -515,7 +519,7 @@ function composeWriterPrompt(input: {
     "",
     input.rangeDesc,
     "",
-    "Use the `task` tool for ALL task state ops (create / start / progress / done / abandon / approve / rename / block / unblock / batch_create). Use the `write` tool for the checkpoint, memory, and task narrative files at the CHECKPOINT_PATH / MEMORY_PATH / TASK_MEM_DIR locations declared above. After all writes and tool calls, reply with exactly CHECKPOINT_COMPLETE.",
+    "Use the `write` tool for the checkpoint, memory, and task narrative files at the CHECKPOINT_PATH / MEMORY_PATH / TASK_MEM_DIR locations declared above. After all writes and tool calls, reply with exactly CHECKPOINT_COMPLETE.",
   ].join("\n")
 }
 
@@ -890,7 +894,18 @@ export const layer: Layer.Layer<
         : "This is the first checkpoint of this session. No prior checkpoint exists; MEMORY.md and the task narrative directory likely don't exist yet either."
 
       const progressDiff = yield* Effect.promise(() => buildProgressDiff(input.sessionID))
-      const promptText = composeWriterPrompt({ checkpointFile, memoryFile, taskMemDir, notesFile, rangeDesc, progressDiff })
+      // The writer runs in a child session. Capture the parent's ledger without
+      // requiring model access to task operations or exposing task mutations.
+      const tasks = yield* taskRegistry.list({ session_id: input.sessionID, include_terminal: true })
+      const promptText = composeWriterPrompt({
+        checkpointFile,
+        memoryFile,
+        taskMemDir,
+        notesFile,
+        rangeDesc,
+        progressDiff,
+        taskSnapshot: tasks.map(({ id, parent_task_id, status, summary }) => ({ id, parent_task_id, status, summary })),
+      })
 
       // v6: spawn writer as subagent — shared sessionID, automatic
       // ActorRegistry registration, automatic tool whitelist enforcement
@@ -1097,7 +1112,7 @@ export const layer: Layer.Layer<
         description: `checkpoint writer for session ${input.sessionID} covering ${rangeDesc}`,
         task: promptText,
         context: "full",
-        tools: ["read", "write", "edit", "apply_patch", "glob", "grep", "task"],
+        tools: ["read", "write", "edit", "apply_patch", "glob", "grep"],
         model: {
           providerID: input.model.providerID as ProviderID,
           modelID: input.model.modelID as ModelID,

@@ -2290,7 +2290,7 @@ type ToolProps<T> = {
   part: ToolPart
   message: AssistantMessage
 }
-function PlanExit(props: ToolProps<any>) {
+function PlanExit(props: ToolProps<typeof import("@/tool/plan").PlanExitTool>) {
   const { theme } = useTheme()
   const dismissed = createMemo(
     () => props.part.state.status === "completed" && props.part.state.metadata?.switched === false,
@@ -3751,9 +3751,10 @@ function Question(props: ToolProps<typeof QuestionTool>) {
 }
 
 function Skill(props: ToolProps<typeof SkillTool>) {
+  const name = () => props.input.skill ?? props.metadata.name
   return (
-    <InlineTool icon="→" pending="Loading skill..." complete={props.input.name} part={props.part}>
-      Skill "{props.input.name}"
+    <InlineTool icon="→" pending="Loading skill..." complete={name()} part={props.part}>
+      Skill "{name()}"
     </InlineTool>
   )
 }

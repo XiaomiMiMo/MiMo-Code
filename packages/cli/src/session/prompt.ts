@@ -1615,6 +1615,7 @@ Keep planning proportional to task complexity: for simple combinations, two or t
           }
       }
 
+      if (!Agent.planEnabled(cfg)) return input.messages
       if (input.agent.name !== "plan" && assistantMessage?.info.agent === "plan") {
         const plan = Session.plan(input.session)
         if (!(yield* fsys.existsSafe(plan))) return input.messages
@@ -1644,7 +1645,7 @@ Keep planning proportional to task complexity: for simple combinations, two or t
           messageID: userMessage.info.id,
           sessionID: userMessage.info.sessionID,
           type: "text",
-          text: `<system-reminder>Plan mode is still active (read-only; only writable file: ${plan}). Do NOT implement. End your turn with Question tool or PlanExit.</system-reminder>`,
+          text: `<system-reminder>Plan mode is still active (read-only; only writable file: ${plan}). Do NOT implement. End your turn with Question tool or plan_exit.</system-reminder>`,
           synthetic: true,
         })
         userMessage.parts.push(part)
@@ -1734,11 +1735,11 @@ Goal: Write your final plan to the plan file (the only file you can edit).
 - Include the paths of critical files to be modified
 - Include a verification section describing how to test the changes end-to-end (run the code, use MCP tools, run tests)
 
-### Phase 5: Call PlanExit tool
-At the very end of your turn, once you have asked the user questions and are happy with your final plan file - you should always call PlanExit to indicate to the user that you are done planning.
-This is critical - your turn should only end with either asking the user a question or calling PlanExit. Do not stop unless it's for these 2 reasons.
+### Phase 5: Call plan_exit tool
+At the very end of your turn, once you have asked the user questions and are happy with your final plan file - you should always call plan_exit to indicate to the user that you are done planning.
+This is critical - your turn should only end with either asking the user a question or calling plan_exit. Do not stop unless it's for these 2 reasons.
 
-**Important:** Use Question tool to clarify requirements/approach, use PlanExit to request plan approval. Do NOT use Question tool to ask "Is this plan okay?" - that's what PlanExit does.
+**Important:** Use Question tool to clarify requirements/approach, use plan_exit to request plan approval. Do NOT use Question tool to ask "Is this plan okay?" - that's what plan_exit does.
 
 NOTE: At any point in time through this workflow you should feel free to ask the user questions or clarifications. Don't make large assumptions about user intent. The goal is to present a well researched plan to the user, and tie any loose ends before implementation begins.
 </system-reminder>`,
@@ -1754,7 +1755,7 @@ NOTE: At any point in time through this workflow you should feel free to ask the
       session: Session.Info
       tools?: Record<string, boolean>
       processor: Pick<SessionProcessor.Handle, "message" | "updateToolCall" | "completeToolCall" | "toolGate" | "executeTool" | "registerTool">
-      bypassAgentCheck: boolean
+      mentionedAgents: string[]
       messages: MessageV2.WithParts[]
       agentID?: string
       task_id?: string
@@ -1859,7 +1860,7 @@ NOTE: At any point in time through this workflow you should feel free to ask the
         extra: {
           model: input.model,
           harness: input.harness,
-          bypassAgentCheck: input.bypassAgentCheck,
+          bypassAgentCheck: input.mentionedAgents.length > 0,
           promptOps,
           ...(whitelist ? { toolWhitelist: [...whitelist] } : {}),
           mcpToolSearch: mcpCatalog.current,
@@ -1870,6 +1871,7 @@ NOTE: At any point in time through this workflow you should feel free to ask the
         actorID: input.agentID,
         taskId: input.task_id,
         messages: input.messages,
+        mentionedAgents: input.mentionedAgents,
         metadata: (val) =>
           input.processor.updateToolCall(options.toolCallId, (match) => {
             if (!["running", "pending"].includes(match.state.status)) return match
@@ -1911,6 +1913,7 @@ NOTE: At any point in time through this workflow you should feel free to ask the
       // direct call still resolves. `activeTools` below is the separate provider-
       // facing schema allowlist and stays compact in Codex mode.
       for (const item of yield* registry.registered({
+        explicitActor: input.mentionedAgents.length > 0,
         modelID: input.model.id,
         apiModelID: input.model.api.id,
         family: input.model.family,
@@ -5963,16 +5966,13 @@ NOTE: At any point in time through this workflow you should feel free to ask the
               })
 
               const outcome: "break" | "continue" = yield* Effect.gen(function* () {
-                const lastUserMsg = msgs.findLast((m) => m.info.role === "user")
-                const bypassAgentCheck = lastUserMsg?.parts.some((p) => p.type === "agent") ?? false
-
                 const resolvedTools = yield* resolveTools({
                   agent,
                   session,
                   model,
                   tools: lastUser.tools,
                   processor: handle,
-                  bypassAgentCheck,
+                  mentionedAgents: Tool.mentionedAgents(msgs),
                   messages: msgs,
                   agentID: lastUser.agentID,
                   task_id,

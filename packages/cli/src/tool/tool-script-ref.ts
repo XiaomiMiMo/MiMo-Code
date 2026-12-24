@@ -11,17 +11,19 @@ import type { ModelID, ProviderID } from "../provider/schema"
 import type * as Tool from "./tool"
 import type { HarnessMode } from "./gpt"
 
+export type ToolSelection = {
+  providerID: ProviderID
+  modelID: ModelID
+  apiModelID?: string
+  family?: string
+  agent: Agent.Info
+  harness?: HarnessMode
+  /** The current user message explicitly names an agent. */
+  explicitActor?: boolean
+}
+
 export const toolScriptRegistry: {
-  current:
-    | ((input?: {
-        providerID: ProviderID
-        modelID: ModelID
-        apiModelID?: string
-        family?: string
-        agent: Agent.Info
-        harness?: HarnessMode
-      }) => Effect.Effect<Tool.Def[]>)
-    | undefined
+  current: ((input?: ToolSelection) => Effect.Effect<Tool.Def[]>) | undefined
 } = { current: undefined }
 
 // Codex keeps one compact advertised surface while the runtime still registers

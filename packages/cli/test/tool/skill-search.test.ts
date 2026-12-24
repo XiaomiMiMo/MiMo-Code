@@ -16,14 +16,14 @@ import { withEnv } from "../lib/env"
 
 // The Compose Next discovery test below needs the builtin bundle extracted,
 // and sibling files disable it, so force it back on for this file only.
-withEnv({ MIMOCODE_DISABLE_BUILTIN_SKILLS: undefined })
+withEnv({ MIMOCODE_ENABLE_PLAN_MODE: "1", MIMOCODE_DISABLE_BUILTIN_SKILLS: undefined, MIMOCODE_ENABLE_SKILL_SEARCH: "true" })
 
 const it = testEffect(
   Layer.mergeAll(ToolRegistry.defaultLayer, Agent.defaultLayer, Skill.defaultLayer, CrossSpawnSpawner.defaultLayer),
 )
 
 describe("tool.skill_search", () => {
-  it.live.skip("loads the highest-confidence exact match", () =>
+  it.live("loads the highest-confidence exact match", () =>
     provideTmpdirInstance(
       (dir) =>
         Effect.gen(function* () {
@@ -96,7 +96,7 @@ Build the management presentation.
     ),
   )
 
-  it.live.skip("returns no_match when no skill is relevant", () =>
+  it.live("returns no_match when no skill is relevant", () =>
     provideTmpdirInstance(
       () =>
         Effect.gen(function* () {
@@ -134,7 +134,7 @@ Build the management presentation.
     ),
   )
 
-  it.live.skip("returns uncertain BM25 matches without loading a skill", () =>
+  it.live("returns uncertain BM25 matches without loading a skill", () =>
     provideTmpdirInstance(
       (dir) =>
         Effect.gen(function* () {

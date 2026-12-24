@@ -615,6 +615,7 @@ export const ToolScriptTool = Tool.define(
                     apiModelID: model.api?.id,
                     family: model.family,
                     agent: agentInfo,
+                    explicitActor: Boolean(ctx.mentionedAgents?.length),
                     harness,
                   }
                 : undefined,

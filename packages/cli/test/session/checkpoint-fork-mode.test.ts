@@ -6,7 +6,7 @@ import { Config } from "../../src/config"
 import { Agent } from "../../src/agent/agent"
 import { Memory } from "../../src/memory"
 import { ActorRegistry } from "../../src/actor/registry"
-import { Actor, type AgentOutcome } from "../../src/actor/spawn"
+import { Actor, type AgentOutcome, type SpawnInput } from "../../src/actor/spawn"
 import { spawnRef } from "../../src/actor/spawn-ref"
 import { prefixCaptureRef, type PrefixCaptureFn } from "../../src/session/prefix-capture-ref"
 import { TaskRegistry } from "../../src/task/registry"
@@ -34,7 +34,7 @@ const ref = {
 // captureLog captures the prefix-capture function calls (agentName + msgs[0] info).
 // settle: when true, actor.spawn settles outcome with success immediately so the
 // settle watcher fires deterministically (mirrors checkpoint-child-session.test.ts).
-const spawnLog: { count: number; lastInput?: { sessionID: string; mode: string; forkContext?: unknown } } = { count: 0 }
+const spawnLog: { count: number; lastInput?: SpawnInput } = { count: 0 }
 const captureLog: { calls: Array<{ sessionID: string; agentName: string; msgsLen: number; firstMsgRole?: string; firstMsgID?: string }> } = { calls: [] }
 
 // Actor stub: records spawn input (incl. forkContext) and settles outcome with
@@ -49,7 +49,7 @@ const recordingActor = Layer.effect(
         Effect.gen(function* () {
           counter += 1
           spawnLog.count = counter
-          spawnLog.lastInput = { sessionID: input.sessionID, mode: input.mode, forkContext: input.forkContext }
+          spawnLog.lastInput = input
           const outcome = yield* Deferred.make<AgentOutcome>()
           yield* Deferred.succeed(outcome, { status: "success", finalText: "ok" })
           return {
@@ -233,6 +233,8 @@ describe("checkpoint writer forkContext shape per mode", () => {
 
           const svc = yield* SessionCheckpoint.Service
           const { info, u2 } = yield* seedFourMessages()
+          const tasks = yield* TaskRegistry.Service
+          const task = yield* tasks.create({ session_id: info.id, summary: "Parent task example" })
 
           const outcome = yield* svc.tryStartCheckpointWriter({
             sessionID: info.id,
@@ -240,6 +242,10 @@ describe("checkpoint writer forkContext shape per mode", () => {
             promptOps: {} as never,
           })
           expect(outcome).toBe("started")
+
+          expect(spawnLog.lastInput?.sessionID).not.toBe(info.id)
+          expect(spawnLog.lastInput?.task).toContain(task.summary)
+          expect(spawnLog.lastInput?.tools).not.toContain("task")
 
           // Capture invoked exactly once — for the parent's watermark slice.
           expect(captureLog.calls.length).toBe(1)

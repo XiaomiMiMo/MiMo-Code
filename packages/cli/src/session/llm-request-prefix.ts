@@ -6,7 +6,7 @@ import type { SessionID } from "./schema"
 import type { Agent } from "../agent/agent"
 import type { Provider } from "../provider"
 import { LLM } from "./llm"
-import { ToolRegistry } from "../tool"
+import { Tool, ToolRegistry } from "../tool"
 import { ProviderTransform } from "../provider"
 import { ToolCompat } from "../util"
 import type { PromptConfig } from "./session"
@@ -93,6 +93,7 @@ export const buildLLMRequestPrefix = Effect.fn("Session.buildLLMRequestPrefix")(
 
   // Resolve tools using parent agent's permission and toolAllowlist
   const toolDefs = yield* toolRegistry.tools({
+    explicitActor: Tool.mentionedAgents(input.msgs).length > 0,
     modelID: input.model.id,
     apiModelID: input.model.api.id,
     family: input.model.family,

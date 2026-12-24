@@ -99,7 +99,7 @@ describe("session.system", () => {
     expect(prompt).toContain("keep dependencies sequential")
     expect(prompt).toContain("including a single small call")
     expect(prompt).toContain("tools.<name>(...)")
-    expect(prompt).toContain('tools.skill({ name: "<skill-name>" })')
+    expect(prompt).toContain('tools.skill({ skill: "<skill-name>" })')
     expect(prompt).toContain("return result.output")
     expect(prompt).toContain("never call an unavailable top-level `skill`")
     expect(prompt).not.toContain("When possible, prefer parallelization over sequential tool calls")

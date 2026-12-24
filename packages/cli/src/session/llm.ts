@@ -147,7 +147,7 @@ This is your ONLY legal scratchpad — don't create \`learning.md\`, \`scratch.m
 ${[
   ...(checkpointEnabled ? ["- Don't edit checkpoint.md — that's the writer's domain."] : []),
   "- Don't create memory files other than notes.md (no learning.md, no scratch.md). Use notes.md for any free-form entry.",
-  "- Don't ask the user about something memory may already record — search first via the Grep and Read tools.",
+  "- Don't ask the user about something memory may already record — search first, then read matching sections.",
 ].join("\n")}`,
     ...(checkpointEnabled
       ? [
@@ -163,7 +163,7 @@ After a checkpoint rebuild, the following dumps may be already in your context (
 If these dumps are visible in your context:
 
 - Do NOT read them again as whole files. The bytes are already in front of you.
-- For specific past details (a particular turn's content, a specific tool output, an old command), use the Grep tool with a keyword pattern to target the exact item — do not pull a whole file.
+- For specific past details (a particular turn's content, a specific tool output, an old command), search by keyword with an available search tool or shell command to target the exact item — do not pull a whole file.
 - For files NOT in the rebuild dump (per-task splitover progress.md files for tasks you don't actively need, spillover files, older session checkpoints in other sessions), read on demand.
 
 If a dump is budget-truncated, retrieve only the missing section when you need it: use the Read tool with offset/limit.

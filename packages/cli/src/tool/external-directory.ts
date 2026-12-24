@@ -90,7 +90,7 @@ const memoryWriteEnabled = Effect.gen(function* () {
 
 /**
  * The single write-permission gate for file-mutating tools (edit, write,
- * apply_patch, notebook_edit). Runs every write check in order:
+ * apply_patch). Runs every write check in order:
  *   1. external_directory — asks before touching paths outside the worktree
  *      (defers the memory subtree to the memory guard; see the early return above).
  *   2. memory-path-guard — finer authority over the memory tree.

@@ -13,10 +13,12 @@ import PROMPT_GENERATE from "../../src/agent/generate.txt"
 import PROMPT_GENERATE_GPT from "../../src/agent/prompt/generate-gpt.txt"
 import PROMPT_EXPLORE from "../../src/agent/prompt/explore.txt"
 import PROMPT_GENERAL from "../../src/agent/prompt/general.txt"
-import PROMPT_DEFAULT from "../../src/session/prompt/default.txt"
 import TOOL_BASH_TXT from "../../src/tool/bash.txt"
 import TOOL_BASH_GPT_TXT from "../../src/tool/bash.gpt.txt"
 import TOOL_READ_TXT from "../../src/tool/read.txt"
+import { withEnv } from "../lib/env"
+
+withEnv({ MIMOCODE_ENABLE_PLAN_MODE: "1" })
 
 const itTool = testEffect(Layer.mergeAll(ToolRegistry.defaultLayer, Agent.defaultLayer, CrossSpawnSpawner.defaultLayer))
 
@@ -47,63 +49,14 @@ test("agent prompts use runtime tool names and GPT generation guidance", () => {
   expect(PROMPT_GENERATE_GPT).toContain("`tools.actor(...)`")
 })
 
-test("default system prompt has no Claude Code residual and names real dispatch tools", () => {
-  expect(PROMPT_DEFAULT).toContain("MiMoCode")
-  expect(PROMPT_DEFAULT).not.toContain("## Agent system")
-  expect(PROMPT_DEFAULT).not.toContain("### Session lifecycle")
-  expect(PROMPT_DEFAULT).toContain("## Skills")
-  // Trust rules live under System (deduped); no separate Trust heading.
-  expect(PROMPT_DEFAULT).not.toContain("## Trust boundaries")
-  expect(PROMPT_DEFAULT).toContain("Memory records may be stale")
-  expect(PROMPT_DEFAULT).toContain("use the Actor tool")
-  expect(PROMPT_DEFAULT).toContain("Task tool")
-  expect(PROMPT_DEFAULT).not.toContain("plan_exit")
-  expect(PROMPT_DEFAULT).not.toContain("Only the user switches")
-  expect(PROMPT_DEFAULT).toContain("Tool names are case-sensitive: always pass the exact registered name. Do not invent or alter casing.\n")
-  expect(PROMPT_DEFAULT).not.toContain("snake_case")
-  expect(PROMPT_DEFAULT).toContain("Workflow tool")
-  expect(PROMPT_DEFAULT).toContain("Skill tool")
-  expect(PROMPT_DEFAULT).not.toContain("apply_patch")
-  expect(PROMPT_DEFAULT).not.toContain("the file-read tool")
-  expect(PROMPT_DEFAULT).toContain("Prefer 1–3 tool calls")
-  expect(PROMPT_DEFAULT).toContain("Avoid more than 8 calls")
-  expect(PROMPT_DEFAULT).not.toContain("run in parallel")
-  expect(PROMPT_DEFAULT).not.toContain("order-dependent")
+test("agent and tool prompts leave tool scheduling to the runtime", () => {
   // Runtime FIFO gate owns admission; prompts must not teach cross-tool parallel/serial rules.
-  for (const prompt of [PROMPT_DEFAULT, PROMPT_GENERAL, PROMPT_EXPLORE, TOOL_BASH_TXT, TOOL_BASH_GPT_TXT, TOOL_READ_TXT]) {
+  for (const prompt of [PROMPT_GENERAL, PROMPT_EXPLORE, TOOL_BASH_TXT, TOOL_BASH_GPT_TXT, TOOL_READ_TXT]) {
     expect(prompt).not.toMatch(/run .{0,40}tool calls? in parallel/i)
     expect(prompt).not.toMatch(/bash .{0,20}(commands? )?in parallel/i)
     expect(prompt).not.toContain("ALWAYS USE PARALLEL")
     expect(prompt).not.toContain("order-dependent")
   }
-  expect(PROMPT_DEFAULT).not.toContain("### Plan mode in detail")
-  expect(PROMPT_DEFAULT).not.toContain("Desktop Settings")
-  expect(PROMPT_DEFAULT).not.toContain("one short line max")
-  // compose-next is advertised via skill description — never name compose in base sys.
-  expect(PROMPT_DEFAULT).not.toContain("compose")
-  // Skills roots: native + open standard only; other brand roots unnamed.
-  expect(PROMPT_DEFAULT).toContain(".mimocode/skill(s)")
-  expect(PROMPT_DEFAULT).toContain(".agents/skills")
-  expect(PROMPT_DEFAULT).toContain("brand compatibility roots")
-  expect(PROMPT_DEFAULT).not.toContain(".claude/skills")
-  expect(PROMPT_DEFAULT).not.toContain(".codex/skills")
-  expect(PROMPT_DEFAULT).not.toContain(".opencode/skill")
-  expect(PROMPT_DEFAULT).not.toContain("### Memory")
-  expect(PROMPT_DEFAULT).not.toContain("MEMORY.md")
-  expect(PROMPT_DEFAULT).not.toContain("shared token budget")
-  expect(PROMPT_DEFAULT).not.toContain("12h script deadline")
-  expect(PROMPT_DEFAULT).not.toContain("permission mode")
-  expect(PROMPT_DEFAULT).not.toContain("Agent tool")
-  expect(PROMPT_DEFAULT).not.toContain("task_*")
-  expect(PROMPT_DEFAULT).not.toContain("notebook-edit")
-  expect(PROMPT_DEFAULT).not.toContain("Claude Code")
-  expect(PROMPT_DEFAULT).not.toContain("CLAUDE.md")
-  expect(PROMPT_DEFAULT).not.toContain("~/.claude")
-  expect(PROMPT_DEFAULT).not.toContain("anthropics/claude-code")
-  expect(PROMPT_DEFAULT).not.toContain("memory-path-guard")
-  expect(PROMPT_DEFAULT).not.toContain("/help")
-  // Meta tools (e.g. `exec`) stay out of the base prompt's tool lists.
-  expect(PROMPT_DEFAULT).not.toContain("`exec`")
 })
 
 test("returns default native agents when no config", async () => {

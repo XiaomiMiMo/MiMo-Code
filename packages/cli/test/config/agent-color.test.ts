@@ -7,6 +7,9 @@ import { Config } from "../../src/config"
 import { Agent as AgentSvc } from "../../src/agent/agent"
 import { Color } from "../../src/util"
 import { AppRuntime } from "../../src/effect/app-runtime"
+import { withEnv } from "../lib/env"
+
+withEnv({ MIMOCODE_ENABLE_PLAN_MODE: "1" })
 
 const load = () => AppRuntime.runPromise(Config.Service.use((svc) => svc.get()))
 const agent = <A>(dir: string, fn: (svc: AgentSvc.Interface) => Effect.Effect<A>) =>

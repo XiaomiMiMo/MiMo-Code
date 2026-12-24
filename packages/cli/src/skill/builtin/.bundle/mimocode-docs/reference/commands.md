@@ -128,8 +128,8 @@ The slash menu also includes commands discovered at runtime:
 
 ## Keybindings
 
-- `Tab` — cycle primary agents (build → plan). Build and Plan can switch at any time; other custom or special modes lock once the first message is sent. (Many models ignore tools injected mid-conversation; a fixed skill/tool set from session start improves tool-call reliability.)
-- Entering plan mode is a user gesture: `Tab` (or the agent dialog) — there is no `plan_enter` tool, so the agent cannot put you in plan mode and will not offer to unless you raise it. Leaving works either way: `Tab` back, or the agent calls `plan_exit` to ask you to approve the finished plan and return to build.
+- `Tab` — cycle primary agents. Plan is off by default. Start with `MIMOCODE_ENABLE_PLAN_MODE=1 mimo` to enable it. Build and Plan can switch at any time; other custom or special modes lock once the first message is sent. (Many models ignore tools injected mid-conversation; a fixed skill/tool set from session start improves tool-call reliability.)
+- Only the user can enter Plan. Approve `plan_exit` to start implementation, or switch with `Tab` or the agent dialog. Disabling Plan also removes `plan_exit`.
 - Other keybinds are configurable; the keybinds config module governs them.
 
 ## Notes

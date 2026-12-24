@@ -436,6 +436,9 @@ export const ActorTool = Tool.define(
         // deciding to delegate — handleSubtask (where ctx.agent is the CHILD being
         // spawned, not the caller) and explicit user @agent mentions — so those
         // legitimately pass through.
+        if (ctx.mentionedAgents?.length && !cfg.experimental?.enable_actor_tool && !ctx.mentionedAgents.includes(op.subagent_type)) {
+          return yield* Effect.fail(new RecoverableError("Only explicitly mentioned agents may be launched this turn."))
+        }
         if (!ctx.extra?.bypassAgentCheck) {
           const caller = yield* agent.get(ctx.agent)
           if (caller?.mode === "subagent" && !SYSTEM_SPAWNED_AGENT_TYPES.has(caller.name)) {

@@ -3,7 +3,7 @@ import path from "path"
 import fs from "fs/promises"
 import { Effect, Layer, ManagedRuntime } from "effect"
 import { EditTool } from "../../src/tool/edit"
-import { WriteTool } from "../../src/tool/write"
+import z from "zod"
 import { Instance } from "../../src/project/instance"
 import { tmpdir } from "../fixture/fixture"
 import { LSP } from "../../src/lsp"
@@ -13,10 +13,10 @@ import { Agent } from "../../src/agent/agent"
 import { Bus } from "../../src/bus"
 import { BusEvent } from "../../src/bus/bus-event"
 import { Truncate } from "../../src/tool"
-import { SessionID, MessageID, PartID } from "../../src/session/schema"
+import { SessionID, MessageID } from "../../src/session/schema"
 import type { MessageV2 } from "../../src/session/message-v2"
 
-const baseCtx = {
+const ctx = {
   sessionID: SessionID.make("ses_test-edit-session"),
   messageID: MessageID.make(""),
   callID: "",
@@ -26,44 +26,6 @@ const baseCtx = {
   metadata: () => Effect.void,
   ask: () => Effect.void,
 }
-
-type EditCtx = typeof baseCtx
-
-function withRead(filePath: string, ctx: EditCtx = baseCtx): EditCtx {
-  const messageID = MessageID.make("msg_read")
-  return {
-    ...ctx,
-    messages: [
-      {
-        info: {
-          id: messageID,
-          sessionID: ctx.sessionID,
-          role: "assistant",
-        },
-        parts: [
-          {
-            id: PartID.make("part_read"),
-            messageID,
-            sessionID: ctx.sessionID,
-            type: "tool",
-            tool: "read",
-            callID: "call_read",
-            state: {
-              status: "completed",
-              input: { file_path: filePath },
-              output: "",
-              title: `Read ${filePath}`,
-              metadata: {},
-              time: { start: 0, end: 0 },
-            },
-          },
-        ],
-      },
-    ] as unknown as MessageV2.WithParts[],
-  }
-}
-
-const ctx = baseCtx
 
 afterEach(async () => {
   await Instance.disposeAll()
@@ -92,14 +54,6 @@ const resolve = () =>
     }),
   )
 
-const resolveWrite = () =>
-  runtime.runPromise(
-    Effect.gen(function* () {
-      const info = yield* WriteTool
-      return yield* info.init()
-    }),
-  )
-
 const subscribeBus = <D extends BusEvent.Definition>(def: D, callback: () => unknown) =>
   runtime.runPromise(Bus.Service.use((bus) => bus.subscribeCallback(def, callback)))
 
@@ -116,94 +70,23 @@ async function onceBus<D extends BusEvent.Definition>(def: D) {
 }
 
 describe("tool.edit", () => {
-  describe("creating new files", () => {
-    test("creates new file when oldString is empty", async () => {
-      await using tmp = await tmpdir()
-      const filepath = path.join(tmp.path, "newfile.txt")
-
-      await Instance.provide({
-        directory: tmp.path,
-        fn: async () => {
-          const edit = await resolve()
-          const result = await Effect.runPromise(
-            edit.execute(
-              {
-                file_path: filepath,
-                old_string: "",
-                new_string: "new content",
-              },
-              ctx,
-            ),
-          )
-
-          expect(result.metadata.diff).toContain("new content")
-
-          const content = await fs.readFile(filepath, "utf-8")
-          expect(content).toBe("new content")
-        },
-      })
+  test("advertises the exact edit schema and rejects unknown parameters", async () => {
+    const edit = await resolve()
+    const schema = z.toJSONSchema(edit.parameters)
+    expect(schema.required).toEqual(["file_path", "old_string", "new_string"])
+    expect(schema.additionalProperties).toBe(false)
+    expect(schema.properties?.replace_all).toEqual({
+      type: "boolean",
+      default: false,
+      description: "Replace all occurrences of old_string (default false)",
     })
-
-    test("creates new file with nested directories", async () => {
-      await using tmp = await tmpdir()
-      const filepath = path.join(tmp.path, "nested", "dir", "file.txt")
-
-      await Instance.provide({
-        directory: tmp.path,
-        fn: async () => {
-          const edit = await resolve()
-          await Effect.runPromise(
-            edit.execute(
-              {
-                file_path: filepath,
-                old_string: "",
-                new_string: "nested file",
-              },
-              ctx,
-            ),
-          )
-
-          const content = await fs.readFile(filepath, "utf-8")
-          expect(content).toBe("nested file")
-        },
-      })
-    })
-
-    test("emits add event for new files", async () => {
-      await using tmp = await tmpdir()
-      const filepath = path.join(tmp.path, "new.txt")
-
-      await Instance.provide({
-        directory: tmp.path,
-        fn: async () => {
-          const { FileWatcher } = await import("../../src/file/watcher")
-
-          const updated = await onceBus(FileWatcher.Event.Updated)
-
-          try {
-            const edit = await resolve()
-            await Effect.runPromise(
-              edit.execute(
-                {
-                  file_path: filepath,
-                  old_string: "",
-                  new_string: "content",
-                },
-                ctx,
-              ),
-            )
-
-            await updated.wait
-          } finally {
-            updated.unsub()
-          }
-        },
-      })
-    })
+    const input = { file_path: "/tmp/example", old_string: "before", new_string: "after" }
+    expect(edit.parameters.safeParse(input).success).toBe(true)
+    expect(edit.parameters.safeParse({ ...input, extra: true }).success).toBe(false)
   })
 
   describe("editing existing files", () => {
-    test("replaces text in existing file", async () => {
+    test("replaces text in an existing file without a prior read", async () => {
       await using tmp = await tmpdir()
       const filepath = path.join(tmp.path, "existing.txt")
       await fs.writeFile(filepath, "old content here", "utf-8")
@@ -219,7 +102,7 @@ describe("tool.edit", () => {
                 old_string: "old content",
                 new_string: "new content",
               },
-              withRead(filepath),
+              ctx,
             ),
           )
 
@@ -231,102 +114,21 @@ describe("tool.edit", () => {
       })
     })
 
-    test("replaces text without a prior read tool call in the conversation", async () => {
+    test("rejects ambiguous or empty matches and replaces literal text", async () => {
       await using tmp = await tmpdir()
-      const filepath = path.join(tmp.path, "existing.txt")
-      await fs.writeFile(filepath, "old content here", "utf-8")
-
+      const file = path.join(tmp.path, "existing.txt")
+      await fs.writeFile(file, "aaa")
       await Instance.provide({
         directory: tmp.path,
         fn: async () => {
           const edit = await resolve()
-          const result = await Effect.runPromise(
-            edit.execute(
-              {
-                file_path: filepath,
-                old_string: "old content",
-                new_string: "new content",
-              },
-              baseCtx,
-            ),
-          )
-
-          expect(result.output).toContain("Edit applied successfully")
-
-          const content = await fs.readFile(filepath, "utf-8")
-          expect(content).toBe("new content here")
-        },
-      })
-    })
-
-    test("edits a file the session just wrote via the write tool, without a prior read", async () => {
-      await using tmp = await tmpdir()
-      const filepath = path.join(tmp.path, "self-written.txt")
-
-      await Instance.provide({
-        directory: tmp.path,
-        fn: async () => {
-          const write = await resolveWrite()
-          await Effect.runPromise(
-            write.execute(
-              {
-                file_path: filepath,
-                content: "self written draft",
-              },
-              baseCtx,
-            ),
-          )
-
-          const edit = await resolve()
-          const result = await Effect.runPromise(
-            edit.execute(
-              {
-                file_path: filepath,
-                old_string: "draft",
-                new_string: "final",
-              },
-              baseCtx,
-            ),
-          )
-
-          expect(result.output).toContain("Edit applied successfully")
-          expect(await fs.readFile(filepath, "utf-8")).toBe("self written final")
-        },
-      })
-    })
-
-    test("edits a file created via edit old_string=\"\" without a prior read", async () => {
-      await using tmp = await tmpdir()
-      const filepath = path.join(tmp.path, "via-edit-create.txt")
-
-      await Instance.provide({
-        directory: tmp.path,
-        fn: async () => {
-          const edit = await resolve()
-          await Effect.runPromise(
-            edit.execute(
-              {
-                file_path: filepath,
-                old_string: "",
-                new_string: "created by edit",
-              },
-              baseCtx,
-            ),
-          )
-
-          const result = await Effect.runPromise(
-            edit.execute(
-              {
-                file_path: filepath,
-                old_string: "created",
-                new_string: "updated",
-              },
-              baseCtx,
-            ),
-          )
-
-          expect(result.output).toContain("Edit applied successfully")
-          expect(await fs.readFile(filepath, "utf-8")).toBe("updated by edit")
+          const input = { file_path: file, old_string: "aa", new_string: "$&" }
+          const run = (args: typeof input & { replace_all?: boolean }) =>
+            Effect.runPromise(edit.execute(args, ctx))
+          await expect(run(input)).rejects.toThrow(/^Found 2 matches .*single match\.$/)
+          await expect(run({ ...input, old_string: "" })).rejects.toThrow("must not be empty")
+          await run({ ...input, old_string: "a", replace_all: true })
+          expect(await fs.readFile(file, "utf8")).toBe("$&$&$&")
         },
       })
     })
@@ -347,7 +149,7 @@ describe("tool.edit", () => {
                   old_string: "old",
                   new_string: "new",
                 },
-                withRead(filepath),
+                ctx,
               ),
             ),
           ).rejects.toThrow("not found")
@@ -375,7 +177,7 @@ describe("tool.edit", () => {
                 ctx,
               ),
             ),
-          ).rejects.toThrow("identical")
+          ).rejects.toThrow("No changes to make: old_string and new_string are exactly the same.")
         },
       })
     })
@@ -383,7 +185,7 @@ describe("tool.edit", () => {
     test("throws error when oldString not found in file", async () => {
       await using tmp = await tmpdir()
       const filepath = path.join(tmp.path, "file.txt")
-      await fs.writeFile(filepath, "actual content", "utf-8")
+      await fs.writeFile(filepath, "  const item: Example.Type = value", "utf-8")
 
       await Instance.provide({
         directory: tmp.path,
@@ -394,13 +196,13 @@ describe("tool.edit", () => {
               edit.execute(
                 {
                   file_path: filepath,
-                  old_string: "not in file",
+                  old_string: "    const item: Example.Type = value",
                   new_string: "replacement",
                 },
-                withRead(filepath),
+                ctx,
               ),
             ),
-          ).rejects.toThrow()
+          ).rejects.toThrow(/^String to replace not found in file\.$/)
         },
       })
     })
@@ -422,7 +224,7 @@ describe("tool.edit", () => {
                 new_string: "qux",
                 replace_all: true,
               },
-              withRead(filepath),
+              ctx,
             ),
           )
 
@@ -453,7 +255,7 @@ describe("tool.edit", () => {
                   old_string: "original",
                   new_string: "modified",
                 },
-                withRead(filepath),
+                ctx,
               ),
             )
 
@@ -483,7 +285,7 @@ describe("tool.edit", () => {
                 old_string: "line2",
                 new_string: "new line 2\nextra line",
               },
-              withRead(filepath),
+              ctx,
             ),
           )
 
@@ -509,7 +311,7 @@ describe("tool.edit", () => {
                 old_string: "old",
                 new_string: "new",
               },
-              withRead(filepath),
+              ctx,
             ),
           )
 
@@ -539,7 +341,7 @@ describe("tool.edit", () => {
                 ctx,
               ),
             ),
-          ).rejects.toThrow("identical")
+          ).rejects.toThrow("No changes to make: old_string and new_string are exactly the same.")
         },
       })
     })
@@ -561,7 +363,7 @@ describe("tool.edit", () => {
                   old_string: "old",
                   new_string: "new",
                 },
-                withRead(dirpath),
+                ctx,
               ),
             ),
           ).rejects.toThrow("directory")
@@ -601,7 +403,7 @@ describe("tool.edit", () => {
                 old_string: "line2",
                 new_string: "new line a\nnew line b",
               },
-              withRead(filepath),
+              ctx,
             ),
           )
 
@@ -672,7 +474,7 @@ describe("tool.edit", () => {
                 new_string: input.new_string,
                 replace_all: input.replace_all,
               },
-              withRead(filePath),
+              ctx,
             ),
           )
           return await Bun.file(filePath).text()
@@ -810,7 +612,7 @@ describe("tool.edit", () => {
           let asks = 0
           const firstAsk = Promise.withResolvers<void>()
           const delayedCtx = {
-            ...withRead(filepath),
+            ...ctx,
             ask: () =>
               Effect.gen(function* () {
                 asks++

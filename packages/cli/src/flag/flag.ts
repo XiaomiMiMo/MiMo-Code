@@ -254,6 +254,21 @@ export const Flag = {
     return truthy("MIMOCODE_ENABLE_OPENCODE_SKILLS")
   },
 
+  get MIMOCODE_ENABLE_PLAN_MODE() {
+    return truthy("MIMOCODE_ENABLE_PLAN_MODE")
+  },
+
+  get MIMOCODE_ENABLE_HISTORY_TOOL() {
+    return truthy("MIMOCODE_ENABLE_HISTORY_TOOL")
+  },
+  get MIMOCODE_ENABLE_MEMORY_TOOL() {
+    return truthy("MIMOCODE_ENABLE_MEMORY_TOOL")
+  },
+
+  get MIMOCODE_ENABLE_SKILL_SEARCH() {
+    return truthy("MIMOCODE_ENABLE_SKILL_SEARCH")
+  },
+
   // Skill-search ranking and loading policy. Exact mentions stay above BM25;
   // the BM25/coverage blend has a 0.90 ceiling, and near-max results auto-load.
   MIMOCODE_SKILL_SEARCH_EXACT_SCORE: 1,
@@ -379,6 +394,7 @@ export const Flag = {
   // Defaults to OFF: exec (tool_script orchestration) is registered only in
   // Codex mode. Opt in here to expose it in every session.
   MIMOCODE_ENABLE_EXEC_TOOL: truthy("MIMOCODE_ENABLE_EXEC_TOOL"),
+  MIMOCODE_ENABLE_GLOB_GREP: truthy("MIMOCODE_ENABLE_GLOB_GREP"),
   // MCP tool lazy-loading: `true` (default) always defers MCP tool schemas
   // behind mcp_tool_search, `auto` defers once they exceed 10% of the context
   // window, `auto:N` uses N%, `false` never defers. Codex-mode sessions always defer.
@@ -390,10 +406,8 @@ export const Flag = {
   // MIMOCODE_EXPERIMENTAL flag).
   MIMOCODE_EXPERIMENTAL_WORKFLOW_TOOL:
     MIMOCODE_EXPERIMENTAL || truthy("MIMOCODE_EXPERIMENTAL_WORKFLOW_TOOL"),
-  // Defaults to true: cron + self-paced loop scheduling are on by default.
-  // Set MIMOCODE_EXPERIMENTAL_CRON=false to opt out. Runtime kill switch is
-  // MIMOCODE_DISABLE_CRON (checked live every tick).
-  MIMOCODE_EXPERIMENTAL_CRON: !falsy("MIMOCODE_EXPERIMENTAL_CRON"),
+  // Cron and self-paced loops are opt-in. MIMOCODE_DISABLE_CRON is checked live every tick.
+  MIMOCODE_EXPERIMENTAL_CRON: truthy("MIMOCODE_EXPERIMENTAL_CRON"),
   // Keepalive contract for self-paced loops (spec [S8]). Budget = how many
   // "forget" turns the model gets before the loop is declared model_stopped;
   // delay seconds = the auto-arm horizon used for the keepalive fire. Budget

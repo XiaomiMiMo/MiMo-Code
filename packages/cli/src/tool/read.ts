@@ -22,9 +22,17 @@ const MAX_BYTES_LABEL = `${MAX_BYTES / 1024} KB`
 const SAMPLE_BYTES = 4096
 
 const parameters = z.object({
-  file_path: z.string().describe("Path to the file or directory"),
-  offset: z.coerce.number().describe("The line number to start reading from (1-indexed)").optional(),
-  limit: z.coerce.number().describe("The maximum number of lines to read (defaults to 2000)").optional(),
+  file_path: z.string().describe("The absolute path to the file to read"),
+  offset: z
+    .int()
+    .nonnegative()
+    .describe("The line number to start reading from. Only provide if the file is too large to read at once")
+    .optional(),
+  limit: z
+    .int()
+    .positive()
+    .describe("The number of lines to read. Only provide if the file is too large to read at once.")
+    .optional(),
 })
 
 export const ReadTool = Tool.define(
@@ -118,10 +126,9 @@ export const ReadTool = Tool.define(
     }
 
     const run = Effect.fn("ReadTool.execute")(function* (params: z.infer<typeof parameters>, ctx: Tool.Context) {
-      if (params.offset !== undefined && params.offset < 1) {
-        return yield* Effect.fail(new Error("offset must be greater than or equal to 1"))
-      }
-
+      // Zero starts at the beginning. Positive offsets retain one-based line numbers.
+      const offset = params.offset || 1
+      const limit = params.limit ?? DEFAULT_READ_LIMIT
       const filepath = resolveFilePath(params.file_path, ctx)
       const title = path.relative(Instance.worktree, filepath)
 
@@ -148,8 +155,6 @@ export const ReadTool = Tool.define(
 
       if (stat.type === "Directory") {
         const items = yield* list(filepath)
-        const limit = params.limit ?? DEFAULT_READ_LIMIT
-        const offset = params.offset ?? 1
         const start = offset - 1
         const sliced = items.slice(start, start + limit)
         const truncated = start + sliced.length < items.length
@@ -189,9 +194,7 @@ export const ReadTool = Tool.define(
         return yield* Effect.fail(new Error(`Cannot read binary file: ${filepath}`))
       }
 
-      const file = yield* Effect.promise(() =>
-        lines(filepath, { limit: params.limit ?? DEFAULT_READ_LIMIT, offset: params.offset ?? 1 }),
-      )
+      const file = yield* Effect.promise(() => lines(filepath, { limit, offset }))
       if (file.count < file.offset && !(file.count === 0 && file.offset === 1)) {
         return yield* Effect.fail(
           new Error(`Offset ${file.offset} is out of range for this file (${file.count} lines)`),
@@ -199,7 +202,7 @@ export const ReadTool = Tool.define(
       }
 
       let output = [`<path>${filepath}</path>`, `<type>file</type>`, "<content>\n"].join("\n")
-      output += file.raw.map((line, i) => `${i + file.offset}: ${line}`).join("\n")
+      output += file.raw.map((line, i) => `${i + file.offset}\t${line}`).join("\n")
 
       const last = file.offset + file.raw.length - 1
       const next = last + 1

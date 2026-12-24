@@ -46,7 +46,7 @@ The script environment provides JavaScript built-ins plus `tools`, `files`, and 
 - Tool permissions are enforced for every nested call.
 - State does not persist between executions. For temporary cross-execution data, use `files.writeText` and `files.readText` under the OS temp directory.
 - `tools.bash(...)` remains accepted for backward compatibility, but `exec_command` is the code-mode interface exposed in the declarations and `ALL_TOOLS` catalog.
-- Declared conversation-control tools such as `question`, `task`, `actor`, `skill`, `plan_exit`, and `cron` are available through the same `tools` object. Recursive `session` and `workflow` orchestration are excluded.
+- Declared conversation-control tools such as `question` and `skill` are available through the same `tools` object. Recursive `session` and `workflow` orchestration are excluded.
 
 By default an execution may make 50 tool calls and use 60000 milliseconds of active compute. The `max_tool_calls` and `timeout` inputs can raise those limits to 500 calls and 600000 milliseconds. `timeout` is always measured in milliseconds. Time waiting for nested tools does not count toward active compute.
 

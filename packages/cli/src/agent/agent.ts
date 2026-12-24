@@ -109,6 +109,10 @@ export function resolveStoredAgent(
   })
 }
 
+export function planEnabled(cfg: Config.Info) {
+  return Flag.MIMOCODE_ENABLE_PLAN_MODE && !cfg.agent?.plan?.disable
+}
+
 export const layer = Layer.effect(
   Service,
   Effect.gen(function* () {
@@ -165,8 +169,7 @@ export const layer = Layer.effect(
             native: true,
           },
           // Max mode is experimental and opt-in: only registered when
-          // `experimental.maxMode` is configured. This keeps the default agent
-          // set as {build, plan} when the feature is off.
+          // `experimental.maxMode` is configured.
           ...(cfg.experimental?.maxMode
             ? {
                 max: {
@@ -206,8 +209,8 @@ export const layer = Layer.effect(
             // Plan mode's one hard invariant: writes to non-plan files are
             // blocked and user/session config must NOT be able to relax it.
             // Re-appended after the user merge by runtimePermission so it always
-            // wins. (Every write tool — write/edit/multiedit/apply_patch/
-            // notebook_edit — funnels through ctx.ask({ permission: "edit" }),
+            // wins. (Every write tool — write/edit/multiedit/apply_patch
+            // — funnels through ctx.ask({ permission: "edit" }),
             // so this single rule governs all file writes.) Deliberately scoped
             // to edit only: bash/workflow are left to the
             // model's own read-only discipline + plan prompt, matching the
@@ -461,6 +464,9 @@ export const layer = Layer.effect(
           item.options = mergeDeep(item.options, value.options ?? {})
           item.permission = Permission.merge(item.permission, Permission.fromConfig(value.permission ?? {}))
         }
+
+        // Reserve the name even when a project has overrides for the built-in agent.
+        if (!planEnabled(cfg)) delete agents.plan
 
         // Ensure Truncate.GLOB and skill directories are allowed unless explicitly configured
         for (const name in agents) {

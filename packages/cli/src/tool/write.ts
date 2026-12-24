@@ -1,6 +1,7 @@
 import z from "zod"
 import * as path from "path"
 import { Effect } from "effect"
+import { PlatformError } from "effect/PlatformError"
 import * as Tool from "./tool"
 import { LSP } from "../lsp"
 import { createTwoFilesPatch } from "diff"
@@ -11,10 +12,12 @@ import { FileWatcher } from "../file/watcher"
 import { Format } from "../format"
 import { AppFileSystem } from "@mimo-ai/shared/filesystem"
 import { Instance } from "../project/instance"
-import { SessionCwd } from "./session-cwd"
 import { assertWriteAllowed, askEditUnlessMemory } from "./external-directory"
 
-const MAX_PROJECT_DIAGNOSTICS_FILES = 5
+const parameters = z.strictObject({
+  file_path: z.string().describe("The absolute path to the file to write (must be absolute, not relative)"),
+  content: z.string().describe("The content to write to the file"),
+})
 
 export const WriteTool = Tool.define(
   "write",
@@ -26,18 +29,18 @@ export const WriteTool = Tool.define(
 
     return {
       description: DESCRIPTION,
-      parameters: z.object({
-        content: z.string().describe("The content to write to the file"),
-        file_path: z.string().describe("Path to the file to write"),
-      }),
-      execute: (params: { content: string; file_path: string }, ctx: Tool.Context) =>
+      parameters,
+      execute: (params: z.infer<typeof parameters>, ctx: Tool.Context) =>
         Effect.gen(function* () {
-          const filepath = path.isAbsolute(params.file_path)
-            ? params.file_path
-            : path.join(SessionCwd.get(ctx.sessionID), params.file_path)
+          const filepath = params.file_path
+          if (!path.isAbsolute(filepath)) return yield* Effect.fail(new Error("File path must be absolute."))
           yield* assertWriteAllowed(ctx, filepath)
 
-          const exists = yield* fs.existsSafe(filepath)
+          const stat = yield* fs.stat(filepath).pipe(
+            Effect.catchIf((error) => error.reason._tag === "NotFound", () => Effect.succeed(undefined)),
+          )
+          if (stat?.type === "Directory") return yield* Effect.fail(new Error("Path is a directory, not a file."))
+          const exists = !!stat
           const contentOld = exists ? yield* fs.readFileString(filepath) : ""
 
           const preview = createTwoFilesPatch(filepath, filepath, contentOld, params.content)
@@ -55,23 +58,8 @@ export const WriteTool = Tool.define(
           })
           const diff = createTwoFilesPatch(filepath, filepath, contentOld, yield* fs.readFileString(filepath))
 
-          let output = "Wrote file successfully."
           yield* lsp.touchFile(filepath, true)
           const diagnostics = yield* lsp.diagnostics()
-          const normalizedFilepath = AppFileSystem.normalizePath(filepath)
-          let projectDiagnosticsCount = 0
-          for (const [file, issues] of Object.entries(diagnostics)) {
-            const current = file === normalizedFilepath
-            if (!current && projectDiagnosticsCount >= MAX_PROJECT_DIAGNOSTICS_FILES) continue
-            const block = LSP.Diagnostic.report(current ? filepath : file, issues)
-            if (!block) continue
-            if (current) {
-              output += `\n\nLSP errors detected in this file, please fix:\n${block}`
-              continue
-            }
-            projectDiagnosticsCount++
-            output += `\n\nLSP errors detected in other files:\n${block}`
-          }
 
           return {
             title: path.relative(Instance.worktree, filepath),
@@ -79,11 +67,19 @@ export const WriteTool = Tool.define(
               diagnostics,
               diff,
               filepath,
-              exists: exists,
+              exists,
             },
-            output,
+            output: "Wrote file successfully.",
           }
-        }).pipe(Effect.orDie),
+        }).pipe(
+          Effect.mapError((error) => {
+            if (!(error instanceof PlatformError)) return error
+            if (error.reason._tag === "PermissionDenied") return new Error("Permission denied. Cannot write to this file.")
+            if (error.reason._tag === "NotFound") return new Error("File or directory does not exist.")
+            return new Error(error.reason.description ?? "Unable to write file.")
+          }),
+          Effect.orDie,
+        ),
     }
   }),
 )

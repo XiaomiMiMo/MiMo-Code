@@ -320,6 +320,7 @@ describe("tool.actor", () => {
         }),
       {
         config: {
+          experimental: { enable_actor_tool: true },
           agent: {
             zebra: {
               description: "Zebra agent",
@@ -350,6 +351,7 @@ describe("tool.actor", () => {
         }),
       {
         config: {
+          experimental: { enable_actor_tool: true },
           permission: {
             task: {
               "*": "allow",
@@ -380,7 +382,7 @@ describe("tool.actor", () => {
         const def = yield* tool.init()
         const calls: unknown[] = []
 
-        const exec = (extra?: Record<string, unknown>) =>
+        const exec = (extra?: Record<string, unknown>, mentionedAgents?: string[]) =>
           def.execute(
             {
               operation: {
@@ -396,6 +398,7 @@ describe("tool.actor", () => {
               agent: "build",
               abort: new AbortController().signal,
               extra: { ...extra },
+              mentionedAgents,
               messages: [],
               metadata: () => Effect.void,
               ask: (input) =>
@@ -407,6 +410,9 @@ describe("tool.actor", () => {
 
         yield* exec()
         yield* exec({ bypassAgentCheck: true })
+        const denied = yield* Effect.exit(exec({ bypassAgentCheck: true }, ["explore"]))
+        expect(denied._tag).toBe("Failure")
+        if (denied._tag === "Failure") expect(String(denied.cause)).toContain("Only explicitly mentioned agents")
 
         expect(calls).toHaveLength(1)
         expect(calls[0]).toEqual({

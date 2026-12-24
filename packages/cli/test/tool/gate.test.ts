@@ -141,7 +141,6 @@ describe("tool.gate", () => {
     "bash",
     "task",
     "question",
-    "plan_exit",
     "mcp_example",
     "custom",
     "actor",
