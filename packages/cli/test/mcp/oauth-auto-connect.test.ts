@@ -1,285 +1,131 @@
-import { test, expect, mock, beforeEach } from "bun:test"
-import { Effect } from "effect"
+import { expect } from "bun:test"
+import { Effect, Layer } from "effect"
+import { MCP } from "../../src/mcp"
+import { McpOAuth } from "../../src/mcp/remote-oauth"
+import * as CrossSpawnSpawner from "../../src/effect/cross-spawn-spawner"
+import { provideTmpdirInstance } from "../fixture/fixture"
+import { testEffect } from "../lib/effect"
 
-// Mock UnauthorizedError to match the SDK's class
-class MockUnauthorizedError extends Error {
-  constructor(message?: string) {
-    super(message ?? "Unauthorized")
-    this.name = "UnauthorizedError"
+const it = testEffect(Layer.mergeAll(MCP.defaultLayer, CrossSpawnSpawner.defaultLayer))
+
+function createOAuthServer(opts?: { supportDcr?: boolean }) {
+  const supportDcr = opts?.supportDcr ?? true
+  let registeredClientName: string | undefined
+  const server = Bun.serve({
+    hostname: "127.0.0.1",
+    port: 0,
+    async fetch(request) {
+      const { origin, pathname } = new URL(request.url)
+      if (pathname === "/.well-known/oauth-protected-resource/mcp") {
+        return Response.json({ resource: `${origin}/mcp`, authorization_servers: [origin] })
+      }
+      if (pathname === "/.well-known/oauth-authorization-server") {
+        return Response.json({
+          issuer: origin,
+          authorization_endpoint: `${origin}/authorize`,
+          token_endpoint: `${origin}/token`,
+          ...(supportDcr ? { registration_endpoint: `${origin}/register` } : {}),
+          response_types_supported: ["code"],
+          code_challenge_methods_supported: ["S256"],
+        })
+      }
+      if (pathname === "/register" && request.method === "POST") {
+        const body = (await request.json()) as { client_name?: string; redirect_uris?: string[] }
+        registeredClientName = body.client_name
+        return Response.json({
+          client_id: "dcr-client-1",
+          redirect_uris: body.redirect_uris ?? [],
+          grant_types: ["authorization_code", "refresh_token"],
+          response_types: ["code"],
+          token_endpoint_auth_method: "none",
+        })
+      }
+      if (pathname === "/token") {
+        return Response.json({ access_token: "native-token", token_type: "Bearer", expires_in: 3600 })
+      }
+      if (request.headers.get("authorization") !== "Bearer native-token") {
+        return new Response(null, { status: 401 })
+      }
+      if (request.method !== "POST") return new Response(null, { status: 405 })
+      const msg = (await request.json()) as { id?: number; method: string }
+      if (msg.id == null) return new Response(null, { status: 202 })
+      const result =
+        msg.method === "initialize"
+          ? {
+              protocolVersion: "2025-03-26",
+              capabilities: { tools: {} },
+              serverInfo: { name: "native-oauth-server", version: "1" },
+            }
+          : { tools: [{ name: "ping", inputSchema: { type: "object", properties: {} } }] }
+      return Response.json({ jsonrpc: "2.0", id: msg.id, result })
+    },
+  })
+  return {
+    server,
+    get registeredClientName() {
+      return registeredClientName
+    },
   }
 }
 
-// Track what options were passed to each transport constructor
-const transportCalls: Array<{
-  type: "streamable" | "sse"
-  url: string
-  options: { authProvider?: unknown }
-}> = []
+it.live("engine-native OAuth works out of the box without host configure, defaults client_name to MiMoCode, and supports startAuth + finishAuth", () =>
+  Effect.gen(function* () {
+    const srv = yield* Effect.acquireRelease(
+      Effect.sync(() => createOAuthServer({ supportDcr: true })),
+      (item) => Effect.promise(() => item.server.stop(true)),
+    )
+    yield* Effect.addFinalizer(() => Effect.promise(() => McpOAuth.reset()))
+    yield* Effect.promise(() => McpOAuth.reset())
 
-// Controls whether the mock transport simulates a 401 that triggers the SDK
-// auth flow (which calls provider.state()) or a simple UnauthorizedError.
-let simulateAuthFlow = true
-let connectSucceedsImmediately = false
+    yield* provideTmpdirInstance(() =>
+      Effect.gen(function* () {
+        const mcp = yield* MCP.Service
+        const added = yield* mcp.add("native-dcr", {
+          type: "remote",
+          url: `${srv.server.url.origin}/mcp`,
+        })
+        const statuses = added.status as Record<string, MCP.Status>
+        expect(statuses["native-dcr"]?.status).toBe("needs_auth")
+        expect(yield* mcp.getAuthStatus("native-dcr")).toBe("not_authenticated")
 
-// Mock the transport constructors to simulate OAuth auto-auth on 401
-void mock.module("@modelcontextprotocol/sdk/client/streamableHttp.js", () => ({
-  StreamableHTTPClientTransport: class MockStreamableHTTP {
-    authProvider:
-      | {
-          state?: () => Promise<string>
-          redirectToAuthorization?: (url: URL) => Promise<void>
-          saveCodeVerifier?: (v: string) => Promise<void>
-        }
-      | undefined
-    constructor(url: URL, options?: { authProvider?: unknown }) {
-      this.authProvider = options?.authProvider as typeof this.authProvider
-      transportCalls.push({
-        type: "streamable",
-        url: url.toString(),
-        options: options ?? {},
-      })
-    }
-    async start() {
-      if (connectSucceedsImmediately) return
+        const started = yield* mcp.startAuth("native-dcr", "dcr")
+        expect(started.authorizationUrl).toContain(`${srv.server.url.origin}/authorize`)
+        expect(started.oauthState).toHaveLength(64)
+        expect(srv.registeredClientName).toBe("MiMoCode")
 
-      // Simulate what the real SDK transport does on 401:
-      // It calls auth() which eventually calls provider.state(), then
-      // provider.redirectToAuthorization(), then throws UnauthorizedError.
-      if (simulateAuthFlow && this.authProvider) {
-        // The SDK calls provider.state() to get the OAuth state parameter
-        if (this.authProvider.state) {
-          await this.authProvider.state()
-        }
-        // The SDK calls saveCodeVerifier before redirecting
-        if (this.authProvider.saveCodeVerifier) {
-          await this.authProvider.saveCodeVerifier("test-verifier")
-        }
-        // The SDK calls redirectToAuthorization to redirect the user
-        if (this.authProvider.redirectToAuthorization) {
-          await this.authProvider.redirectToAuthorization(new URL("https://auth.example.com/authorize?state=test"))
-        }
-        throw new MockUnauthorizedError()
-      }
-      throw new MockUnauthorizedError()
-    }
-    async finishAuth(_code: string) {}
-  },
-}))
+        const finished = yield* mcp.finishAuth("native-dcr", "auth-code-123")
+        expect(finished).toEqual({ status: "connected", oauth: true })
+        expect(yield* mcp.hasStoredTokens("native-dcr")).toBe(true)
+        expect(yield* mcp.getAuthStatus("native-dcr")).toBe("authenticated")
+        expect(yield* mcp.oauthTools!("native-dcr")).toEqual([{ name: "ping", description: undefined }])
 
-void mock.module("@modelcontextprotocol/sdk/client/sse.js", () => ({
-  SSEClientTransport: class MockSSE {
-    constructor(url: URL, options?: { authProvider?: unknown }) {
-      transportCalls.push({
-        type: "sse",
-        url: url.toString(),
-        options: options ?? {},
-      })
-    }
-    async start() {
-      throw new Error("Mock SSE transport cannot connect")
-    }
-  },
-}))
+        yield* mcp.removeAuth("native-dcr")
+        expect(yield* mcp.hasStoredTokens("native-dcr")).toBe(false)
+        expect(yield* mcp.getAuthStatus("native-dcr")).toBe("not_authenticated")
+      }),
+    )
+  }),
+)
 
-// Mock the MCP SDK Client
-void mock.module("@modelcontextprotocol/sdk/client/index.js", () => ({
-  Client: class MockClient {
-    async connect(transport: { start: () => Promise<void> }) {
-      await transport.start()
-    }
+it.live("first connect reports needs_client_registration when server supports neither CIMD nor DCR and no clientId is configured", () =>
+  Effect.gen(function* () {
+    const srv = yield* Effect.acquireRelease(
+      Effect.sync(() => createOAuthServer({ supportDcr: false })),
+      (item) => Effect.promise(() => item.server.stop(true)),
+    )
+    yield* Effect.addFinalizer(() => Effect.promise(() => McpOAuth.reset()))
+    yield* Effect.promise(() => McpOAuth.reset())
 
-    setNotificationHandler() {}
-
-    // Production registers a sampling/createMessage request handler on every
-    // client, so the double must offer this or connect throws.
-    setRequestHandler() {}
-
-    async listTools() {
-      return { tools: [{ name: "test_tool", inputSchema: { type: "object", properties: {} } }] }
-    }
-
-    async close() {}
-  },
-}))
-
-// Mock UnauthorizedError in the auth module so instanceof checks work
-void mock.module("@modelcontextprotocol/sdk/client/auth.js", () => ({
-  UnauthorizedError: MockUnauthorizedError,
-}))
-
-beforeEach(() => {
-  transportCalls.length = 0
-  simulateAuthFlow = true
-  connectSucceedsImmediately = false
-})
-
-// Import modules after mocking
-const { MCP } = await import("../../src/mcp/index")
-const { Instance } = await import("../../src/project/instance")
-const { tmpdir } = await import("../fixture/fixture")
-
-test("first connect to OAuth server shows needs_auth instead of failed", async () => {
-  await using tmp = await tmpdir({
-    init: async (dir) => {
-      await Bun.write(
-        `${dir}/mimocode.json`,
-        JSON.stringify({
-          $schema: "https://opencode.ai/config.json",
-          mcp: {
-            "test-oauth": {
-              type: "remote",
-              url: "https://example.com/mcp",
-            },
-          },
-        }),
-      )
-    },
-  })
-
-  await Instance.provide({
-    directory: tmp.path,
-    fn: async () => {
-      const result = await Effect.runPromise(
-        MCP.Service.use((mcp) =>
-          mcp.add("test-oauth", {
-            type: "remote",
-            url: "https://example.com/mcp",
-          }),
-        ).pipe(Effect.provide(MCP.defaultLayer)),
-      )
-
-      const serverStatus = result.status as Record<string, { status: string; error?: string }>
-
-      // The server should be detected as needing auth, NOT as failed.
-      // Before the fix, provider.state() would throw a plain Error
-      // ("No OAuth state saved for MCP server: test-oauth") which was
-      // not caught as UnauthorizedError, causing status to be "failed".
-      expect(serverStatus["test-oauth"]).toBeDefined()
-      expect(serverStatus["test-oauth"].status).toBe("needs_auth")
-    },
-  })
-})
-
-test("state() generates a new state when none is saved", async () => {
-  const { McpOAuthProvider } = await import("../../src/mcp/oauth-provider")
-  const { McpAuth } = await import("../../src/mcp/auth")
-
-  await using tmp = await tmpdir()
-
-  await Instance.provide({
-    directory: tmp.path,
-    fn: async () => {
-      const auth = await Effect.runPromise(
-        Effect.gen(function* () {
-          return yield* McpAuth.Service
-        }).pipe(Effect.provide(McpAuth.defaultLayer)),
-      )
-      const provider = new McpOAuthProvider(
-        "test-state-gen",
-        "https://example.com/mcp",
-        {},
-        { onRedirect: async () => {} },
-        auth,
-      )
-
-      const entryBefore = await Effect.runPromise(
-        McpAuth.Service.use((auth) => auth.get("test-state-gen")).pipe(Effect.provide(McpAuth.defaultLayer)),
-      )
-      expect(entryBefore?.oauthState).toBeUndefined()
-
-      // state() should generate and return a new state, not throw
-      const state = await provider.state()
-      expect(typeof state).toBe("string")
-      expect(state.length).toBe(64) // 32 bytes as hex
-
-      // The generated state should be persisted
-      const entryAfter = await Effect.runPromise(
-        McpAuth.Service.use((auth) => auth.get("test-state-gen")).pipe(Effect.provide(McpAuth.defaultLayer)),
-      )
-      expect(entryAfter?.oauthState).toBe(state)
-    },
-  })
-})
-
-test("state() returns existing state when one is saved", async () => {
-  const { McpOAuthProvider } = await import("../../src/mcp/oauth-provider")
-  const { McpAuth } = await import("../../src/mcp/auth")
-
-  await using tmp = await tmpdir()
-
-  await Instance.provide({
-    directory: tmp.path,
-    fn: async () => {
-      const auth = await Effect.runPromise(
-        Effect.gen(function* () {
-          return yield* McpAuth.Service
-        }).pipe(Effect.provide(McpAuth.defaultLayer)),
-      )
-      const provider = new McpOAuthProvider(
-        "test-state-existing",
-        "https://example.com/mcp",
-        {},
-        { onRedirect: async () => {} },
-        auth,
-      )
-
-      // Pre-save a state
-      const existingState = "pre-saved-state-value"
-      await Effect.runPromise(
-        McpAuth.Service.use((auth) => auth.updateOAuthState("test-state-existing", existingState)).pipe(
-          Effect.provide(McpAuth.defaultLayer),
-        ),
-      )
-
-      // state() should return the existing state
-      const state = await provider.state()
-      expect(state).toBe(existingState)
-    },
-  })
-})
-
-test("authenticate() stores a connected client when auth completes without redirect", async () => {
-  await using tmp = await tmpdir({
-    init: async (dir) => {
-      await Bun.write(
-        `${dir}/mimocode.json`,
-        JSON.stringify({
-          $schema: "https://opencode.ai/config.json",
-          mcp: {
-            "test-oauth-connect": {
-              type: "remote",
-              url: "https://example.com/mcp",
-            },
-          },
-        }),
-      )
-    },
-  })
-
-  await Instance.provide({
-    directory: tmp.path,
-    fn: async () => {
-      await Effect.runPromise(
-        MCP.Service.use((mcp) =>
-          Effect.gen(function* () {
-            const added = yield* mcp.add("test-oauth-connect", {
-              type: "remote",
-              url: "https://example.com/mcp",
-            })
-            const before = added.status as Record<string, { status: string; error?: string }>
-            expect(before["test-oauth-connect"]?.status).toBe("needs_auth")
-
-            simulateAuthFlow = false
-            connectSucceedsImmediately = true
-
-            const result = yield* mcp.authenticate("test-oauth-connect")
-            expect(result.status).toBe("connected")
-
-            const after = yield* mcp.status()
-            expect(after["test-oauth-connect"]?.status).toBe("connected")
-          }),
-        ).pipe(Effect.provide(MCP.defaultLayer)),
-      )
-    },
-  })
-})
+    yield* provideTmpdirInstance(() =>
+      Effect.gen(function* () {
+        const mcp = yield* MCP.Service
+        const added = yield* mcp.add("no-dcr", {
+          type: "remote",
+          url: `${srv.server.url.origin}/mcp`,
+        })
+        const statuses = added.status as Record<string, MCP.Status>
+        expect(statuses["no-dcr"]?.status).toBe("needs_client_registration")
+      }),
+    )
+  }),
+)

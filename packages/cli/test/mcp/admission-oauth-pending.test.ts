@@ -6,9 +6,8 @@ import { provideTmpdirInstance } from "../fixture/fixture"
 import { testEffect } from "../lib/effect"
 import { MCP } from "../../src/mcp"
 import { HostMcp } from "../../src/mcp/host"
-import { McpAuth } from "../../src/mcp/auth"
 
-const it = testEffect(Layer.mergeAll(MCP.defaultLayer, McpAuth.defaultLayer, CrossSpawnSpawner.defaultLayer))
+const it = testEffect(Layer.mergeAll(MCP.defaultLayer, CrossSpawnSpawner.defaultLayer))
 
 type OAuthServer = {
   url: string

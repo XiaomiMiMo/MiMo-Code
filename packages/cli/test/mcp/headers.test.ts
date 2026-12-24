@@ -1,178 +1,136 @@
-import { test, expect, mock, beforeEach } from "bun:test"
-import { Effect } from "effect"
-import type { MCP as MCPNS } from "../../src/mcp/index"
+import { expect } from "bun:test"
+import { Effect, Layer } from "effect"
+import { MCP } from "../../src/mcp"
+import { McpOAuth } from "../../src/mcp/remote-oauth"
+import * as CrossSpawnSpawner from "../../src/effect/cross-spawn-spawner"
+import { provideTmpdirInstance } from "../fixture/fixture"
+import { testEffect } from "../lib/effect"
 
-// Track what options were passed to each transport constructor
-const transportCalls: Array<{
-  type: "streamable" | "sse"
-  url: string
-  options: { authProvider?: unknown; requestInit?: RequestInit }
-}> = []
+const it = testEffect(Layer.mergeAll(MCP.defaultLayer, CrossSpawnSpawner.defaultLayer))
 
-// Mock the transport constructors to capture their arguments
-void mock.module("@modelcontextprotocol/sdk/client/streamableHttp.js", () => ({
-  StreamableHTTPClientTransport: class MockStreamableHTTP {
-    constructor(url: URL, options?: { authProvider?: unknown; requestInit?: RequestInit }) {
-      transportCalls.push({
-        type: "streamable",
-        url: url.toString(),
-        options: options ?? {},
+function createHeaderCapturingServer() {
+  const captured: Array<{ authorization: string | null; custom: string | null; method: string }> = []
+  const server = Bun.serve({
+    hostname: "127.0.0.1",
+    port: 0,
+    async fetch(request) {
+      captured.push({
+        authorization: request.headers.get("authorization"),
+        custom: request.headers.get("x-custom-header"),
+        method: request.method,
       })
-    }
-    async start() {
-      throw new Error("Mock transport cannot connect")
-    }
-  },
-}))
+      if (request.method !== "POST") return new Response(null, { status: 405 })
+      const msg = (await request.json()) as { id?: number; method: string }
+      if (msg.id == null) return new Response(null, { status: 202 })
+      const result =
+        msg.method === "initialize"
+          ? {
+              protocolVersion: "2025-03-26",
+              capabilities: { tools: {} },
+              serverInfo: { name: "header-server", version: "1" },
+            }
+          : { tools: [] }
+      return Response.json({ jsonrpc: "2.0", id: msg.id, result })
+    },
+  })
+  return { server, captured }
+}
 
-void mock.module("@modelcontextprotocol/sdk/client/sse.js", () => ({
-  SSEClientTransport: class MockSSE {
-    constructor(url: URL, options?: { authProvider?: unknown; requestInit?: RequestInit }) {
-      transportCalls.push({
-        type: "sse",
-        url: url.toString(),
-        options: options ?? {},
-      })
-    }
-    async start() {
-      throw new Error("Mock transport cannot connect")
-    }
-  },
-}))
+it.live("headers are passed to transports when oauth is enabled (default)", () =>
+  Effect.gen(function* () {
+    const { server, captured } = yield* Effect.acquireRelease(
+      Effect.sync(() => createHeaderCapturingServer()),
+      ({ server }) => Effect.promise(() => server.stop(true)),
+    )
+    yield* Effect.addFinalizer(() => Effect.promise(() => McpOAuth.reset()))
 
-beforeEach(() => {
-  transportCalls.length = 0
-})
-
-// Import MCP after mocking
-const { MCP } = await import("../../src/mcp/index")
-const { AppRuntime } = await import("../../src/effect/app-runtime")
-const { Instance } = await import("../../src/project/instance")
-const { tmpdir } = await import("../fixture/fixture")
-const service = MCP.Service as unknown as Effect.Effect<MCPNS.Interface, never, never>
-
-test("headers are passed to transports when oauth is enabled (default)", async () => {
-  await using tmp = await tmpdir({
-    init: async (dir) => {
-      await Bun.write(
-        `${dir}/mimocode.json`,
-        JSON.stringify({
-          $schema: "https://opencode.ai/config.json",
-          mcp: {
-            "test-server": {
-              type: "remote",
-              url: "https://example.com/mcp",
-              headers: {
-                Authorization: "Bearer test-token",
-                "X-Custom-Header": "custom-value",
-              },
-            },
+    yield* provideTmpdirInstance(() =>
+      Effect.gen(function* () {
+        const mcp = yield* MCP.Service
+        yield* mcp.add("test-server-auth-header", {
+          type: "remote",
+          url: `${server.url.origin}/mcp`,
+          headers: {
+            Authorization: "Bearer test-token",
+            "X-Custom-Header": "custom-value",
           },
-        }),
-      )
-    },
-  })
-
-  await Instance.provide({
-    directory: tmp.path,
-    fn: async () => {
-      // Trigger MCP initialization - it will fail to connect but we can check the transport options
-      await AppRuntime.runPromise(
-        Effect.gen(function* () {
-          const mcp = yield* service
-          yield* mcp
-            .add("test-server", {
-              type: "remote",
-              url: "https://example.com/mcp",
-              headers: {
-                Authorization: "Bearer test-token",
-                "X-Custom-Header": "custom-value",
-              },
-            })
-            .pipe(Effect.catch(() => Effect.void))
-        }),
-      )
-
-      // Both transports should have been created with headers
-      expect(transportCalls.length).toBeGreaterThanOrEqual(1)
-
-      for (const call of transportCalls) {
-        expect(call.options.requestInit).toBeDefined()
-        expect(call.options.requestInit?.headers).toEqual({
-          Authorization: "Bearer test-token",
-          "X-Custom-Header": "custom-value",
         })
-        // OAuth should be enabled by default, so authProvider should exist
-        expect(call.options.authProvider).toBeDefined()
-      }
-    },
-  })
-})
-
-test("headers are passed to transports when oauth is explicitly disabled", async () => {
-  await using tmp = await tmpdir()
-
-  await Instance.provide({
-    directory: tmp.path,
-    fn: async () => {
-      transportCalls.length = 0
-
-      await AppRuntime.runPromise(
-        Effect.gen(function* () {
-          const mcp = yield* service
-          yield* mcp
-            .add("test-server-no-oauth", {
-              type: "remote",
-              url: "https://example.com/mcp",
-              oauth: false,
-              headers: {
-                Authorization: "Bearer test-token",
-              },
-            })
-            .pipe(Effect.catch(() => Effect.void))
-        }),
-      )
-
-      expect(transportCalls.length).toBeGreaterThanOrEqual(1)
-
-      for (const call of transportCalls) {
-        expect(call.options.requestInit).toBeDefined()
-        expect(call.options.requestInit?.headers).toEqual({
-          Authorization: "Bearer test-token",
+        expect(captured.length).toBeGreaterThanOrEqual(1)
+        expect(captured[0]).toMatchObject({
+          authorization: "Bearer test-token",
+          custom: "custom-value",
         })
-        // OAuth is disabled, so no authProvider
-        expect(call.options.authProvider).toBeUndefined()
-      }
-    },
-  })
-})
 
-test("no requestInit when headers are not provided", async () => {
-  await using tmp = await tmpdir()
+        // Custom header without Authorization keeps native OAuth enabled while still forwarding custom headers.
+        captured.length = 0
+        yield* mcp.add("test-server-custom-header", {
+          type: "remote",
+          url: `${server.url.origin}/mcp`,
+          headers: {
+            "X-Custom-Header": "oauth-custom",
+          },
+        })
+        expect(captured.length).toBeGreaterThanOrEqual(1)
+        expect(captured[0]).toMatchObject({
+          authorization: null,
+          custom: "oauth-custom",
+        })
+        expect(yield* mcp.supportsOAuth("test-server-custom-header")).toBe(true)
+        expect(yield* mcp.supportsOAuth("test-server-auth-header")).toBe(false)
+      }),
+    )
+  }),
+)
 
-  await Instance.provide({
-    directory: tmp.path,
-    fn: async () => {
-      transportCalls.length = 0
+it.live("headers are passed to transports when oauth is explicitly disabled", () =>
+  Effect.gen(function* () {
+    const { server, captured } = yield* Effect.acquireRelease(
+      Effect.sync(() => createHeaderCapturingServer()),
+      ({ server }) => Effect.promise(() => server.stop(true)),
+    )
 
-      await AppRuntime.runPromise(
-        Effect.gen(function* () {
-          const mcp = yield* service
-          yield* mcp
-            .add("test-server-no-headers", {
-              type: "remote",
-              url: "https://example.com/mcp",
-            })
-            .pipe(Effect.catch(() => Effect.void))
-        }),
-      )
+    yield* provideTmpdirInstance(() =>
+      Effect.gen(function* () {
+        const mcp = yield* MCP.Service
+        yield* mcp.add("test-server-no-oauth", {
+          type: "remote",
+          url: `${server.url.origin}/mcp`,
+          oauth: false,
+          headers: {
+            Authorization: "Bearer test-token",
+          },
+        })
+        expect(captured.length).toBeGreaterThanOrEqual(1)
+        expect(captured[0]).toMatchObject({
+          authorization: "Bearer test-token",
+          custom: null,
+        })
+        expect(yield* mcp.supportsOAuth("test-server-no-oauth")).toBe(false)
+      }),
+    )
+  }),
+)
 
-      expect(transportCalls.length).toBeGreaterThanOrEqual(1)
+it.live("no custom headers sent when headers are not provided", () =>
+  Effect.gen(function* () {
+    const { server, captured } = yield* Effect.acquireRelease(
+      Effect.sync(() => createHeaderCapturingServer()),
+      ({ server }) => Effect.promise(() => server.stop(true)),
+    )
 
-      for (const call of transportCalls) {
-        // No headers means requestInit should be undefined
-        expect(call.options.requestInit).toBeUndefined()
-      }
-    },
-  })
-})
+    yield* provideTmpdirInstance(() =>
+      Effect.gen(function* () {
+        const mcp = yield* MCP.Service
+        yield* mcp.add("test-server-no-headers", {
+          type: "remote",
+          url: `${server.url.origin}/mcp`,
+        })
+        expect(captured.length).toBeGreaterThanOrEqual(1)
+        expect(captured[0]).toMatchObject({
+          authorization: null,
+          custom: null,
+        })
+      }),
+    )
+  }),
+)

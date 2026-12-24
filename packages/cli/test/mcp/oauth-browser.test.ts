@@ -1,274 +1,223 @@
-import { test, expect, mock, beforeEach } from "bun:test"
-import { EventEmitter } from "events"
-import { Effect } from "effect"
-import type { MCP as MCPNS } from "../../src/mcp/index"
+import { expect } from "bun:test"
+import { Effect, Fiber, Layer } from "effect"
+import { MCP } from "../../src/mcp"
+import { McpOAuth } from "../../src/mcp/remote-oauth"
+import { McpOAuthCallback } from "../../src/mcp/oauth-callback"
+import { Bus } from "../../src/bus"
+import * as CrossSpawnSpawner from "../../src/effect/cross-spawn-spawner"
+import { provideTmpdirInstance } from "../fixture/fixture"
+import { testEffect } from "../lib/effect"
 
-// Track open() calls and control failure behavior
-let openShouldFail = false
-let openCalledWith: string | undefined
+const it = testEffect(Layer.mergeAll(MCP.defaultLayer, Bus.layer, CrossSpawnSpawner.defaultLayer))
 
-void mock.module("open", () => ({
-  default: async (url: string) => {
-    openCalledWith = url
-
-    // Return a mock subprocess that emits an error if openShouldFail is true
-    const subprocess = new EventEmitter()
-    if (openShouldFail) {
-      // Emit error asynchronously like a real subprocess would
-      setTimeout(() => {
-        subprocess.emit("error", new Error("spawn xdg-open ENOENT"))
-      }, 10)
-    }
-    return subprocess
-  },
-}))
-
-// Mock UnauthorizedError
-class MockUnauthorizedError extends Error {
-  constructor() {
-    super("Unauthorized")
-    this.name = "UnauthorizedError"
-  }
+function createOAuthMcpServer() {
+  return Bun.serve({
+    hostname: "127.0.0.1",
+    port: 0,
+    async fetch(request) {
+      const { origin, pathname } = new URL(request.url)
+      if (pathname === "/.well-known/oauth-protected-resource/mcp") {
+        return Response.json({ resource: `${origin}/mcp`, authorization_servers: [origin] })
+      }
+      if (pathname === "/.well-known/oauth-authorization-server") {
+        return Response.json({
+          issuer: origin,
+          authorization_endpoint: `${origin}/authorize`,
+          token_endpoint: `${origin}/token`,
+          response_types_supported: ["code"],
+          code_challenge_methods_supported: ["S256"],
+        })
+      }
+      if (pathname === "/token") {
+        return Response.json({ access_token: "test-access", token_type: "Bearer", expires_in: 3600 })
+      }
+      if (request.headers.get("authorization") !== "Bearer test-access") {
+        return new Response(null, { status: 401 })
+      }
+      if (request.method !== "POST") return new Response(null, { status: 405 })
+      const msg = (await request.json()) as { id?: number; method: string }
+      if (msg.id == null) return new Response(null, { status: 202 })
+      const result =
+        msg.method === "initialize"
+          ? {
+              protocolVersion: "2025-03-26",
+              capabilities: { tools: {} },
+              serverInfo: { name: "browser-test", version: "1" },
+            }
+          : { tools: [] }
+      return Response.json({ jsonrpc: "2.0", id: msg.id, result })
+    },
+  })
 }
 
-// Track what options were passed to each transport constructor
-const transportCalls: Array<{
-  type: "streamable" | "sse"
-  url: string
-  options: { authProvider?: unknown }
-}> = []
+it.live("BrowserOpenFailed event is published when open() throws and PKCE attempt remains completable", () =>
+  Effect.gen(function* () {
+    const server = yield* Effect.acquireRelease(
+      Effect.sync(() => createOAuthMcpServer()),
+      (srv) => Effect.promise(() => srv.stop(true)),
+    )
+    let stored: string | undefined
+    const failedEvent = Promise.withResolvers<{ mcpName: string; url: string }>()
+    McpOAuth.configure({
+      read: () => stored,
+      write: async (value) => {
+        stored = value
+      },
+      async open() {
+        throw new Error("spawn xdg-open ENOENT")
+      },
+    })
+    yield* Effect.addFinalizer(() => Effect.promise(() => McpOAuth.reset()))
 
-// Mock the transport constructors
-void mock.module("@modelcontextprotocol/sdk/client/streamableHttp.js", () => ({
-  StreamableHTTPClientTransport: class MockStreamableHTTP {
-    url: string
-    authProvider: { redirectToAuthorization?: (url: URL) => Promise<void> } | undefined
-    constructor(url: URL, options?: { authProvider?: { redirectToAuthorization?: (url: URL) => Promise<void> } }) {
-      this.url = url.toString()
-      this.authProvider = options?.authProvider
-      transportCalls.push({
-        type: "streamable",
-        url: url.toString(),
-        options: options ?? {},
-      })
-    }
-    async start() {
-      // Simulate OAuth redirect by calling the authProvider's redirectToAuthorization
-      if (this.authProvider?.redirectToAuthorization) {
-        await this.authProvider.redirectToAuthorization(new URL("https://auth.example.com/authorize?client_id=test"))
-      }
-      throw new MockUnauthorizedError()
-    }
-    async finishAuth(_code: string) {
-      // Mock successful auth completion
-    }
-  },
-}))
+    yield* provideTmpdirInstance((dir) =>
+      Effect.gen(function* () {
+        yield* Effect.promise(() =>
+          Bun.write(
+            `${dir}/mimocode.json`,
+            JSON.stringify({
+              mcp: {
+                "browser-fail": {
+                  type: "remote",
+                  url: `${server.url.origin}/mcp`,
+                  oauth: { clientId: "test-client" },
+                },
+              },
+            }),
+          ),
+        )
+        const bus = yield* Bus.Service
+        const mcp = yield* MCP.Service
+        const events: Array<{ mcpName: string; url: string }> = []
+        const unsub = yield* bus.subscribeCallback(MCP.BrowserOpenFailed, (evt) => {
+          events.push(evt.properties)
+          failedEvent.resolve(evt.properties)
+        })
+        yield* Effect.addFinalizer(() => Effect.sync(unsub))
 
-void mock.module("@modelcontextprotocol/sdk/client/sse.js", () => ({
-  SSEClientTransport: class MockSSE {
-    constructor(url: URL) {
-      transportCalls.push({
-        type: "sse",
-        url: url.toString(),
-        options: {},
-      })
-    }
-    async start() {
-      throw new Error("Mock SSE transport cannot connect")
-    }
-  },
-}))
+        const fiber = yield* Effect.forkChild(mcp.authenticate("browser-fail"))
+        const evt = yield* Effect.promise(() => failedEvent.promise)
+        expect(evt.mcpName).toBe("browser-fail")
+        expect(evt.url).toContain(`${server.url.origin}/authorize`)
+        expect(evt.url).toContain("code_challenge_method=S256")
 
-// Mock the MCP SDK Client to trigger OAuth flow
-void mock.module("@modelcontextprotocol/sdk/client/index.js", () => ({
-  Client: class MockClient {
-    async connect(transport: { start: () => Promise<void> }) {
-      await transport.start()
-    }
+        // User opens the printed URL manually; the same PKCE attempt completes cleanly.
+        const params = new URL(evt.url).searchParams
+        yield* Effect.promise(() => fetch(`${params.get("redirect_uri")}?code=manual-ok&state=${params.get("state")}`))
+        const status = yield* Fiber.join(fiber)
+        expect(status).toEqual({ status: "connected", oauth: true })
+        expect(events).toHaveLength(1)
+      }),
+    )
+  }),
+)
 
-    setNotificationHandler() {}
+it.live("BrowserOpenFailed event is NOT published when open() succeeds, and open() receives the authorization URL", () =>
+  Effect.gen(function* () {
+    const server = yield* Effect.acquireRelease(
+      Effect.sync(() => createOAuthMcpServer()),
+      (srv) => Effect.promise(() => srv.stop(true)),
+    )
+    let stored: string | undefined
+    let openedUrl: string | undefined
+    McpOAuth.configure({
+      read: () => stored,
+      write: async (value) => {
+        stored = value
+      },
+      async open(url) {
+        openedUrl = url
+        const params = new URL(url).searchParams
+        await fetch(`${params.get("redirect_uri")}?code=auto-ok&state=${params.get("state")}`)
+      },
+    })
+    yield* Effect.addFinalizer(() => Effect.promise(() => McpOAuth.reset()))
 
-    // Production registers a sampling/createMessage request handler on every
-    // client, so the double must offer this or connect throws.
-    setRequestHandler() {}
-  },
-}))
+    yield* provideTmpdirInstance((dir) =>
+      Effect.gen(function* () {
+        yield* Effect.promise(() =>
+          Bun.write(
+            `${dir}/mimocode.json`,
+            JSON.stringify({
+              mcp: {
+                "browser-ok": {
+                  type: "remote",
+                  url: `${server.url.origin}/mcp`,
+                  oauth: { clientId: "test-client" },
+                },
+              },
+            }),
+          ),
+        )
+        const bus = yield* Bus.Service
+        const mcp = yield* MCP.Service
+        const events: Array<{ mcpName: string; url: string }> = []
+        const unsub = yield* bus.subscribeCallback(MCP.BrowserOpenFailed, (evt) => {
+          events.push(evt.properties)
+        })
+        yield* Effect.addFinalizer(() => Effect.sync(unsub))
 
-// Mock UnauthorizedError in the auth module
-void mock.module("@modelcontextprotocol/sdk/client/auth.js", () => ({
-  UnauthorizedError: MockUnauthorizedError,
-}))
+        const status = yield* mcp.authenticate("browser-ok")
+        expect(status).toEqual({ status: "connected", oauth: true })
+        expect(openedUrl).toBeDefined()
+        expect(openedUrl).toContain(`${server.url.origin}/authorize`)
+        expect(events).toHaveLength(0)
+        expect(McpOAuthCallback.isRunning()).toBe(false)
+      }),
+    )
+  }),
+)
 
-beforeEach(() => {
-  openShouldFail = false
-  openCalledWith = undefined
-  transportCalls.length = 0
-})
+it.live("noBrowser option skips open() and emits BrowserOpenFailed with the authorization URL", () =>
+  Effect.gen(function* () {
+    const server = yield* Effect.acquireRelease(
+      Effect.sync(() => createOAuthMcpServer()),
+      (srv) => Effect.promise(() => srv.stop(true)),
+    )
+    let stored: string | undefined
+    let openCalled = false
+    const emitted = Promise.withResolvers<{ mcpName: string; url: string }>()
+    McpOAuth.configure({
+      read: () => stored,
+      write: async (value) => {
+        stored = value
+      },
+      async open() {
+        openCalled = true
+      },
+    })
+    yield* Effect.addFinalizer(() => Effect.promise(() => McpOAuth.reset()))
 
-// Import modules after mocking
-const { MCP } = await import("../../src/mcp/index")
-const { AppRuntime } = await import("../../src/effect/app-runtime")
-const { Bus } = await import("../../src/bus")
-const { McpOAuthCallback } = await import("../../src/mcp/oauth-callback")
-const { Instance } = await import("../../src/project/instance")
-const { tmpdir } = await import("../fixture/fixture")
-const service = MCP.Service as unknown as Effect.Effect<MCPNS.Interface, never, never>
+    yield* provideTmpdirInstance((dir) =>
+      Effect.gen(function* () {
+        yield* Effect.promise(() =>
+          Bun.write(
+            `${dir}/mimocode.json`,
+            JSON.stringify({
+              mcp: {
+                "no-browser": {
+                  type: "remote",
+                  url: `${server.url.origin}/mcp`,
+                  oauth: { clientId: "test-client" },
+                },
+              },
+            }),
+          ),
+        )
+        const bus = yield* Bus.Service
+        const mcp = yield* MCP.Service
+        const unsub = yield* bus.subscribeCallback(MCP.BrowserOpenFailed, (evt) => {
+          emitted.resolve(evt.properties)
+        })
+        yield* Effect.addFinalizer(() => Effect.sync(unsub))
 
-test("BrowserOpenFailed event is published when open() throws", async () => {
-  await using tmp = await tmpdir({
-    init: async (dir) => {
-      await Bun.write(
-        `${dir}/mimocode.json`,
-        JSON.stringify({
-          $schema: "https://opencode.ai/config.json",
-          mcp: {
-            "test-oauth-server": {
-              type: "remote",
-              url: "https://example.com/mcp",
-            },
-          },
-        }),
-      )
-    },
-  })
-
-  await Instance.provide({
-    directory: tmp.path,
-    fn: async () => {
-      openShouldFail = true
-
-      const events: Array<{ mcpName: string; url: string }> = []
-      const unsubscribe = Bus.subscribe(MCP.BrowserOpenFailed, (evt) => {
-        events.push(evt.properties)
-      })
-
-      // Run authenticate with a timeout to avoid waiting forever for the callback
-      // Attach a handler immediately so callback shutdown rejections
-      // don't show up as unhandled between tests.
-      const authPromise = AppRuntime.runPromise(
-        Effect.gen(function* () {
-          const mcp = yield* service
-          return yield* mcp.authenticate("test-oauth-server")
-        }),
-      ).catch(() => undefined)
-
-      // Config.get() can be slow in tests, so give it plenty of time.
-      await new Promise((resolve) => setTimeout(resolve, 2_000))
-
-      // Stop the callback server and cancel any pending auth
-      await McpOAuthCallback.stop()
-
-      await authPromise
-
-      unsubscribe()
-
-      // Verify the BrowserOpenFailed event was published
-      expect(events.length).toBe(1)
-      expect(events[0].mcpName).toBe("test-oauth-server")
-      expect(events[0].url).toContain("https://")
-    },
-  })
-})
-
-test("BrowserOpenFailed event is NOT published when open() succeeds", async () => {
-  await using tmp = await tmpdir({
-    init: async (dir) => {
-      await Bun.write(
-        `${dir}/mimocode.json`,
-        JSON.stringify({
-          $schema: "https://opencode.ai/config.json",
-          mcp: {
-            "test-oauth-server-2": {
-              type: "remote",
-              url: "https://example.com/mcp",
-            },
-          },
-        }),
-      )
-    },
-  })
-
-  await Instance.provide({
-    directory: tmp.path,
-    fn: async () => {
-      openShouldFail = false
-
-      const events: Array<{ mcpName: string; url: string }> = []
-      const unsubscribe = Bus.subscribe(MCP.BrowserOpenFailed, (evt) => {
-        events.push(evt.properties)
-      })
-
-      // Run authenticate with a timeout to avoid waiting forever for the callback
-      const authPromise = AppRuntime.runPromise(
-        Effect.gen(function* () {
-          const mcp = yield* service
-          return yield* mcp.authenticate("test-oauth-server-2")
-        }),
-      ).catch(() => undefined)
-
-      // Config.get() can be slow in tests; also covers the ~500ms open() error-detection window.
-      await new Promise((resolve) => setTimeout(resolve, 2_000))
-
-      // Stop the callback server and cancel any pending auth
-      await McpOAuthCallback.stop()
-
-      await authPromise
-
-      unsubscribe()
-
-      // Verify NO BrowserOpenFailed event was published
-      expect(events.length).toBe(0)
-      // Verify open() was still called
-      expect(openCalledWith).toBeDefined()
-    },
-  })
-})
-
-test("open() is called with the authorization URL", async () => {
-  await using tmp = await tmpdir({
-    init: async (dir) => {
-      await Bun.write(
-        `${dir}/mimocode.json`,
-        JSON.stringify({
-          $schema: "https://opencode.ai/config.json",
-          mcp: {
-            "test-oauth-server-3": {
-              type: "remote",
-              url: "https://example.com/mcp",
-            },
-          },
-        }),
-      )
-    },
-  })
-
-  await Instance.provide({
-    directory: tmp.path,
-    fn: async () => {
-      openShouldFail = false
-      openCalledWith = undefined
-
-      // Run authenticate with a timeout to avoid waiting forever for the callback
-      const authPromise = AppRuntime.runPromise(
-        Effect.gen(function* () {
-          const mcp = yield* service
-          return yield* mcp.authenticate("test-oauth-server-3")
-        }),
-      ).catch(() => undefined)
-
-      // Config.get() can be slow in tests; also covers the ~500ms open() error-detection window.
-      await new Promise((resolve) => setTimeout(resolve, 2_000))
-
-      // Stop the callback server and cancel any pending auth
-      await McpOAuthCallback.stop()
-
-      await authPromise
-
-      // Verify open was called with a URL
-      expect(openCalledWith).toBeDefined()
-      expect(typeof openCalledWith).toBe("string")
-      expect(openCalledWith!).toContain("https://")
-    },
-  })
-})
+        const fiber = yield* Effect.forkChild(mcp.authenticate("no-browser", "auto", { noBrowser: true }))
+        const evt = yield* Effect.promise(() => emitted.promise)
+        expect(openCalled).toBe(false)
+        expect(evt.mcpName).toBe("no-browser")
+        const params = new URL(evt.url).searchParams
+        yield* Effect.promise(() => fetch(`${params.get("redirect_uri")}?code=nobrowser-ok&state=${params.get("state")}`))
+        expect(yield* Fiber.join(fiber)).toEqual({ status: "connected", oauth: true })
+      }),
+    )
+  }),
+)
