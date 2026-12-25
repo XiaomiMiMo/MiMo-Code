@@ -1643,7 +1643,7 @@ const layer: Layer.Layer<
           const pluginAuth = yield* auth.get(providerID).pipe(Effect.orDie)
 
           const nextModels = yield* Effect.promise(async () => {
-            const hookInput = Object.isFrozen(provider) ? structuredClone(provider) : provider
+            const hookInput = structuredClone(provider)
             const next = await models(hookInput, { auth: pluginAuth })
             return Object.fromEntries(
               Object.entries(next).map(([id, model]) => [

@@ -43,7 +43,10 @@ function sanitizeToolState(state: MessageV2.ToolPart["state"]): MessageV2.ToolPa
       if (rawMeta) {
         const copy = { ...rawMeta }
         if (metaOutputIsBlob && typeof copy.output === "string") {
-          copy.output = AttachmentBlob.resolveDisplayOutput(copy.output, rawMeta)
+          copy.output = AttachmentBlob.resolveDisplayOutput(
+            copy.output,
+            copy.output === next.output ? rawMeta : undefined,
+          )
         }
         if (
           outputIsBlob &&

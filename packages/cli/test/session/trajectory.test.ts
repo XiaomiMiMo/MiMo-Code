@@ -1,6 +1,7 @@
 import { describe, expect, test } from "bun:test"
 import { MessageV2 } from "../../src/session/message-v2"
 import { AttachmentBlob } from "../../src/session/attachment-blob"
+import { ModelID, ProviderID } from "../../src/provider/schema"
 import { SessionID, MessageID, PartID } from "../../src/session/schema"
 import { serializeTrajectoryMessages } from "../../src/session/trajectory"
 
@@ -294,8 +295,8 @@ describe("serializeTrajectoryMessages", () => {
           sessionID,
           role: "assistant",
           parentID: MessageID.make("msg_user_traj"),
-          modelID: "mimo-test",
-          providerID: "xiaomi",
+          modelID: ModelID.make("mimo-test"),
+          providerID: ProviderID.make("xiaomi"),
           mode: "build",
           agent: "build",
           path: { cwd: "/tmp/example", root: "/tmp/example" },

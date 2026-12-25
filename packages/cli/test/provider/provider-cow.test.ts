@@ -178,3 +178,24 @@ test("custom loader receives a mutable clone and never mutates the shared frozen
   expect(frozenBase.options.customFlag).toBeUndefined()
   expect(Object.isFrozen(frozenBase.models[targetID])).toBe(true)
 })
+
+test("unconditionally cloning provider before plugin hook.provider.models isolates shallow-merged frozen models", async () => {
+  const { catalog } = await ModelsDev.getReadonly()
+  const raw = catalog.anthropic
+  expect(raw).toBeDefined()
+  const frozenBase = Provider.fromModelsDevProvider(raw!)
+  // Simulate mergeProvider: unfrozen top-level object holding deep-frozen nested models from baseDatabase.
+  const shallowMerged = { ...frozenBase, options: { ...frozenBase.options, apiKey: "test" } }
+  Object.freeze(frozenBase.models)
+  const modelID = Object.keys(frozenBase.models)[0]!
+  Object.freeze(frozenBase.models[modelID])
+  Object.freeze(frozenBase.models[modelID]!.cost)
+  const originalCost = frozenBase.models[modelID]!.cost.input
+  expect(Object.isFrozen(shallowMerged)).toBe(false)
+  expect(Object.isFrozen(shallowMerged.models[modelID]!.cost)).toBe(true)
+
+  const hookInput = structuredClone(shallowMerged)
+  hookInput.models[modelID]!.cost.input = originalCost + 99
+  expect(hookInput.models[modelID]!.cost.input).toBe(originalCost + 99)
+  expect(frozenBase.models[modelID]!.cost.input).toBe(originalCost)
+})
