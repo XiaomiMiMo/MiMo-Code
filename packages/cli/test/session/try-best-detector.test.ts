@@ -1,5 +1,6 @@
 import { beforeEach, describe, expect, test } from "bun:test"
 import { MessageV2 } from "../../src/session/message-v2"
+import { AttachmentBlob } from "../../src/session/attachment-blob"
 import { MessageID, PartID, SessionID } from "../../src/session/schema"
 import {
   TryBestMonitor,
@@ -167,5 +168,25 @@ describe("TryBestMonitor", () => {
     expect(monitor.consume(verify("two failures"))).toBeUndefined()
     expect(monitor.consume(verify("one failure"))).toBeUndefined()
     expect(monitor.consume(verify("different failure"))).toBeUndefined()
+  })
+
+  test("detects repeated failing bash verification across >= 32 KiB externalized outputs with volatile timings and tmp paths", () => {
+    const monitor = new TryBestMonitor()
+    const body = "FAIL src/example.test.ts: assertion mismatch\n".repeat(900)
+    const run = (ms: number, tmp: string) => {
+      const output = `${body}Ran 1 test in ${ms}ms at /tmp/${tmp}/fixture.log\n`
+      const part = tool({
+        tool: "bash",
+        args: { command: "bun test" },
+        metadata: { exit: 1, output },
+        output,
+      })
+      const externalized = AttachmentBlob.externalizePart(part)
+      expect(externalized.state.status === "completed" && AttachmentBlob.isBlobUrl(externalized.state.output)).toBe(true)
+      return externalized
+    }
+    expect(monitor.consume(run(12, "run-alpha-111111"))).toBeUndefined()
+    expect(monitor.consume(run(45, "run-beta-222222"))).toBeUndefined()
+    expect(monitor.consume(run(89, "run-gamma-333333"))?.reason).toBe("bash_retry")
   })
 })

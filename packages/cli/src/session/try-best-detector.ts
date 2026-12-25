@@ -1,5 +1,6 @@
 import path from "path"
 import type { MessageV2 } from "./message-v2"
+import { AttachmentBlob } from "./attachment-blob"
 import { isRecord } from "@/util/record"
 
 export const TRY_BEST_EDIT_WINDOW = 12
@@ -205,7 +206,11 @@ export class TryBestMonitor {
     const normalized = normalizeCommand(raw)
     const meta = metadata(part)
     const success = part.state.status === "completed" && (!(meta && "exit" in meta) || meta.exit === 0)
-    const result = normalizeResult(part.state.status === "completed" ? part.state.output : part.state.error)
+    const rawOutput =
+      part.state.status === "completed"
+        ? AttachmentBlob.resolveDisplayOutput(part.state.output, part.state.metadata)
+        : part.state.error
+    const result = normalizeResult(rawOutput)
     const verifying = VERIFY_COMMAND.test(normalized)
     const previous = verifying ? this.verify.get(normalized) : undefined
     const progress = success || (!!previous && previous.result !== result)

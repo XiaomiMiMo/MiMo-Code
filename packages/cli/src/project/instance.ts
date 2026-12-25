@@ -166,10 +166,12 @@ function sweepIdle() {
     return
   }
   const now = Date.now()
-  const ttl = Math.max(evictionConfig.minIdleMs, evictionConfig.idleTtlMs)
-  for (const dir of [...cache.keys()]) {
-    if (isEvictable(dir, now, ttl)) {
-      evictDirectory(dir)
+  if (evictionConfig.idleTtlMs > 0) {
+    const ttl = Math.max(evictionConfig.minIdleMs, evictionConfig.idleTtlMs)
+    for (const dir of [...cache.keys()]) {
+      if (isEvictable(dir, now, ttl)) {
+        evictDirectory(dir)
+      }
     }
   }
   evictOverflow()
@@ -184,11 +186,11 @@ function stopSweepTimer() {
 }
 
 function ensureSweepTimer() {
-  if (sweepTimer !== undefined || cache.size === 0) return
+  if (sweepTimer !== undefined || cache.size === 0 || evictionConfig.idleTtlMs <= 0) return
   const intervalMs =
     evictionConfig.sweepIntervalMs !== undefined
       ? Math.max(1, evictionConfig.sweepIntervalMs)
-      : Math.max(10, Math.min(evictionConfig.idleTtlMs || 60_000, 60_000))
+      : Math.max(10, Math.min(evictionConfig.idleTtlMs, 60_000))
   sweepTimer = setInterval(sweepIdle, intervalMs)
   sweepTimer.unref()
 }
@@ -217,18 +219,14 @@ function schedule(directory: string) {
       notifyDrain()
     },
     (error) => {
-      if (evicting) {
+      const explicitDisposePending = state.requested > generation || (state.pending && !state.evicting)
+      if (evicting && !explicitDisposePending) {
         // Background idle eviction failure must not permanently wedge the directory;
-        // drop the cached entry so the next provide() cleanly rebuilds it, or run any
-        // explicit dispose that arrived while eviction was in flight.
+        // drop the cached entry so the next provide() cleanly rebuilds it.
         Log.Default.warn("instance idle eviction failed", { directory, error })
         if (cache.get(directory) === current) cache.delete(directory)
         state.closing = undefined
-        if (state.pending) {
-          schedule(directory)
-        } else {
-          cleanupGate(directory, state)
-        }
+        cleanupGate(directory, state)
         notifyDrain()
         return
       }
@@ -554,11 +552,15 @@ export const Instance = {
     const generation = ++revision
     const directories = new Set([...cache.keys(), ...gates.keys()])
     const closings = [...directories].map((directory) => requestDispose(directory, generation)).filter((value): value is Promise<void> => !!value)
-    await Promise.all(closings.map((closing) =>
-      withTimeout(closing, DIRECTORY_DISPOSE_TIMEOUT).catch((error) => {
-        Log.Default.warn("instance dispose still running", { error })
-      }),
-    ))
+    try {
+      await Promise.all(closings.map((closing) =>
+        withTimeout(closing, DIRECTORY_DISPOSE_TIMEOUT).catch((error) => {
+          Log.Default.warn("instance dispose still running", { error })
+        }),
+      ))
+    } finally {
+      if (cache.size > 0 && !quiescing) ensureSweepTimer()
+    }
   },
   /**
    * Block new admissions, wait until every active request/execution drains to zero, and dispose
@@ -615,6 +617,7 @@ export const Instance = {
       }
     } catch (error) {
       quiescing = false
+      if (cache.size > 0) ensureSweepTimer()
       throw error
     }
   },

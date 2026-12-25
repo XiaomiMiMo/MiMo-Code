@@ -19,14 +19,50 @@ function serializeFilePart(part: MessageV2.FilePart): MessageV2.FilePart {
 }
 
 /**
- * Strip `data:` URLs from any FilePart attachments inside a tool result.
- * Mutation is shallow — original part is not modified.
+ * Strip `data:` URLs from FilePart attachments and resolve externalized
+ * `mimo-blob://` tool output URIs so trajectory plugins never receive raw
+ * internal blob references. Mutation is shallow — original part is not modified.
  */
 function sanitizeToolState(state: MessageV2.ToolPart["state"]): MessageV2.ToolPart["state"] {
-  if ("attachments" in state && state.attachments && state.attachments.length > 0) {
-    return { ...state, attachments: state.attachments.map(serializeFilePart) }
+  let next = state
+  if ("attachments" in next && next.attachments && next.attachments.length > 0) {
+    next = { ...next, attachments: next.attachments.map(serializeFilePart) }
   }
-  return state
+  if (next.status === "completed") {
+    const rawMeta =
+      next.metadata && typeof next.metadata === "object" && !Array.isArray(next.metadata)
+        ? (next.metadata as Record<string, unknown>)
+        : undefined
+    const outputIsBlob = typeof next.output === "string" && AttachmentBlob.isBlobUrl(next.output)
+    const metaOutputIsBlob = typeof rawMeta?.output === "string" && AttachmentBlob.isBlobUrl(rawMeta.output)
+    if (outputIsBlob || metaOutputIsBlob) {
+      const resolvedOutput = outputIsBlob
+        ? AttachmentBlob.resolveDisplayOutput(next.output, rawMeta)
+        : next.output
+      let nextMeta = rawMeta
+      if (rawMeta) {
+        const copy = { ...rawMeta }
+        if (metaOutputIsBlob && typeof copy.output === "string") {
+          copy.output = AttachmentBlob.resolveDisplayOutput(copy.output, rawMeta)
+        }
+        if (
+          outputIsBlob &&
+          typeof resolvedOutput === "string" &&
+          typeof copy.outputPreview === "string" &&
+          copy.outputPreview === resolvedOutput.slice(0, AttachmentBlob.TOOL_OUTPUT_PREVIEW_CHARS)
+        ) {
+          delete copy.outputPreview
+        }
+        nextMeta = copy
+      }
+      next = {
+        ...next,
+        output: resolvedOutput,
+        ...(nextMeta !== undefined ? { metadata: nextMeta } : {}),
+      }
+    }
+  }
+  return next
 }
 
 /**

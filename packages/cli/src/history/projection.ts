@@ -14,14 +14,21 @@ export function projection(preview = false) {
     if (!preview) return value
     return sql`CASE
       WHEN lower(substr(${value}, 1, 10)) = 'mimo-blob:' THEN COALESCE(
-        CASE WHEN ${outputPreview} IS NOT NULL AND length(CAST(${outputPreview} AS BLOB)) <= 4000 THEN ${outputPreview} END,
+        CASE
+          WHEN ${outputPreview} IS NOT NULL AND length(CAST(${outputPreview} AS BLOB)) <= 4000 THEN ${outputPreview}
+          WHEN ${outputPreview} IS NOT NULL THEN substr(${outputPreview}, 1, 1300)
+        END,
         '[large field omitted; use history get part_id]'
       )
       WHEN length(CAST(${value} AS BLOB)) > 4000 THEN '[large field omitted; use history get part_id]'
       ELSE ${value}
     END`
   }
-  const toolMetadata = sql`CASE WHEN json_extract(${PartTable.data}, '$.state.metadata.outputPreview') IS NOT NULL THEN json_object('outputPreview', json_extract(${PartTable.data}, '$.state.metadata.outputPreview')) END`
+  // Under preview mode, outputPreview is already projected into state.output for externalized blobs;
+  // omit it from metadata to avoid duplicating up to 4000 chars or bypassing the 4000-byte preview cap.
+  const toolMetadata = preview
+    ? sql`NULL`
+    : sql`CASE WHEN json_extract(${PartTable.data}, '$.state.metadata.outputPreview') IS NOT NULL THEN json_object('outputPreview', json_extract(${PartTable.data}, '$.state.metadata.outputPreview')) END`
   return {
     id: PartTable.id,
     message_id: PartTable.message_id,

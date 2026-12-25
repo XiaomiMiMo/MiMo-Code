@@ -1,5 +1,6 @@
 import { describe, expect, test } from "bun:test"
 import { MessageV2 } from "../../src/session/message-v2"
+import { AttachmentBlob } from "../../src/session/attachment-blob"
 import { SessionID, MessageID, PartID } from "../../src/session/schema"
 import { serializeTrajectoryMessages } from "../../src/session/trajectory"
 
@@ -260,5 +261,57 @@ describe("serializeTrajectoryMessages", () => {
     const errorToolPart = out[1]?.parts[1] as any
     expect(errorToolPart.state.attachments[0].url).toBe("[data-url:image/jpeg]")
     expect(errorToolPart.state.attachments[0].mime).toBe("image/jpeg")
+  })
+
+  test("resolves externalized completed tool state.output and metadata.output without leaking mimo-blob:// URIs", () => {
+    const sessionID = SessionID.make("ses_blob_traj")
+    const asstID = MessageID.make("msg_blob_traj")
+    const bigOutput = "trajectory-output-line\n".repeat(1700)
+    const bigMetaOutput = "trajectory-meta-tail\n".repeat(300)
+    const rawPart: MessageV2.ToolPart = {
+      id: PartID.make("part_blob_tool"),
+      sessionID,
+      messageID: asstID,
+      type: "tool",
+      tool: "bash",
+      callID: "call_blob_traj",
+      state: {
+        status: "completed",
+        input: { command: "cat log.txt" },
+        output: bigOutput,
+        title: "Read log",
+        metadata: { output: bigMetaOutput },
+        time: { start: 1, end: 2 },
+      },
+    }
+    const externalized = AttachmentBlob.externalizePart(rawPart)
+    expect(externalized.state.status === "completed" && AttachmentBlob.isBlobUrl(externalized.state.output)).toBe(true)
+
+    const msgs: MessageV2.WithParts[] = [
+      {
+        info: {
+          id: asstID,
+          sessionID,
+          role: "assistant",
+          parentID: MessageID.make("msg_user_traj"),
+          modelID: "mimo-test",
+          providerID: "xiaomi",
+          mode: "build",
+          agent: "build",
+          path: { cwd: "/tmp/example", root: "/tmp/example" },
+          cost: 0,
+          tokens: { input: 1, output: 1, reasoning: 0, cache: { read: 0, write: 0 } },
+          time: { created: 1, completed: 2 },
+        },
+        parts: [externalized],
+      },
+    ]
+
+    const serialized = serializeTrajectoryMessages(msgs)
+    const toolPart = serialized[0]?.parts[0] as any
+    expect(toolPart.state.output).toBe(bigOutput)
+    expect(toolPart.state.metadata.output).toBe(bigMetaOutput)
+    expect(toolPart.state.metadata.outputPreview).toBeUndefined()
+    expect(JSON.stringify(serialized)).not.toContain("mimo-blob://")
   })
 })

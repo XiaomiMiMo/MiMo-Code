@@ -81,7 +81,8 @@ test("multiple directories share untouched frozen model objects via COW without 
 
   // Directory A's blacklist must not hide models in Directory B.
   expect(anthA.models["claude-3-haiku-20240307"]).toBeUndefined()
-  if ("claude-3-haiku-20240307" in (await ModelsDev.getReadonly()).catalog.anthropic?.models) {
+  const anthropicModels = (await ModelsDev.getReadonly()).catalog.anthropic?.models
+  if (anthropicModels && "claude-3-haiku-20240307" in anthropicModels) {
     expect(anthB.models["claude-3-haiku-20240307"]).toBeDefined()
   }
 
