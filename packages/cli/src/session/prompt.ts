@@ -2362,28 +2362,31 @@ NOTE: At any point in time through this workflow you should feel free to ask the
           description: MCP_TOOL_USE_DESCRIPTION,
           inputSchema: toolJsonSchema(ProviderTransform.schema(input.model, z.toJSONSchema(McpToolUseParameters))),
           execute(args: z.infer<typeof McpToolUseParameters>, options) {
-            const parsed = McpToolUseParameters.safeParse(args)
-            if (!parsed.success) {
+            if (typeof args.name !== "string" || !args.name) {
               return run.promise(
                 input.processor.executeTool(
                   MCP_TOOL_USE_ID,
                   options.toolCallId,
-                  Effect.fail(new RecoverableError(Tool.validationErrorMessage(MCP_TOOL_USE_ID, parsed.error))),
+                  Effect.fail(
+                    new RecoverableError(
+                      `Invalid arguments for the ${MCP_TOOL_USE_ID} tool: "name" must be a non-empty string.`,
+                    ),
+                  ),
                   { signal: options.abortSignal },
                 ),
               )
             }
-            const dispatch = mcpDispatch.get(parsed.data.name)
-            if (dispatch) return dispatch(parsed.data.arguments ?? {}, options)
+            const dispatch = mcpDispatch.get(args.name)
+            if (dispatch) return dispatch(args.arguments ?? {}, options)
             return run.promise(
               input.processor.executeTool(
                 MCP_TOOL_USE_ID,
                 options.toolCallId,
                 Effect.fail(
                   new RecoverableError(
-                    directMcpTools.has(parsed.data.name)
-                      ? `"${parsed.data.name}" is not an available deferred MCP tool for this request. It is directly available: call the top-level tool "${parsed.data.name}" instead.`
-                      : `"${parsed.data.name}" is not an available deferred MCP tool for this request. Use ${MCP_TOOL_SEARCH_ID} to find the exact tool name.`,
+                    directMcpTools.has(args.name)
+                      ? `"${args.name}" is not an available deferred MCP tool for this request. It is directly available: call the top-level tool "${args.name}" instead.`
+                      : `"${args.name}" is not an available deferred MCP tool for this request. Use ${MCP_TOOL_SEARCH_ID} to find the exact tool name.`,
                   ),
                 ),
                 { signal: options.abortSignal },
