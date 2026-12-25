@@ -221,7 +221,7 @@ export interface SpawnInput {
   // A foreground waiter decides whether terminal delivery must be handed off.
   notifyOnCompletion?: Deferred.Deferred<boolean>
   parentActorID?: string
-  task_id?: string // Spec ②: bound user-task ID for postStop progress.md validation
+  task_id?: string // Bound user-task ID for automatic progress recording
   // Peer-only: directory the child session runs in. When set, the child's work
   // fiber is bound to that directory's Instance (via InstanceRef) so all its
   // file tools / write boundary resolve against it — i.e. real isolation. A
@@ -425,17 +425,8 @@ export const layer = Layer.effect(
 
         const actorMode = input.actorMode
 
-        // Writability of THIS agent, derived from the same predicate the runtime uses to
-        // strip the Write tool (llm.ts resolveTools → Permission.disabled). Read-only agents
-        // (e.g. explore: "*":deny) → canWrite=false → postStop progress check is skipped for
-        // them (they cannot satisfy a "write the journal" nudge; their findings return via
-        // finalText). Agent-static: uses agentInfo.permission ONLY, not the session-merged
-        // ruleset resolveTools builds (merge(agent, session)). So canWrite diverges from
-        // runtime tool-stripping only under a session-level override — e.g. session "*":allow
-        // un-stripping a read-only agent's write (we skip though runtime allows), or session
-        // "*":deny on a writable agent (we nudge though runtime strips). Both are deliberately
-        // ignored: not reachable in normal usage (mimo run sets no such rule, spawn doesn't
-        // rewrite session.permission). See spec §Decision. Unknown agent → fail-open (true).
+        // Keep automatic progress recording gated by the agent's static write permission.
+        // Session overrides affect tool availability separately.
         const forkAgentInfo = yield* agents.get(input.agentType)
         const canWrite = forkAgentInfo ? !Permission.disabled(["write"], forkAgentInfo.permission).has("write") : true
 

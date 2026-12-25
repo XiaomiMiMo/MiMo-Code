@@ -442,15 +442,12 @@ export const Flag = {
   // Evaluated at access time (not module load) because tests, the CLI, and
   // external tooling set these env vars at runtime.
 
-  // Disables user-facing builtin skills shipped with the binary (e.g.
-  // mimocode-docs).
+  // Builtin skills are off unless the disable flag is explicitly false or 0.
   get MIMOCODE_DISABLE_BUILTIN_SKILLS() {
-    return truthy("MIMOCODE_DISABLE_BUILTIN_SKILLS")
+    return !falsy("MIMOCODE_DISABLE_BUILTIN_SKILLS")
   },
-  // Disables the built-in official skills (docx, pdf, pptx, xlsx,
-  // html-to-video-pipeline) while keeping the rest of the builtin bundle
-  // available. Defaults to false (all skills are extracted and loaded). Set
-  // MIMOCODE_DISABLE_OFFICIAL_SKILLS=true to skip them.
+  // When builtins are enabled, skip the official document and media skills
+  // if MIMOCODE_DISABLE_OFFICIAL_SKILLS is set.
   get MIMOCODE_DISABLE_OFFICIAL_SKILLS() {
     return truthy("MIMOCODE_DISABLE_OFFICIAL_SKILLS")
   },

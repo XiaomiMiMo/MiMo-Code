@@ -55,21 +55,6 @@ import { TestLLMServer } from "../lib/llm-server"
 import { Inbox } from "../../src/inbox"
 import { progressPath } from "../../src/session/checkpoint-paths"
 
-// This file is a focused REPRO, not a permanent regression guard. It exists to
-// answer one question empirically: when a subagent's actor.postStop hook
-// (subagent-progress-checker) demands a tasks/<TID>/progress.md, does the agent's
-// own permission ruleset decide whether the file can ever be written?
-//
-//   - `general` has permission defaults ("*":"allow") → write/edit survive
-//     Permission.disabled → the postStop "use the Write tool" nudge is satisfiable
-//     → progress.md lands.
-//   - `explore` has "*":"deny" (read-only) → write/edit are stripped from its
-//     LLM-visible tool set by Permission.disabled → the same nudge references a
-//     tool it cannot call → no file unless it falls back to bash.
-//
-// We assert the permission-layer fact directly (deterministic, model-free) AND
-// drive the general path end-to-end with a scripted LLM that writes the file.
-
 afterEach(async () => {
   await Instance.disposeAll()
 })
@@ -251,31 +236,7 @@ function providerCfg(url: string) {
   }
 }
 
-const FIVE_SECTION_BODY = [
-  "## §1 Task identity",
-  "- task_id: T1",
-  "- short summary: probe",
-  "",
-  "## §2 Subagent intent",
-  "Confirm general can write its own progress journal.",
-  "",
-  "## §3 Files and code sections",
-  "- readme.txt: read it",
-  "",
-  "## §4 Verbatim commands",
-  "```",
-  "(none)",
-  "```",
-  "",
-  "## §5 Outcome and discoveries",
-  "- Outcome (success): wrote progress.md via Write tool",
-].join("\n")
-
 describe("postStop progress.md is gated by the subagent's write permission", () => {
-  // PERMISSION-LAYER FACT (deterministic, no LLM): the exact predicate that
-  // decides whether the postStop "use the Write tool" nudge can ever succeed.
-  // agents.get reads config, which needs an Instance context — so run it inside
-  // provideTmpdirServer like the end-to-end case.
   it.live("explore disables write/edit; general keeps them", () =>
     provideTmpdirServer(
       Effect.fnUntraced(function* () {
@@ -287,13 +248,13 @@ describe("postStop progress.md is gated by the subagent's write permission", () 
         const exploreDisabled = Permission.disabled(toolIds, explore.permission)
         const generalDisabled = Permission.disabled(toolIds, general.permission)
 
-        // explore ("*":deny) strips write+edit → postStop nudge is unsatisfiable.
+        // explore ("*":deny) strips write+edit.
         expect(exploreDisabled.has("write")).toBe(true)
         expect(exploreDisabled.has("edit")).toBe(true)
         expect(exploreDisabled.has("read")).toBe(false) // read explicitly allowed
         expect(exploreDisabled.has("bash")).toBe(false) // bash explicitly allowed (fallback path)
 
-        // general ("*":allow) keeps write+edit → nudge is satisfiable.
+        // general ("*":allow) keeps write+edit.
         expect(generalDisabled.has("write")).toBe(false)
         expect(generalDisabled.has("edit")).toBe(false)
       }),
@@ -301,12 +262,34 @@ describe("postStop progress.md is gated by the subagent's write permission", () 
     ),
   )
 
-  // END-TO-END (scripted LLM): a task-bound `general` that returns WITHOUT writing
-  // progress.md is re-prompted by postStop; on the next turn it calls Write to the
-  // canonical progress path; the file lands on disk with all 5 required sections.
-  // Session permission is left DEFAULT (no "*":allow override) so the agent's OWN
-  // ruleset is what governs — general's defaults ("*":allow) keep write enabled.
-  it.live("general bound to task_id writes progress.md when postStop re-prompts", () =>
+  it.live("a task-bound text reply needs just one model request", () =>
+    provideTmpdirServer(
+      Effect.fnUntraced(function* ({ llm }) {
+        const session = yield* (yield* Session.Service).create()
+        const task = yield* (yield* TaskRegistry.Service).create({ session_id: session.id, summary: "review" })
+        yield* llm.text("**Status**: blocked\n**Summary**: needs input")
+        const child = yield* (yield* Actor.Service).spawn({
+          mode: "subagent",
+          sessionID: session.id,
+          agentType: "general",
+          task: "review the change",
+          context: "none",
+          tools: "INHERIT",
+          background: false,
+          model: ref,
+          task_id: task.id,
+        })
+        const result = yield* Deferred.await(child.outcome).pipe(Effect.timeout("30 seconds"))
+        expect(result.status).toBe("success")
+        expect(yield* llm.calls).toBe(1)
+        const body = yield* (yield* AppFileSystem.Service).readFileString(progressPath(session.id, task.id))
+        expect(body).toContain("**Status**: blocked")
+      }),
+      { git: true, config: providerCfg },
+    ),
+  )
+
+  it.live("general journals the actual command and final result without a postStop model turn", () =>
     provideTmpdirServer(
       Effect.fnUntraced(function* ({ llm }) {
         const actor = yield* Actor.Service
@@ -318,16 +301,8 @@ describe("postStop progress.md is gated by the subagent's write permission", () 
 
         const target = progressPath(parent.id, task.id)
 
-        // Turn 1 (spawn): finish WITHOUT writing the journal → postStop sees the
-        // file missing and re-prompts with output.continue=true.
-        yield* llm.text("**Status**: success\n**Summary**: did the work (forgot the journal)")
-        // Turn 2 (postStop re-entry): obey the nudge — write the 5-section file.
-        yield* llm.tool("write", { file_path: target, content: FIVE_SECTION_BODY })
-        // Turn 2 still needs a terminal assistant message after the tool result.
-        yield* llm.text("**Status**: success\n**Summary**: wrote progress.md")
-        // Slack for any additional postStop iterations.
-        yield* llm.text("**Status**: success\n**Summary**: done")
-        yield* llm.text("**Status**: success\n**Summary**: done")
+        yield* llm.tool("bash", { command: "printf example", description: "Print example" })
+        yield* llm.text("**Status**: partial\n**Summary**: checked example")
 
         const result = yield* actor.spawn({
           mode: "subagent",
@@ -342,12 +317,14 @@ describe("postStop progress.md is gated by the subagent's write permission", () 
         })
         expect(result.actorID).toBe("general-1")
 
-        yield* Deferred.await(result.outcome).pipe(Effect.timeout("30 seconds"))
-
+        const outcome = yield* Deferred.await(result.outcome).pipe(Effect.timeout("30 seconds"))
+        expect(outcome.status).toBe("success")
+        expect(yield* llm.calls).toBe(2)
         const fs = yield* AppFileSystem.Service
-        const exists = yield* fs.existsSafe(target)
-        expect(exists).toBe(true)
         const body = yield* fs.readFileString(target)
+        expect(body).toContain("printf example")
+        expect(body).toContain("**Status**: partial")
+        expect(body).toContain("checked example")
         for (const section of [
           "## §1 Task identity",
           "## §2 Subagent intent",
@@ -362,11 +339,6 @@ describe("postStop progress.md is gated by the subagent's write permission", () 
     ),
   )
 
-  // CONTRAST (scripted LLM): the SAME path with `explore` (read-only). explore's "*":deny
-  // makes canWrite=false (computed in forkWork from agentInfo.permission), so the postStop
-  // progress checker SKIPS — no nudge, no wasted re-entry turns — and no progress.md lands.
-  // explore's findings are delivered to the caller via finalText, which is the read-only
-  // contract. (Contrast: the `general` case above, where canWrite=true and the file lands.)
   it.live("explore bound to task_id skips the progress check (no journal, clean finish)", () =>
     provideTmpdirServer(
       Effect.fnUntraced(function* ({ llm }) {
@@ -417,14 +389,6 @@ describe("postStop progress.md is gated by the subagent's write permission", () 
     ),
   )
 
-  // memory.disable_write: true — the write gate hard-rejects progress.md, so the
-  // checker must not nudge at all. If it did, the subagent would loop
-  // nudge → rejected write → nudge until MAX_POST_REACT, burning a model turn per
-  // pass (the T3 death loop).
-  //
-  // The assertion is on the NUDGE TEXT, not the turn count: a task left
-  // in_progress triggers an unrelated "tasks you own are unfinished" reminder that
-  // also consumes turns, so a turn count would not isolate this hook.
   it.live("memory writing disabled → task-bound general is never asked for a journal (no postStop loop)", () =>
     provideTmpdirServer(
       Effect.fnUntraced(function* ({ llm }) {
@@ -455,9 +419,7 @@ describe("postStop progress.md is gated by the subagent's write permission", () 
         const outcome = yield* Deferred.await(result.outcome).pipe(Effect.timeout("30 seconds"))
         expect(outcome.status).toBe("success")
 
-        // No request may carry the progress-journal nudge. buildFeedback emits these
-        // two openers; either one appearing means the checker asked for a write the
-        // gate would refuse.
+        expect(yield* llm.calls).toBe(1)
         const sent = JSON.stringify(yield* llm.inputs)
         expect(sent).not.toContain("write the task progress journal")
         expect(sent).not.toContain("is missing required sections")

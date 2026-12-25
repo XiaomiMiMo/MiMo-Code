@@ -101,7 +101,7 @@ export const ActorTool = Tool.define(
         action: z
           .literal("run")
           .describe(
-            "RARE EXCEPTION — launches a subagent and waits for its inline result until completion, user input, or timeout. Interruption and timeout release the wait without cancelling the subagent. Use it only when you cannot make your very next decision without the result in THIS turn and the work is a tiny, fast lookup. For ordinary analysis, review, or implementation work use `spawn` instead.",
+            "Blocking exception for a tiny lookup required before your next decision. User input or timeout ends only the wait.",
           ),
         description: z.string().min(1).describe("A short (3-5 words) description of the task."),
         prompt: z.string().min(1).describe("The task for the agent to perform."),
@@ -118,13 +118,13 @@ export const ActorTool = Tool.define(
           .min(1)
           .optional()
           .describe(
-            "(optional) If this subagent is doing work for a specific task in the `task` tool, pass that task's ID (e.g. T4, T2.1) here — only an ID the `task` tool returned this session. After completion, the actor.postStop hook validates that tasks/<task_id>/progress.md exists with the required sections. If the ID is malformed or names no existing task, the binding is silently dropped and the subagent's findings are NOT captured to that task. Leave omitted only for work that isn't tied to a task.",
+            "Task ID from this session (e.g. T4). Invalid IDs leave work untracked. Omit for ad-hoc work.",
           ),
         output_schema: z
           .record(z.string(), z.any())
           .optional()
           .describe(
-            "(optional) A JSON Schema. When set, the subagent is forced to return a single structured object matching this schema (via the StructuredOutput tool) instead of free text; the validated object is returned in <actor_result>.",
+            "JSON Schema for a single structured result returned via StructuredOutput.",
           ),
       })
 
@@ -132,7 +132,7 @@ export const ActorTool = Tool.define(
         action: z
           .literal("spawn")
           .describe(
-            "THE DEFAULT — launches a subagent in the BACKGROUND and returns its actor_id immediately, so subagents run in PARALLEL and you keep responding to the user. The result arrives as a notification, or collect it with `wait`/`status`.",
+            "Default. Start background work in parallel and return actor_id immediately.",
           ),
         description: z.string().min(1).describe("A short (3-5 words) description of the task."),
         prompt: z.string().min(1).describe("The task for the agent to perform."),
@@ -148,13 +148,13 @@ export const ActorTool = Tool.define(
           .min(1)
           .optional()
           .describe(
-            "(optional) If this subagent is doing work for a specific task in the `task` tool, pass that task's ID (e.g. T4, T2.1) here — only an ID the `task` tool returned this session. After completion, the actor.postStop hook validates that tasks/<task_id>/progress.md exists with the required sections. If the ID is malformed or names no existing task, the binding is silently dropped and the subagent's findings are NOT captured to that task. Leave omitted only for work that isn't tied to a task.",
+            "Task ID from this session (e.g. T4). Invalid IDs leave work untracked. Omit for ad-hoc work.",
           ),
         output_schema: z
           .record(z.string(), z.any())
           .optional()
           .describe(
-            "(optional) A JSON Schema. When set, the subagent is forced to return a single structured object matching this schema (via the StructuredOutput tool) instead of free text.",
+            "JSON Schema for a single structured result returned via StructuredOutput.",
           ),
       })
 
@@ -284,7 +284,7 @@ export const ActorTool = Tool.define(
               receiverSessionID: targetSid,
               receiverActorID: op.to_actor_id,
               senderSessionID: ctx.sessionID,
-              senderActorID: ctx.agent ?? "main",
+              senderActorID: ctx.actorID ?? "main",
               content: op.content,
               ...(op.type !== undefined ? { type: op.type } : {}),
             })
@@ -507,7 +507,7 @@ export const ActorTool = Tool.define(
         // bad value degrades instead of hard-failing the call). A malformed shape
         // or an ID that names no task in this session ⇒ run ad-hoc (task_id
         // dropped) and tell the model why, so a fabricated ID becomes harmless
-        // instead of triggering phantom postStop progress nagging.
+        // instead of recording progress for a nonexistent task.
         let effectiveTaskId = op.task_id
         let taskNotice = ""
         if (op.task_id) {

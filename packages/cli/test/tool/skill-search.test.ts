@@ -16,7 +16,7 @@ import { withEnv } from "../lib/env"
 
 // The Compose Next discovery test below needs the builtin bundle extracted,
 // and sibling files disable it, so force it back on for this file only.
-withEnv({ MIMOCODE_ENABLE_PLAN_MODE: "1", MIMOCODE_DISABLE_BUILTIN_SKILLS: undefined, MIMOCODE_ENABLE_SKILL_SEARCH: "true" })
+withEnv({ MIMOCODE_ENABLE_PLAN_MODE: "1", MIMOCODE_DISABLE_BUILTIN_SKILLS: "false", MIMOCODE_ENABLE_SKILL_SEARCH: "true" })
 
 const it = testEffect(
   Layer.mergeAll(ToolRegistry.defaultLayer, Agent.defaultLayer, Skill.defaultLayer, CrossSpawnSpawner.defaultLayer),

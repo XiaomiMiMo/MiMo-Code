@@ -243,7 +243,7 @@ MiMoCode 内置三个 Workflow：
 
 技能（Skill）是可复用的指令集，教会 Agent 如何处理特定任务（如生成 PDF、写学术论文、搜索 arXiv）。面对新任务时，MiMoCode 会按准确名称、本地化别名和 BM25 相关性搜索可用技能；高置信度结果会自动加载，不确定的候选则交由 Agent 判断。在 TUI 中输入 `/` 可以浏览自动补全列表，也可以通过 `/<skill-name>` 直接调用 Skill——一条消息里提到两个及以上技能时会自动加载它们并注入多技能编排计划。
 
-MiMoCode 打包了以下内置技能，默认开启（设置 `MIMOCODE_DISABLE_BUILTIN_SKILLS=true` 可全部关闭）：
+MiMoCode 打包了以下内置技能，默认关闭（设置 `MIMOCODE_DISABLE_BUILTIN_SKILLS=false` 可开启）：
 
 **开发与交付**
 
@@ -292,7 +292,7 @@ MiMoCode 打包了以下内置技能，默认开启（设置 `MIMOCODE_DISABLE_B
 
 部分技能还需要其说明中列出的任务专用工具。
 
-**Agent CLI 技能（默认关闭）：** `claude-code`、`codex` 与 `grok-build` 用于从终端以 CLI 方式驱动 Claude Code、Codex 和 Grok Build。它们随包分发，但只有设置 `MIMOCODE_ENABLE_AGENT_CLI_SKILLS=true` 后才会加载。
+**Agent CLI 技能（默认关闭）：** `claude-code`、`codex` 与 `grok-build` 用于从终端以 CLI 方式驱动 Claude Code、Codex 和 Grok Build。开启内置技能后，还需设置 `MIMOCODE_ENABLE_AGENT_CLI_SKILLS=true` 后才会加载。
 
 **覆盖内置技能：** 在项目的 `.mimocode/skills/<name>/SKILL.md`，或个人技能目录（例如 `~/.config/mimocode/skills/<name>/SKILL.md`）里放同名技能即可。项目 `.agents/skills/` 与 `~/.agents/skills/` 这两处开放标准目录同样会扫到。扫描顺序靠后的用户技能会覆盖同名内置技能。
 
@@ -301,7 +301,7 @@ MiMoCode 打包了以下内置技能，默认开启（设置 `MIMOCODE_DISABLE_B
 
 | 变量 | 效果 |
 |------|------|
-| `MIMOCODE_DISABLE_BUILTIN_SKILLS=true` | 禁用所有内置技能 |
+| `MIMOCODE_DISABLE_BUILTIN_SKILLS=false` | 启用内置技能（默认关闭） |
 | `MIMOCODE_DISABLE_OFFICIAL_SKILLS=true` | 仅禁用办公/媒体类技能：`docx-official`、`pdf-official`、`pptx-official`、`xlsx-official`、`html-to-video-pipeline` |
 | `MIMOCODE_ENABLE_AGENT_CLI_SKILLS=true` | 打开 agent CLI 技能 `claude-code`、`codex`、`grok-build`（默认关） |
 | `MIMOCODE_DISABLE_SLASH_SKILLS=true` | 从 TUI 的 `/` 自动补全中隐藏 Skill，但不禁用它们 |
@@ -317,7 +317,7 @@ MiMoCode 打包了以下内置技能，默认开启（设置 `MIMOCODE_DISABLE_B
 
 外部扫描不匹配 `skills/` 下的点目录段。
 
-`MIMOCODE_DISABLE_BUILTIN_SKILLS` 与 `MIMOCODE_DISABLE_OFFICIAL_SKILLS` 会将对应技能从 Agent 可用技能列表中完全移除——不会出现在上下文中，也无法被调用。`MIMOCODE_DISABLE_SLASH_SKILLS` 仅影响 TUI 自动补全，Skill 对 Agent 仍然可用。
+`MIMOCODE_DISABLE_BUILTIN_SKILLS=true` 与 `MIMOCODE_DISABLE_OFFICIAL_SKILLS=true` 会将对应技能从 Agent 可用技能列表中完全移除——不会出现在上下文中，也无法被调用。`MIMOCODE_DISABLE_SLASH_SKILLS` 仅影响 TUI 自动补全，Skill 对 Agent 仍然可用。
 
 </details>
 

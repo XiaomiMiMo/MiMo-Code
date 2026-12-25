@@ -1,24 +1,31 @@
 import { describe, expect, test } from "bun:test"
 import fs from "fs/promises"
-import os from "os"
+import { AppRuntime } from "../../src/effect/app-runtime"
+import { Instance } from "../../src/project/instance"
+import { Session } from "../../src/session"
+import { tmpdir } from "../fixture/fixture"
 import path from "path"
 import { SubagentProgressCheckerPlugin } from "../../src/plugin/subagent-progress-checker"
 import { tasksDir, progressPath } from "../../src/session/checkpoint-paths"
-import { SessionID } from "../../src/session/schema"
+import type { SessionID } from "../../src/session/schema"
+import { matchesActor } from "../../src/plugin/matcher"
+import { buildProgressDiffItems } from "../../src/session/checkpoint-progress-reconcile"
 
-async function withTmpHome<T>(fn: (sessionID: SessionID) => Promise<T>): Promise<T> {
-  const dir = await fs.mkdtemp(path.join(os.tmpdir(), "subagent-progress-test-"))
-  const prevHome = process.env.MIMOCODE_HOME
-  process.env.MIMOCODE_HOME = dir
-  try {
-    const sid = SessionID.make("ses_test_" + Date.now())
-    await fs.mkdir(tasksDir(sid), { recursive: true })
-    return await fn(sid)
-  } finally {
-    if (prevHome === undefined) delete process.env.MIMOCODE_HOME
-    else process.env.MIMOCODE_HOME = prevHome
-    await fs.rm(dir, { recursive: true, force: true })
-  }
+async function withSession<T>(fn: (sessionID: SessionID) => Promise<T>): Promise<T> {
+  await using tmp = await tmpdir()
+  return Instance.provide({
+    directory: tmp.path,
+    fn: async () => {
+      const { id } = await AppRuntime.runPromise(Session.Service.use((svc) => svc.create()))
+      await fs.mkdir(tasksDir(id), { recursive: true })
+      try {
+        return await fn(id)
+      } finally {
+        await fs.rm(tasksDir(id), { recursive: true, force: true })
+        await Instance.dispose()
+      }
+    },
+  })
 }
 
 // The hook reads the memory write switch through the plugin client, so the stub
@@ -37,9 +44,9 @@ async function getHooks(disableWrite?: boolean) {
 
 function makeInput(sessionID: SessionID, task_id?: string, canWrite?: boolean) {
   return {
-    sessionID: sessionID as unknown as string,
+    sessionID,
     actorID: "actor-test",
-    agentType: "explore",
+    agentType: "general",
     mode: "subagent" as const,
     lifecycle: "ephemeral" as const,
     task: "find error recovery",
@@ -52,199 +59,74 @@ function makeInput(sessionID: SessionID, task_id?: string, canWrite?: boolean) {
   }
 }
 
-describe("SubagentProgressCheckerPlugin postStop", () => {
-  test("no task_id → no-op", async () => {
-    await withTmpHome(async (sid) => {
-      const hooks = await getHooks()
-      const reg = hooks["actor.postStop"]
-      if (!reg || typeof reg === "function") throw new Error("expected object form with run")
-      const fn = (reg as { run: (...args: any[]) => Promise<void> }).run
-      const output: { continue?: boolean; reason?: string } = {}
-      await fn(makeInput(sid, undefined), output)
-      expect(output.continue).toBeUndefined()
-      expect(output.reason).toBeUndefined()
+async function hook(disableWrite?: boolean) {
+  const reg = (await getHooks(disableWrite))["actor.postStop"]
+  if (!reg || typeof reg === "function") throw new Error("expected object form")
+  return reg.run
+}
+
+describe("automatic task progress", () => {
+  test("unbound, invalid, read-only and disabled tasks never write or re-enter", async () => {
+    await withSession(async (sid) => {
+      for (const [id, writable, disabled] of [
+        [undefined, true, false],
+        ["invalid", true, false],
+        ["T4", false, false],
+        ["T4", true, true],
+      ] as const) {
+        const run = await hook(disabled)
+        const output = {}
+        await run(makeInput(sid, id, writable), output)
+        expect(output).toEqual({})
+        expect(await fs.readdir(tasksDir(sid))).toEqual([])
+      }
     })
   })
 
-  test("canWrite=false → skip (read-only agent, no nudge even when file missing)", async () => {
-    await withTmpHome(async (sid) => {
-      const hooks = await getHooks()
-      const reg = hooks["actor.postStop"]
-      if (!reg || typeof reg === "function") throw new Error("expected object form with run")
-      const fn = (reg as { run: (...args: any[]) => Promise<void> }).run
-      const output: { continue?: boolean; reason?: string } = {}
-      // task-bound AND file missing, but agent cannot write → must NOT nudge.
-      await fn(makeInput(sid, "T4", false), output)
-      expect(output.continue).toBeUndefined()
-      expect(output.reason).toBeUndefined()
+  test("records the original delivery once without requesting a model turn", async () => {
+    await withSession(async (sid) => {
+      const run = await hook()
+      const input = makeInput(sid, "T4")
+      const output = {}
+      await run(input, output)
+      expect(output).toEqual({})
+      const file = progressPath(sid, "T4")
+      const body = await fs.readFile(file, "utf8")
+      expect(body).toMatch(/^---\nwritten-at: \d+\n---\n/)
+      expect(body).toContain("Find error recovery")
+      expect(body).toContain("(done)")
+      expect(await buildProgressDiffItems(sid)).toMatchObject([{ taskId: "T4", status: "NEW" }])
+      await run(input, {})
+      await run({ ...input, iteration: 1, finalText: "housekeeping" }, {})
+      expect(await fs.readFile(file, "utf8")).toBe(body)
     })
   })
 
-  test("canWrite=true → still nudges when file missing (writable agent unchanged)", async () => {
-    await withTmpHome(async (sid) => {
-      const hooks = await getHooks()
-      const reg = hooks["actor.postStop"]
-      if (!reg || typeof reg === "function") throw new Error("expected object form with run")
-      const fn = (reg as { run: (...args: any[]) => Promise<void> }).run
-      const output: { continue?: boolean; reason?: string } = {}
-      await fn(makeInput(sid, "T4", true), output)
-      expect(output.continue).toBe(true)
-      expect(output.reason).toContain(progressPath(sid, "T4"))
+  test("concurrent deliveries preserve previous notes and advance written-at", async () => {
+    await withSession(async (sid) => {
+      const file = progressPath(sid, "T2.1")
+      await fs.mkdir(path.dirname(file), { recursive: true })
+      await fs.writeFile(file, "---\nwritten-at: 10\n---\nPrior note\n")
+      const run = await hook(false)
+      const input = makeInput(sid, "T2.1", true)
+      await Promise.all(["first", "second"].map((actorID) => run({ ...input, actorID, finalText: actorID }, {})))
+      const body = await fs.readFile(file, "utf8")
+      expect(body.match(/written-at:/g)).toHaveLength(1)
+      expect(body).not.toContain("written-at: 10\n")
+      for (const text of ["Prior note", "first", "second"]) expect(body).toContain(text)
     })
   })
 
-  test("file missing → continue=true with full template feedback", async () => {
-    await withTmpHome(async (sid) => {
-      const hooks = await getHooks()
-      const reg = hooks["actor.postStop"]
-      if (!reg || typeof reg === "function") throw new Error("expected object form with run")
-      const fn = (reg as { run: (...args: any[]) => Promise<void> }).run
-      const output: { continue?: boolean; reason?: string } = {}
-      await fn(makeInput(sid, "T4"), output)
-      expect(output.continue).toBe(true)
-      expect(output.reason).toContain(progressPath(sid, "T4"))
-      expect(output.reason).toContain("## §1 Task identity")
-      expect(output.reason).toContain("## §5 Outcome and discoveries")
-    })
-  })
-
-  test("file exists with all 5 sections → PASS, frontmatter injected", async () => {
-    await withTmpHome(async (sid) => {
-      const fp = progressPath(sid, "T7")
-      await fs.mkdir(path.dirname(fp), { recursive: true })
-      const body =
-        "## §1 Task identity\n- task_id: T7\n\n" +
-        "## §2 Subagent intent\nDo X.\n\n" +
-        "## §3 Files and code sections\n- a.ts: read\n\n" +
-        "## §4 Verbatim commands\n```\nls\n```\n\n" +
-        "## §5 Outcome and discoveries\n- Outcome: success\n"
-      await Bun.write(fp, body)
-
-      const hooks = await getHooks()
-      const reg = hooks["actor.postStop"]
-      if (!reg || typeof reg === "function") throw new Error("expected object form with run")
-      const fn = (reg as { run: (...args: any[]) => Promise<void> }).run
-      const output: { continue?: boolean; reason?: string } = {}
-      await fn(makeInput(sid, "T7"), output)
-
-      expect(output.continue).toBeUndefined()
-      const after = await Bun.file(fp).text()
-      expect(after.startsWith("---\nwritten-at: ")).toBe(true)
-      expect(after).toContain("## §1 Task identity")
-      expect(after).toContain("## §5 Outcome and discoveries")
-    })
-  })
-
-  test("file exists missing §3 → continue=true, reason lists §3", async () => {
-    await withTmpHome(async (sid) => {
-      const fp = progressPath(sid, "T9")
-      await fs.mkdir(path.dirname(fp), { recursive: true })
-      const body =
-        "## §1 Task identity\n- task_id: T9\n\n" +
-        "## §2 Subagent intent\nDo X.\n\n" +
-        "## §4 Verbatim commands\n```\nls\n```\n\n" +
-        "## §5 Outcome and discoveries\n- Outcome: success\n"
-      await Bun.write(fp, body)
-
-      const hooks = await getHooks()
-      const reg = hooks["actor.postStop"]
-      if (!reg || typeof reg === "function") throw new Error("expected object form with run")
-      const fn = (reg as { run: (...args: any[]) => Promise<void> }).run
-      const output: { continue?: boolean; reason?: string } = {}
-      await fn(makeInput(sid, "T9"), output)
-
-      expect(output.continue).toBe(true)
-      expect(output.reason).toContain("missing required sections")
-      expect(output.reason).toContain("## §3 Files and code sections")
-    })
-  })
-
-  test("frontmatter idempotent — second PASS replaces, doesn't stack", async () => {
-    await withTmpHome(async (sid) => {
-      const fp = progressPath(sid, "T2")
-      await fs.mkdir(path.dirname(fp), { recursive: true })
-      const body =
-        "## §1 Task identity\n- task_id: T2\n\n" +
-        "## §2 Subagent intent\nDo X.\n\n" +
-        "## §3 Files and code sections\n- a.ts: read\n\n" +
-        "## §4 Verbatim commands\n```\nls\n```\n\n" +
-        "## §5 Outcome and discoveries\n- Outcome: success\n"
-      await Bun.write(fp, body)
-
-      const hooks = await getHooks()
-      const reg = hooks["actor.postStop"]
-      if (!reg || typeof reg === "function") throw new Error("expected object form with run")
-      const fn = (reg as { run: (...args: any[]) => Promise<void> }).run
-
-      await fn(makeInput(sid, "T2"), {})
-      const afterFirst = await Bun.file(fp).text()
-      const firstMatch = afterFirst.match(/^---\nwritten-at: (\d+)\n---\n/)
-      expect(firstMatch).not.toBeNull()
-
-      await new Promise((r) => setTimeout(r, 5))
-
-      await fn(makeInput(sid, "T2"), {})
-      const afterSecond = await Bun.file(fp).text()
-      const secondMatch = afterSecond.match(/^---\nwritten-at: (\d+)\n---\n/)
-      expect(secondMatch).not.toBeNull()
-      expect(Number(secondMatch![1])).toBeGreaterThanOrEqual(Number(firstMatch![1]))
-
-      const fmCount = (afterSecond.match(/^---/gm) ?? []).length
-      expect(fmCount).toBe(2) // opening --- and closing ---
-    })
-  })
-
-  // T3 regression: with memory writing disabled the write gate hard-rejects
-  // progress.md. If this hook still nudged, the subagent would loop
-  // nudge → rejected write → nudge, burning a model turn each pass.
-  test("disable_write=true → no nudge even though the file is missing", async () => {
-    await withTmpHome(async (sid) => {
-      const hooks = await getHooks(true)
-      const reg = hooks["actor.postStop"]
-      if (!reg || typeof reg === "function") throw new Error("expected object form with run")
-      const fn = (reg as { run: (...args: any[]) => Promise<void> }).run
-      const output: { continue?: boolean; reason?: string } = {}
-      await fn(makeInput(sid, "T4", true), output)
-      expect(output.continue).toBeUndefined()
-      expect(output.reason).toBeUndefined()
-    })
-  })
-
-  test("disable_write=true → no file is created for a complete-looking task", async () => {
-    await withTmpHome(async (sid) => {
-      const hooks = await getHooks(true)
-      const reg = hooks["actor.postStop"]
-      if (!reg || typeof reg === "function") throw new Error("expected object form with run")
-      const fn = (reg as { run: (...args: any[]) => Promise<void> }).run
-      await fn(makeInput(sid, "T4"), {})
-      expect(await Bun.file(progressPath(sid, "T4")).exists()).toBe(false)
-    })
-  })
-
-  test("disable_write=false → nudges exactly as with no config", async () => {
-    await withTmpHome(async (sid) => {
-      const hooks = await getHooks(false)
-      const reg = hooks["actor.postStop"]
-      if (!reg || typeof reg === "function") throw new Error("expected object form with run")
-      const fn = (reg as { run: (...args: any[]) => Promise<void> }).run
-      const output: { continue?: boolean; reason?: string } = {}
-      await fn(makeInput(sid, "T4"), output)
-      expect(output.continue).toBe(true)
-      expect(output.reason).toContain(progressPath(sid, "T4"))
+  test("redacts credentials and fences embedded Markdown in a delivered result", async () => {
+    await withSession(async (sid) => {
+      const run = await hook()
+      await run({ ...makeInput(sid, "T1"), finalText: "api_key=example123456789\n```" }, {})
+      const body = await fs.readFile(progressPath(sid, "T1"), "utf8")
+      expect(body).not.toContain("example123456789")
+      expect(body).toContain("````")
     })
   })
 })
-
-// ---------------------------------------------------------------------------
-// C1 regression: matcher must fire for built-in subagent types
-// ---------------------------------------------------------------------------
-//
-// Previously the plugin had no matcher field; matchesActor's default path
-// returned !isBuiltIn(agentType), so the plugin silently no-op'd for
-// general/explore/build/etc. — the exact built-in subagents that bind to
-// task_id in production. The new excludeOnly form bypasses that early-return.
-
-import { matchesActor } from "../../src/plugin/matcher"
 
 describe("SubagentProgressCheckerPlugin matcher (C1 regression)", () => {
   test("matcher fires for built-in subagents (general / explore / build)", async () => {
