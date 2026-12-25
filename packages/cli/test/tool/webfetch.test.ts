@@ -26,7 +26,7 @@ async function withFetch(fetch: (req: Request) => Response | Promise<Response>, 
   await fn(server.url)
 }
 
-function exec(args: { url: string; format: "text" | "markdown" | "html" }) {
+function exec(args: { url: string; format: "text" | "markdown" | "html"; timeout?: number }) {
   return WebFetchTool.pipe(
     Effect.flatMap((info) => info.init()),
     Effect.flatMap((tool) => tool.execute(args, ctx)),
@@ -36,6 +36,89 @@ function exec(args: { url: string; format: "text" | "markdown" | "html" }) {
 }
 
 describe("tool.webfetch", () => {
+  const maxBytes = 5 * 1024 * 1024
+  for (const [name, size, timeout, error] of [
+    ["times out while reading an unfinished body", 1024, 0.5, "Request timed out"],
+    ["rejects chunked overflow before EOF", maxBytes + 1, 3, "Response too large"],
+  ] as const) {
+    test(
+      name,
+      async () => {
+        const cancelled = Promise.withResolvers<void>()
+        await withFetch(
+          () =>
+            new Response(
+              new ReadableStream({
+                start(controller) {
+                  controller.enqueue(new Uint8Array(size))
+                },
+                cancel() {
+                  cancelled.resolve()
+                },
+              }),
+            ),
+          async (url) => {
+            await Instance.provide({
+              directory: projectRoot,
+              fn: async () => {
+                await expect(exec({ url: url.href, format: "text", timeout })).rejects.toThrow(error)
+                await cancelled.promise
+              },
+            })
+          },
+        )
+      },
+      8000,
+    )
+  }
+
+  test("accepts exactly 5 MiB over HTTP", async () => {
+    await withFetch(
+      () => new Response(new Uint8Array(maxBytes), { headers: { "content-type": "image/png" } }),
+      async (url) => {
+        await Instance.provide({
+          directory: projectRoot,
+          fn: async () => {
+            const result = await exec({ url: url.href, format: "html" })
+            expect(result.attachments?.[0].url.length).toBe(
+              "data:image/png;base64,".length + 4 * Math.ceil(maxBytes / 3),
+            )
+          },
+        })
+      },
+    )
+  })
+
+  test("rejects a compressed response exceeding the decoded limit", async () => {
+    const bytes = Bun.gzipSync(new Uint8Array(maxBytes + 1))
+    await withFetch(
+      () => new Response(bytes, { headers: { "content-encoding": "gzip" } }),
+      async (url) => {
+        await Instance.provide({
+          directory: projectRoot,
+          fn: async () => {
+            await expect(exec({ url: url.href, format: "text" })).rejects.toThrow("Response too large")
+          },
+        })
+      },
+    )
+  })
+
+  test("handles a successful response without a body", async () => {
+    await withFetch(
+      () => new Response(null, { status: 204 }),
+      async (url) => {
+        await Instance.provide({
+          directory: projectRoot,
+          fn: async () => {
+            const result = await exec({ url: url.href, format: "text" })
+            expect(result.output).toBe("")
+          },
+        })
+      },
+    )
+  })
+
   test("returns image responses as file attachments", async () => {
     const bytes = new Uint8Array([137, 80, 78, 71, 13, 10, 26, 10])
     await withFetch(

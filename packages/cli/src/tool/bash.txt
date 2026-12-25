@@ -1,1 +1,1 @@
-Execute a command in a fresh ${shell} shell. Timeout is in milliseconds.
+Execute a command in a fresh ${shell} shell on ${platform} (${arch}). Default timeout: ${timeout} ms.

@@ -157,7 +157,8 @@ export const ReadTool = Tool.define(
         const items = yield* list(filepath)
         const start = offset - 1
         const sliced = items.slice(start, start + limit)
-        const truncated = start + sliced.length < items.length
+        const last = start + sliced.length
+        const truncated = last < items.length
 
         return {
           title,
@@ -167,7 +168,7 @@ export const ReadTool = Tool.define(
             `<entries>`,
             sliced.join("\n"),
             truncated
-              ? `\n(Showing ${sliced.length} of ${items.length} entries. Use 'offset' parameter to read beyond entry ${offset + sliced.length})`
+              ? `\n(Showing entries ${offset}-${last} of ${items.length}. Use offset=${last + 1} to continue.)`
               : `\n(${items.length} entries)`,
             `</entries>`,
           ].join("\n"),
@@ -206,7 +207,7 @@ export const ReadTool = Tool.define(
 
       const last = file.offset + file.raw.length - 1
       const next = last + 1
-      const truncated = file.more || file.cut
+      const truncated = file.more || file.cut || file.lineTruncated
       if (file.cut) {
         output += `\n\n(Output capped at ${MAX_BYTES_LABEL}. Showing lines ${file.offset}-${last}. Use offset=${next} to continue.)`
       } else if (file.more) {
@@ -256,6 +257,7 @@ async function lines(filepath: string, opts: { limit: number; offset: number }) 
   let count = 0
   let cut = false
   let more = false
+  let lineTruncated = false
   try {
     for await (const text of rl) {
       count += 1
@@ -274,6 +276,7 @@ async function lines(filepath: string, opts: { limit: number; offset: number }) 
         break
       }
 
+      if (text.length > MAX_LINE_LENGTH) lineTruncated = true
       raw.push(line)
       bytes += size
     }
@@ -282,5 +285,5 @@ async function lines(filepath: string, opts: { limit: number; offset: number }) 
     stream.destroy()
   }
 
-  return { raw, count, cut, more, offset: opts.offset }
+  return { raw, count, cut, more, lineTruncated, offset: opts.offset }
 }

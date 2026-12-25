@@ -3,6 +3,7 @@ import path from "node:path"
 import { expect } from "bun:test"
 import { Deferred, Effect, Fiber, Layer } from "effect"
 import { Flag } from "../../src/flag/flag"
+import { Metrics } from "../../src/metrics"
 import { Bus } from "../../src/bus"
 import type { Config } from "../../src/config"
 import * as CrossSpawnSpawner from "../../src/effect/cross-spawn-spawner"
@@ -63,6 +64,13 @@ const cases = [
     error: `Invalid arguments for the ${name} tool`,
     runs: false,
   })),
+  {
+    title: "a bash timeout records one error and cancels the following write",
+    first: { name: "bash", args: { command: "echo started && sleep 30", timeout: 500 } },
+    next: write,
+    error: "exceeding timeout 500 ms",
+    runs: false,
+  },
   {
     title: "a nonzero bash exit cancels the following write",
     first: { name: "bash", args: { command: "printf original-failure; exit 7" } },
@@ -207,6 +215,15 @@ for (const entry of cases)
               const sessions = yield* Session.Service
               const prompt = yield* SessionPrompt.Service
               const session = yield* sessions.create({ title: "Failure cascade" })
+              const statuses: string[] = []
+              if ("timeout" in entry.first.args) {
+                const bus = yield* Bus.Service
+                const off = yield* bus.subscribeCallback(Metrics.ToolCall, ({ properties }) => {
+                  if (properties.sessionID === session.id && properties.tool_name === "bash")
+                    statuses.push(properties.tool_call_status)
+                })
+                yield* Effect.addFinalizer(() => Effect.sync(off))
+              }
               const result = yield* prompt.prompt({
                 sessionID: session.id,
                 agent: "build",
@@ -229,7 +246,16 @@ for (const entry of cases)
                     : ""
               expect(original).toContain(entry.error)
               expect(original).not.toContain(cancelled)
-              if (entry.first.name === "bash") {
+              if ("timeout" in entry.first.args) {
+                expect(first.state.status).toBe("error")
+                expect(first.state.status === "error" && first.state.metadata).toMatchObject({
+                  timedOut: true,
+                  timeoutMs: 500,
+                  exit: 124,
+                })
+                expect(original).toContain("started")
+                expect(statuses).toEqual(["error"])
+              } else if (entry.first.name === "bash") {
                 expect(first.state.status).toBe("completed")
                 if (first.state.status === "completed") expect(first.state.metadata.exit).toBe(7)
               }

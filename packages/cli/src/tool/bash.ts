@@ -15,6 +15,7 @@ import { fileURLToPath } from "url"
 import { Flag } from "@/flag/flag"
 import { Shell } from "@/shell/shell"
 
+import { ToolResultError } from "./result-error"
 import { SessionCwd } from "./session-cwd"
 import * as MergeConflict from "./merge-conflict-notice"
 import { BashArity } from "@/permission/arity"
@@ -326,10 +327,11 @@ function tail(text: string, maxBytes: number) {
   for (let i = lines.length - 1; i >= 0; i--) {
     const size = Buffer.byteLength(lines[i], "utf-8") + (out.length > 0 ? 1 : 0)
     if (bytes + size > maxBytes) {
-      if (out.length === 0) {
-        const buf = Buffer.from(lines[i], "utf-8")
-        let start = buf.length - maxBytes
-        if (start < 0) start = 0
+      // A final newline alone is not a useful tail. Keep the suffix of the long line.
+      if (out.length === 0 || (out.length === 1 && out[0] === "")) {
+        const buf = Buffer.from(lines[i].replace(/\r$/, ""), "utf-8")
+        let start = Math.max(0, buf.length - maxBytes)
+        out.length = 0
         while (start < buf.length && (buf[start] & 0xc0) === 0x80) start++
         out.unshift(buf.subarray(start).toString("utf-8"))
       }
@@ -983,17 +985,23 @@ export const BashTool = Tool.define(
         )
       }
 
-      return {
-        title: input.description,
-        metadata: {
-          output: last || preview(output),
-          exit: code,
-          description: input.description,
-          truncated: cut,
-          ...(cut && file ? { outputPath: file } : {}),
-        },
-        output,
+      const metadata = {
+        output: last || preview(output),
+        exit: code,
+        description: input.description,
+        truncated: cut,
+        ...(cut && file ? { outputPath: file } : {}),
       }
+      if (expired) {
+        // Use the timeout utility's status only when our timer won the race.
+        return yield* Effect.die(new ToolResultError(output, {
+          ...metadata,
+          exit: 124,
+          timedOut: true,
+          timeoutMs: input.timeout,
+        }))
+      }
+      return { title: input.description, metadata, output }
     })
 
     return () =>
@@ -1003,7 +1011,11 @@ export const BashTool = Tool.define(
         log.info("bash tool using shell", { shell })
 
         return {
-          description: DESCRIPTION.trim().replaceAll("${shell}", name),
+          description: DESCRIPTION.trim()
+            .replaceAll("${shell}", () => name)
+            .replaceAll("${platform}", process.platform)
+            .replaceAll("${arch}", process.arch)
+            .replaceAll("${timeout}", String(DEFAULT_TIMEOUT)),
           parameters: Parameters,
           execute: (params: z.infer<typeof Parameters>, ctx: Tool.Context) =>
             Effect.gen(function* () {

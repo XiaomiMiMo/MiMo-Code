@@ -423,9 +423,13 @@ describe("tool.read truncation", () => {
         },
       )
 
+      const page = yield* exec(dir, { file_path: path.join(dir, "dir"), offset: 3, limit: 3 })
+      expect(page.output).toContain("Showing entries 3-5 of 10. Use offset=6 to continue.")
+      expect(page.metadata.truncated).toBe(true)
+
       const result = yield* exec(dir, { file_path: path.join(dir, "dir"), offset: 6, limit: 5 })
       expect(result.metadata.truncated).toBe(false)
-      expect(result.output).not.toContain("Showing 5 of 10 entries")
+      expect(result.output).not.toContain("Use offset=")
     }),
   )
 
@@ -435,6 +439,8 @@ describe("tool.read truncation", () => {
       yield* put(path.join(dir, "long-line.txt"), "x".repeat(3000))
 
       const result = yield* exec(dir, { file_path: path.join(dir, "long-line.txt") })
+      expect(result.metadata.truncated).toBe(true)
+      expect(result.output).not.toContain("Use offset=")
       expect(result.output).toContain("(line truncated to 2000 chars)")
       expect(result.output.length).toBeLessThan(3000)
     }),

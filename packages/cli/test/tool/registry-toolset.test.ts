@@ -142,7 +142,8 @@ describe("ToolRegistry.tools: toolset selection", () => {
         })
         for (const tools of [normalDefault, responsesDefault, gptDefault]) {
           const bash = tools.find((tool) => tool.id === "bash")!
-          expect(bash.description).toBe(`Execute a command in a fresh ${Shell.name(Shell.acceptable())} shell. Timeout is in milliseconds.`)
+          const timeout = Flag.MIMOCODE_EXPERIMENTAL_BASH_DEFAULT_TIMEOUT_MS || 120_000
+          expect(bash.description).toBe(`Execute a command in a fresh ${Shell.name(Shell.acceptable())} shell on ${process.platform} (${process.arch}). Default timeout: ${timeout} ms.`)
           const schema = z.toJSONSchema(bash.parameters)
           expect(Object.keys(schema.properties ?? {})).toEqual(["command", "timeout", "max_output_tokens"])
           expect(schema.required).toEqual(["command"])

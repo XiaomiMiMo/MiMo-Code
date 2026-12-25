@@ -4,6 +4,8 @@ import { Effect, Layer, ManagedRuntime } from "effect"
 import fs from "fs/promises"
 import os from "os"
 import path from "path"
+import { ToolResultError } from "../../src/tool/result-error"
+import { Flag } from "../../src/flag/flag"
 import { Shell } from "../../src/shell/shell"
 import { BashTool, DEFAULT_MAX_OUTPUT_TOKENS } from "../../src/tool/bash"
 import { Instance } from "../../src/project/instance"
@@ -177,7 +179,8 @@ describe("tool.bash", () => {
       directory: projectRoot,
       fn: async () => {
         const bash = await initBash()
-        expect(bash.description).toBe(`Execute a command in a fresh ${sh()} shell. Timeout is in milliseconds.`)
+        const timeout = Flag.MIMOCODE_EXPERIMENTAL_BASH_DEFAULT_TIMEOUT_MS || 120_000
+        expect(bash.description).toBe(`Execute a command in a fresh ${sh()} shell on ${process.platform} (${process.arch}). Default timeout: ${timeout} ms.`)
         const schema = z.toJSONSchema(bash.parameters)
         expect(Object.keys(schema.properties ?? {})).toEqual(["command", "timeout", "max_output_tokens"])
         expect(schema.required).toEqual(["command"])
@@ -1398,23 +1401,30 @@ describe("tool.bash abort", () => {
     })
   }, 15_000)
 
+  test("distinguishes an explicit exit 124 from a timer expiry", async () => {
+    await Instance.provide({
+      directory: projectRoot,
+      fn: async () => {
+        const bash = await initBash()
+        const result = await Effect.runPromise(bash.execute({ command: "exit 124" }, ctx))
+        expect(result.metadata.exit).toBe(124)
+        expect(result.metadata).not.toHaveProperty("timedOut")
+      },
+    })
+  })
+
   test("terminates command on timeout", async () => {
     await Instance.provide({
       directory: projectRoot,
       fn: async () => {
         const bash = await initBash()
-        const result = await Effect.runPromise(
-          bash.execute(
-            {
-              command: `echo started && sleep 60`,
-              timeout: 500,
-            },
-            ctx,
-          ),
-        )
-        expect(result.output).toContain("started")
-        expect(result.output).toContain("bash tool terminated command after exceeding timeout")
-        expect(result.output).toContain("retry with a larger timeout value in milliseconds")
+        const result = Effect.runPromise(bash.execute({ command: "echo started && sleep 60", timeout: 500 }, ctx))
+        await expect(result).rejects.toBeInstanceOf(ToolResultError)
+        await expect(result).rejects.toThrow("started")
+        await expect(result).rejects.toMatchObject({
+          toolResultMetadata: { exit: 124, timedOut: true, timeoutMs: 500 },
+        })
+        await expect(result).rejects.toThrow("retry with a larger timeout value in milliseconds")
       },
     })
   }, 15_000)
@@ -1512,6 +1522,21 @@ describe("tool.bash abort", () => {
 })
 
 describe("tool.bash truncation", () => {
+  test("keeps a UTF-8 tail for a long line ending in a newline", async () => {
+    await Instance.provide({
+      directory: projectRoot,
+      fn: async () => {
+        const bash = await initBash()
+        const code = 'console.log("界".repeat(2000) + "END")'
+        const command = `${PS.has(sh()) ? "& " : ""}${bin} -e ${evalarg(code)}`
+        const result = await Effect.runPromise(bash.execute({ command, max_output_tokens: 100 }, ctx))
+        mustTruncate(result)
+        expect(result.output).toContain("界界END")
+        expect(result.output).not.toContain("�")
+      },
+    })
+  })
+
   test("does not truncate many short lines within the token budget", async () => {
     await Instance.provide({
       directory: projectRoot,
