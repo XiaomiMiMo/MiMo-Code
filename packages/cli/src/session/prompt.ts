@@ -3949,29 +3949,33 @@ NOTE: At any point in time through this workflow you should feel free to ask the
       },
     )
 
-    const executePrompt = (input: PromptInput, prepared: { message: MessageV2.WithParts; receiptId?: string; receiptEpoch?: number; executionGuard: Effect.Effect<void> }) =>
+    const executePrompt = (
+      meta: ReceiptPromptMeta & { noReply?: boolean },
+      prepared: { message: MessageV2.WithParts; receiptId?: string; receiptEpoch?: number; executionGuard: Effect.Effect<void> },
+    ) =>
       Effect.gen(function* () {
-        if (input.noReply === true || prepared.message.parts.length === 0) return prepared.message
+        if (meta.noReply === true || prepared.message.parts.length === 0) return prepared.message
         if (prepared.receiptId) {
           const result = receiptResults.get(prepared.receiptId)!
           const guard = Effect.gen(function* () {
             yield* prepared.executionGuard
             const controller = inboxControllerRef.current
-            if (controller && (yield* controller.getEpoch(input.sessionID)) !== prepared.receiptEpoch)
+            if (controller && (yield* controller.getEpoch(meta.sessionID)) !== prepared.receiptEpoch)
               yield* Effect.interrupt
           })
           const promptMeta: ReceiptPromptMeta = {
-            sessionID: input.sessionID,
-            agentID: input.agentID,
-            source: input.source,
-            task_id: input.task_id,
-            titleLocale: input.titleLocale,
+            sessionID: meta.sessionID,
+            agentID: meta.agentID,
+            source: meta.source,
+            task_id: meta.task_id,
+            titleLocale: meta.titleLocale,
           }
-          yield* laneKick({ sessionID: input.sessionID, agentID: input.agentID ?? "main" }, guard, promptMeta).pipe(
+          yield* laneKick({ sessionID: meta.sessionID, agentID: meta.agentID ?? "main" }, guard, promptMeta).pipe(
             Effect.catchCause((cause) => Cause.hasInterruptsOnly(cause)
-              ? cancelAcceptedPrompt(input.sessionID, prepared.receiptId!)
+              ? cancelAcceptedPrompt(meta.sessionID, prepared.receiptId!)
               : elog.warn("prompt lane execution failed", { error: Cause.squash(cause) })),
-            Effect.ensuring(settleCancelledReceipts(input.sessionID)),
+            Effect.ensuring(settleCancelledReceipts(meta.sessionID)),
+            InstanceState.withoutRequestContext,
             Effect.forkIn(scope),
           )
           return yield* Deferred.await(result).pipe(
@@ -3997,33 +4001,50 @@ NOTE: At any point in time through this workflow you should feel free to ask the
           )
         }
         return yield* loop({
-          sessionID: input.sessionID,
-          agentID: input.agentID ?? "main",
-          task_id: input.task_id,
-          titleLocale: input.titleLocale,
+          sessionID: meta.sessionID,
+          agentID: meta.agentID ?? "main",
+          task_id: meta.task_id,
+          titleLocale: meta.titleLocale,
           // Trusted user-facing protocol: client, TUI, HTTP, or command omitting source → user.
           // Internal callers must pass explicit non-user source (spawn/hook).
-          source: input.source ?? "user",
+          source: meta.source ?? "user",
         })
       })
 
     const prompt: Interface["prompt"] = Effect.fn("SessionPrompt.prompt")(function* (input) {
+      const meta: ReceiptPromptMeta & { noReply?: boolean } = {
+        sessionID: input.sessionID,
+        agentID: input.agentID,
+        source: input.source,
+        task_id: input.task_id,
+        titleLocale: input.titleLocale,
+        noReply: input.noReply,
+      }
       const prepared = yield* preparePrompt(input)
-      return yield* executePrompt(input, prepared)
+      return yield* executePrompt(meta, prepared)
     })
 
     const promptAsync: Interface["promptAsync"] = Effect.fn("SessionPrompt.promptAsync")(function* (input) {
+      const meta: ReceiptPromptMeta & { noReply?: boolean } = {
+        sessionID: input.sessionID,
+        agentID: input.agentID,
+        source: input.source,
+        task_id: input.task_id,
+        titleLocale: input.titleLocale,
+        noReply: input.noReply,
+      }
       const prepared = yield* preparePrompt(input)
-      if (input.noReply !== true && prepared.message.parts.length > 0) {
-        yield* executePrompt(input, prepared).pipe(
+      if (meta.noReply !== true && prepared.message.parts.length > 0) {
+        yield* executePrompt(meta, prepared).pipe(
           Effect.catchCause((cause) => {
             if (Cause.hasInterruptsOnly(cause)) return Effect.void
             const error = Cause.squash(cause)
             return bus.publish(Session.Event.Error, {
-              sessionID: input.sessionID,
+              sessionID: meta.sessionID,
               error: new NamedError.Unknown({ message: error instanceof Error ? error.message : String(error) }).toObject(),
             })
           }),
+          InstanceState.withoutRequestContext,
           Effect.forkIn(scope),
         )
       }

@@ -1,4 +1,4 @@
-import { Deferred, Effect, Fiber, ScopedCache, Scope, Context } from "effect"
+import { Deferred, Effect, Fiber, References, ScopedCache, Scope, Context, Tracer } from "effect"
 import * as EffectLogger from "./logger"
 import { Instance, type InstanceContext } from "@/project/instance"
 import { LocalContext } from "@/util"
@@ -7,6 +7,25 @@ import { registerDisposer } from "./instance-registry"
 import { WorkspaceContext } from "@/control-plane/workspace-context"
 
 const TypeId = "~opencode/InstanceState"
+
+/**
+ * Strip per-request tracing/stack-frame entries from an Effect Context before
+ * initializing long-lived Instance scopes or forking background lane fibers.
+ * Effect v4's `Effect.fn` stores an unformatted `new Error()` in `CurrentStackFrame`
+ * whose V8 `CallSite[]` strongly retains live caller closures (e.g. Hono `Context`/body
+ * or hydrated LLM `ModelMessage[]`) for the entire lifetime of `Scope.finalizers`.
+ */
+export const detachRequestContext = <S>(ctx: Context.Context<S>): Context.Context<S> => {
+  const map = new Map(ctx.mapUnsafe)
+  map.delete(Tracer.ParentSpan.key)
+  map.delete(References.CurrentStackFrame.key)
+  map.delete(References.CurrentLogSpans.key)
+  map.delete(References.CurrentLogAnnotations.key)
+  return Context.makeUnsafe<S>(map)
+}
+
+export const withoutRequestContext = <A, E, R>(effect: Effect.Effect<A, E, R>): Effect.Effect<A, E, R> =>
+  Effect.updateContext(effect, (ctx: Context.Context<R>) => detachRequestContext(ctx))
 
 export interface InstanceState<A, E = never, R = never> {
   readonly [TypeId]: typeof TypeId
@@ -48,19 +67,21 @@ export const make = <A, E = never, R = never>(
           const ctx = yield* context
           const workspace = yield* workspaceID
           const entry = yield* Effect.scope
-          // Register resources first so entry closure stops their users before releasing them.
-          const resources = yield* Scope.fork(entry)
-          const result = yield* Deferred.make<A, E>()
-          yield* Effect.suspend(() => init(ctx)).pipe(
-            Scope.provide(resources),
-            Effect.provideService(InstanceRef, ctx),
-            Effect.provideService(WorkspaceRef, workspace),
-            Effect.interruptible,
-            Deferred.into(result),
-            // Enter Deferred.into even if invalidation precedes the fiber's first scheduled step.
-            Effect.forkIn(entry, { uninterruptible: true }),
-          )
-          return result
+          return yield* Effect.gen(function* () {
+            // Register resources first so entry closure stops their users before releasing them.
+            const resources = yield* Scope.fork(entry)
+            const result = yield* Deferred.make<A, E>()
+            yield* Effect.suspend(() => init(ctx)).pipe(
+              Scope.provide(resources),
+              Effect.provideService(InstanceRef, ctx),
+              Effect.provideService(WorkspaceRef, workspace),
+              Effect.interruptible,
+              Deferred.into(result),
+              // Enter Deferred.into even if invalidation precedes the fiber's first scheduled step.
+              Effect.forkIn(entry, { uninterruptible: true }),
+            )
+            return result
+          }).pipe(withoutRequestContext)
         }).pipe(Effect.uninterruptible),
     })
 

@@ -45,7 +45,7 @@ export interface InstanceEvictionConfig {
 }
 
 const DEFAULT_MAX_INSTANCES = 24
-const DEFAULT_MIN_IDLE_MS = 60_000
+const DEFAULT_MIN_IDLE_MS = 15_000
 const DEFAULT_IDLE_TTL_MS = 10 * 60_000
 
 function parseNonNegativeInt(raw: string | undefined, fallback: number, min = 0) {

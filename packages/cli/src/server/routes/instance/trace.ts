@@ -40,8 +40,16 @@ export function requestAttributes(c: RequestLike): Record<string, string> {
   return attributes
 }
 
+export function runRequestWithAttributes<A, E>(
+  name: string,
+  attributes: Record<string, string>,
+  effect: Effect.Effect<A, E, AppEnv>,
+) {
+  return AppRuntime.runPromise(effect.pipe(Effect.withSpan(name, { attributes })))
+}
+
 export function runRequest<A, E>(name: string, c: Context, effect: Effect.Effect<A, E, AppEnv>) {
-  return AppRuntime.runPromise(effect.pipe(Effect.withSpan(name, { attributes: requestAttributes(c) })))
+  return runRequestWithAttributes(name, requestAttributes(c), effect)
 }
 
 export async function jsonRequest<C extends Context, A, E>(
