@@ -107,12 +107,13 @@ export function createCatalog(options: {
       else if (explicit) next = structuredClone(explicit)
       else next = await compose(await readCache(options.cache))
       const frozen = deepFreeze(next)
-      // Discard settle after reset(); a newer load owns `current`.
-      if (gen === resetGeneration) {
+      // Discard settle after reset() or if a concurrent publish() already populated `current`.
+      if (gen === resetGeneration && !current) {
         current = frozen
         contentGeneration++
+        return frozen
       }
-      return frozen
+      return current ?? frozen
     })()
     loading = promise
     try {

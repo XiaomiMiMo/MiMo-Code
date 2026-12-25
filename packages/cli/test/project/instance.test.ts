@@ -195,3 +195,141 @@ test("failed background idle eviction does not permanently wedge subsequent Inst
     unregister()
   }
 })
+
+test("[S6/S6b] background LRU/TTL eviction does not mark refreshStatus pending or block updateIdle", async () => {
+  await using d1 = await tmpdir()
+  await using d2 = await tmpdir()
+
+  const started = Promise.withResolvers<void>()
+  const release = Promise.withResolvers<void>()
+  const unregister = registerDisposer(async (directory) => {
+    if (directory !== d1.path) return
+    started.resolve()
+    await release.promise
+  })
+
+  try {
+    Instance.configureEviction({ max: 1, minIdleMs: 20, idleTtlMs: 60_000 })
+    await Instance.provide({ directory: d1.path, fn: () => undefined })
+    await Bun.sleep(35)
+    await Instance.provide({ directory: d2.path, fn: () => undefined })
+    await started.promise
+
+    // Pure background eviction must not report pending refreshStatus or block updateIdle.
+    expect(Instance.refreshStatus().state).toBe("applied")
+    expect(Instance.refreshStatus(d1.path).state).toBe("applied")
+    const seen: string[] = []
+    const updated = await Instance.updateIdle(async (contexts) => {
+      seen.push(...contexts.map((ctx) => ctx.directory))
+    })
+    expect(updated).toBe(true)
+    expect(seen).toEqual([d2.path])
+  } finally {
+    release.resolve()
+    unregister()
+  }
+})
+
+test("[L1] failed boot, expected miss, and rejected claim/reload leave zero orphan gates", async () => {
+  await using d1 = await tmpdir()
+  await using d2 = await tmpdir()
+
+  // Boot failure cleans up gate on leave.
+  await expect(
+    Instance.provide({
+      directory: d1.path,
+      init: async () => {
+        throw new Error("boot boom")
+      },
+      fn: () => undefined,
+    }),
+  ).rejects.toThrow("boot boom")
+  expect(Instance.stats()).toEqual({ cached: 0, gates: 0 })
+
+  // Expected miss cleans up gate on leave.
+  await expect(
+    Instance.provide({
+      directory: d1.path,
+      expected: { directory: d1.path, worktree: d1.path, project: {} as never },
+      fn: () => undefined,
+    }),
+  ).rejects.toThrow("Instance busy")
+  expect(Instance.stats()).toEqual({ cached: 0, gates: 0 })
+
+  // Claim / reload rejected during quiesce create no orphan gate; reload also rejects quiescing [S10].
+  await Instance.quiesce({ timeoutMs: 2000 })
+  try {
+    expect(() => Instance.claim(d2.path)).toThrow("Instance busy")
+    await expect(Instance.reload({ directory: d2.path })).rejects.toThrow("Instance busy")
+    expect(Instance.stats()).toEqual({ cached: 0, gates: 0 })
+  } finally {
+    Instance.resumeAdmission()
+  }
+})
+
+test("[L2-toggle / L2d] configureEviction re-arms sweepTimer on 0->positive toggle and drains idleTtlMs=0 overflow after cooldown", async () => {
+  await using d1 = await tmpdir()
+  await using d2 = await tmpdir()
+
+  // L2-toggle: toggling idleTtlMs from 0 back to >0 re-arms sweepTimer.
+  Instance.configureEviction({ max: 24, minIdleMs: 10, idleTtlMs: 0 })
+  await Instance.provide({ directory: d1.path, fn: () => undefined })
+  expect(Instance.stats()).toEqual({ cached: 1, gates: 1 })
+  Instance.configureEviction({ max: 24, minIdleMs: 15, idleTtlMs: 25, sweepIntervalMs: 10 })
+  await waitFor(() => Instance.stats().cached === 0)
+  expect(Instance.stats()).toEqual({ cached: 0, gates: 0 })
+
+  // L2d: idleTtlMs=0 with overflow entries in cooldown still drains to <= max once cooldown elapses.
+  Instance.configureEviction({ max: 24, minIdleMs: 120, idleTtlMs: 0, sweepIntervalMs: 15 })
+  await Instance.provide({ directory: d1.path, fn: () => undefined })
+  await Instance.provide({ directory: d2.path, fn: () => undefined })
+  // Both are warm in cache (<1ms hit), then tighten max=1 while both are fresh in cooldown.
+  await Instance.provide({ directory: d1.path, fn: () => undefined })
+  await Instance.provide({ directory: d2.path, fn: () => undefined })
+  Instance.configureEviction({ max: 1, minIdleMs: 120, idleTtlMs: 0, sweepIntervalMs: 15 })
+  expect(Instance.stats().cached).toBe(2)
+  await waitFor(() => Instance.stats().cached === 1, 2000)
+  expect(Instance.stats()).toEqual({ cached: 1, gates: 1 })
+})
+
+test("[S8 / L3 / S7] reload does not livelock concurrent provide during boot, and failed dispose does not wedge quiesce or allow claim", async () => {
+  await using d1 = await tmpdir()
+
+  await Instance.provide({ directory: d1.path, fn: () => undefined })
+
+  // S8: concurrent provide() during reload boot suspends cleanly without spinning.
+  const bootStarted = Promise.withResolvers<void>()
+  const releaseBoot = Promise.withResolvers<void>()
+  const reloading = Instance.reload({
+    directory: d1.path,
+    init: async () => {
+      bootStarted.resolve()
+      await releaseBoot.promise
+    },
+  })
+  await bootStarted.promise
+  const waitingProvide = Instance.provide({ directory: d1.path, fn: () => "after-reload" })
+  await Bun.sleep(20)
+  releaseBoot.resolve()
+  await reloading
+  expect(await waitingProvide).toBe("after-reload")
+
+  // L3 / S7: failed dispose blocks claim() via failed state and does not wedge quiesce() drain.
+  let failOnce = true
+  const unregister = registerDisposer(async (directory) => {
+    if (directory !== d1.path) return
+    if (failOnce) {
+      failOnce = false
+      throw new Error("dispose failure once")
+    }
+  })
+  try {
+    await Instance.disposeDirectory(d1.path)
+    expect(() => Instance.claim(d1.path)).toThrow("Instance busy")
+    await Instance.quiesce({ timeoutMs: 2000 })
+    expect(Instance.stats()).toEqual({ cached: 0, gates: 0 })
+  } finally {
+    Instance.resumeAdmission()
+    unregister()
+  }
+})

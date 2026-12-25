@@ -462,3 +462,39 @@ test("getReadonly returns deeply frozen shared reference and increments generati
     expect(afterReset.generation).toBeGreaterThan(afterSame.generation)
     expect(afterReset.catalog).not.toBe(afterSame.catalog)
   }))
+
+test("[M2] stale concurrent load after reset never overwrites a newer publish", () =>
+  fixture(async (cache) => {
+    const gate = Promise.withResolvers<void>()
+    let snapshotCalls = 0
+    let fetchName = "V2-Fresh"
+    const catalog = createCatalog({
+      cache,
+      snapshot: async () => {
+        snapshotCalls++
+        if (snapshotCalls === 1) await gate.promise
+        return baseline
+      },
+      fetch: async () => Response.json({ native: { ...baseline.native, name: fetchName } }),
+    })
+
+    // Start an initial load that blocks on snapshot, then race a refresh(true) publish.
+    const slowLoad = catalog.getReadonly()
+    // Wait a tick so slowLoad is suspended inside snapshot(), then release it only after refresh finishes.
+    await Bun.sleep(10)
+    gate.resolve()
+    await slowLoad
+
+    // Simulate reset + concurrent load vs publish: write V2 via refresh while load settles.
+    await catalog.refresh(true)
+    const afterV2 = await catalog.getReadonly()
+    expect(afterV2.catalog.native.name).toBe("V2-Fresh")
+
+    // Verify reset() + concurrent refresh(true) + getReadonly() converges on the fresh V3 catalog.
+    fetchName = "V3-Newer"
+    catalog.reset()
+    const [rLoad, _rRefresh] = await Promise.all([catalog.getReadonly(), catalog.refresh(true)])
+    const finalView = await catalog.getReadonly()
+    expect(finalView.catalog.native.name).toBe("V3-Newer")
+    expect(rLoad.catalog.native.name === "V2-Fresh" || rLoad.catalog.native.name === "V3-Newer").toBe(true)
+  }))

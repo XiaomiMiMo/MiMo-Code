@@ -865,7 +865,7 @@ export class Agent implements ACPAgent {
                     ...hydrated.state.metadata,
                     output: AttachmentBlob.resolveDisplayOutput(
                       hydrated.state.metadata.output,
-                      hydrated.state.metadata,
+                      hydrated.state.metadata.output === hydrated.state.output ? hydrated.state.metadata : undefined,
                     ),
                   }
                 : hydrated.state.status === "completed"

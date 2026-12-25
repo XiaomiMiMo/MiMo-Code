@@ -1317,7 +1317,7 @@ function getBaseDatabase(
     return baseCatalogCache.providers
   }
   const providers = deepFreeze(mapValues(modelsDev, fromModelsDevProvider))
-  if (generation >= 0) {
+  if (generation >= 0 && (!baseCatalogCache || generation >= baseCatalogCache.generation)) {
     baseCatalogCache = { generation, modelsDev, providers }
   }
   return providers
