@@ -218,6 +218,25 @@ export function blobByteSize(url: string, root = ROOT): number | undefined {
   }
 }
 
+/**
+ * Resolve a completed tool output string for display or text inspection.
+ * When `output` is a `mimo-blob://` reference, reads the stored UTF-8 text and
+ * falls back to `metadata.outputPreview` and then `MISSING_TOOL_OUTPUT_TEXT`
+ * so raw blob URIs never leak to user-facing or text-matching consumers.
+ */
+export function resolveDisplayOutput(
+  output: string | undefined,
+  metadata?: Record<string, unknown>,
+  root = ROOT,
+): string {
+  if (typeof output !== "string") return ""
+  if (!isBlobUrl(output)) return output
+  const text = readText(output, root)
+  if (text !== undefined) return text
+  if (typeof metadata?.outputPreview === "string") return metadata.outputPreview
+  return MISSING_TOOL_OUTPUT_TEXT
+}
+
 type Media = { mime: string; url: string }
 type MediaFn = <F extends Media>(file: F) => F
 type PartShape = {
@@ -300,8 +319,12 @@ export function externalizePart<P extends object>(part: P, root = ROOT): P {
           ? rawMeta.outputPreview
           : originalOutput.slice(0, TOOL_OUTPUT_PREVIEW_CHARS),
     }
-    if (typeof nextMeta.output === "string" && nextMeta.output.length > TOOL_OUTPUT_PREVIEW_CHARS) {
-      nextMeta.output = nextMeta.output.slice(0, TOOL_OUTPUT_PREVIEW_CHARS)
+    if (
+      typeof nextMeta.output === "string" &&
+      !isBlobUrl(nextMeta.output) &&
+      nextMeta.output.length > TOOL_OUTPUT_PREVIEW_CHARS
+    ) {
+      nextMeta.output = put(Buffer.from(nextMeta.output, "utf8"), root)
     }
     next = {
       ...next,
@@ -322,10 +345,51 @@ export function hydratePart<P extends object>(part: P, root = ROOT): P {
   let next = mapFiles(part, (file) => hydrate(file, root))
   const value: PartShape = next
   const state = value.state
-  if (value.type === "tool" && state?.status === "completed" && typeof state.output === "string" && isBlobUrl(state.output)) {
-    const text = readText(state.output, root)
-    if (text !== undefined) {
-      next = { ...next, state: { ...state, output: text } }
+  if (value.type === "tool" && state?.status === "completed") {
+    let nextOutput = state.output
+    let outputHydrated = false
+    if (typeof state.output === "string" && isBlobUrl(state.output)) {
+      const text = readText(state.output, root)
+      if (text !== undefined) {
+        nextOutput = text
+        outputHydrated = true
+      }
+    }
+    const rawMeta =
+      state.metadata && typeof state.metadata === "object" && !Array.isArray(state.metadata)
+        ? (state.metadata as Record<string, unknown>)
+        : undefined
+    let nextMeta = rawMeta
+    if (rawMeta) {
+      let metaChanged = false
+      const copy = { ...rawMeta }
+      if (typeof copy.output === "string" && isBlobUrl(copy.output)) {
+        const metaText = readText(copy.output, root)
+        if (metaText !== undefined) {
+          copy.output = metaText
+          metaChanged = true
+        }
+      }
+      if (
+        outputHydrated &&
+        typeof nextOutput === "string" &&
+        typeof copy.outputPreview === "string" &&
+        copy.outputPreview === nextOutput.slice(0, TOOL_OUTPUT_PREVIEW_CHARS)
+      ) {
+        delete copy.outputPreview
+        metaChanged = true
+      }
+      if (metaChanged) nextMeta = copy
+    }
+    if (outputHydrated || nextMeta !== rawMeta) {
+      next = {
+        ...next,
+        state: {
+          ...state,
+          output: nextOutput,
+          ...(nextMeta !== undefined ? { metadata: nextMeta } : {}),
+        },
+      }
     }
   }
   return next

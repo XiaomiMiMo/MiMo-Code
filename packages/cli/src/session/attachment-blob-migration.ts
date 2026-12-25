@@ -24,7 +24,7 @@ import { Log } from "../util"
  */
 const log = Log.create({ service: "attachment-blob.migration" })
 
-const VERSION = 1
+export const VERSION = 2
 /** Part rowids examined per scan step. */
 export const SCAN_WINDOW = 128
 

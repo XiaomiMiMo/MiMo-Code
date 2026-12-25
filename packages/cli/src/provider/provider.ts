@@ -21,6 +21,7 @@ import { iife } from "@/util/iife"
 import { Global } from "../global"
 import path from "path"
 import { pathToFileURL } from "url"
+import { isDeepStrictEqual } from "node:util"
 import { Effect, Layer, Context, Schema, Types } from "effect"
 import { EffectBridge } from "@/effect"
 import { InstanceState } from "@/effect"
@@ -265,7 +266,7 @@ const BUNDLED_PROVIDERS: Record<string, () => Promise<(opts: any) => BundledSDK>
 type CustomModelLoader = (sdk: any, modelID: string, options?: Record<string, any>) => Promise<any>
 type CustomVarsLoader = (options: Record<string, any>) => Record<string, string>
 type CustomDiscoverModels = () => Promise<Record<string, Model>>
-type CustomLoader = (provider: Info) => Effect.Effect<{
+export type CustomLoader = (provider: Info) => Effect.Effect<{
   autoload: boolean
   getModel?: CustomModelLoader
   vars?: CustomVarsLoader
@@ -273,6 +274,20 @@ type CustomLoader = (provider: Info) => Effect.Effect<{
   discoverModels?: CustomDiscoverModels
   models?: Record<string, Model>
 }>
+
+/**
+ * Invoke a custom provider loader against a cloned copy of a single provider's
+ * catalog entry so strict-mode mutations inside custom loaders never throw
+ * `TypeError` against the shared frozen catalog and never leak across instances.
+ */
+export function invokeCustomLoader(loader: CustomLoader, data: Info) {
+  return Effect.gen(function* () {
+    const mutable = structuredClone(data)
+    const result = yield* loader(mutable)
+    const mutated = !isDeepStrictEqual(mutable, data)
+    return { result, data: mutated ? mutable : data, mutated }
+  })
+}
 
 type CustomDep = {
   auth: (id: string) => Effect.Effect<Auth.Info | undefined>
@@ -1560,11 +1575,16 @@ const layer: Layer.Layer<
             log.error("Provider does not exist in model list " + providerID)
             continue
           }
-          const result = yield* fn(data)
+          const { result, data: nextData, mutated } = yield* invokeCustomLoader(fn, data)
           if (result?.models) {
-            database[providerID] = { ...data, models: result.models }
+            database[providerID] = { ...nextData, models: result.models }
             if (providers[providerID]) {
               providers[providerID] = { ...providers[providerID], models: result.models }
+            }
+          } else if (mutated) {
+            database[providerID] = nextData
+            if (providers[providerID]) {
+              providers[providerID] = { ...providers[providerID], models: nextData.models }
             }
           }
           if (result && (result.autoload || providers[providerID])) {

@@ -341,12 +341,31 @@ export class Agent implements ACPAgent {
               this.toolStarts.delete(part.callID)
               this.bashSnapshots.delete(part.callID)
               const kind = toToolKind(part.tool)
+              const hydrated = AttachmentBlob.hydratePart(part)
+              const resolvedMetadata =
+                hydrated.state.status === "completed" &&
+                typeof hydrated.state.metadata?.output === "string" &&
+                AttachmentBlob.isBlobUrl(hydrated.state.metadata.output)
+                  ? {
+                      ...hydrated.state.metadata,
+                      output: AttachmentBlob.resolveDisplayOutput(
+                        hydrated.state.metadata.output,
+                        hydrated.state.metadata,
+                      ),
+                    }
+                  : hydrated.state.status === "completed"
+                    ? hydrated.state.metadata
+                    : part.state.metadata
+              const output = AttachmentBlob.resolveDisplayOutput(
+                hydrated.state.status === "completed" ? hydrated.state.output : part.state.output,
+                resolvedMetadata,
+              )
               const content: ToolCallContent[] = [
                 {
                   type: "content",
                   content: {
                     type: "text",
-                    text: part.state.output,
+                    text: output,
                   },
                 },
               ]
@@ -373,8 +392,8 @@ export class Agent implements ACPAgent {
                     title: part.state.title,
                     rawInput: part.state.input,
                     rawOutput: {
-                      output: part.state.output,
-                      metadata: part.state.metadata,
+                      output,
+                      metadata: resolvedMetadata,
                     },
                   },
                 })
@@ -833,16 +852,35 @@ export class Agent implements ACPAgent {
                 log.error("failed to send tool in_progress to ACP", { error: err })
               })
             break
-          case "completed":
+          case "completed": {
             this.toolStarts.delete(part.callID)
             this.bashSnapshots.delete(part.callID)
             const kind = toToolKind(part.tool)
+            const hydrated = AttachmentBlob.hydratePart(part)
+            const resolvedMetadata =
+              hydrated.state.status === "completed" &&
+              typeof hydrated.state.metadata?.output === "string" &&
+              AttachmentBlob.isBlobUrl(hydrated.state.metadata.output)
+                ? {
+                    ...hydrated.state.metadata,
+                    output: AttachmentBlob.resolveDisplayOutput(
+                      hydrated.state.metadata.output,
+                      hydrated.state.metadata,
+                    ),
+                  }
+                : hydrated.state.status === "completed"
+                  ? hydrated.state.metadata
+                  : part.state.metadata
+            const output = AttachmentBlob.resolveDisplayOutput(
+              hydrated.state.status === "completed" ? hydrated.state.output : part.state.output,
+              resolvedMetadata,
+            )
             const content: ToolCallContent[] = [
               {
                 type: "content",
                 content: {
                   type: "text",
-                  text: part.state.output,
+                  text: output,
                 },
               },
             ]
@@ -869,8 +907,8 @@ export class Agent implements ACPAgent {
                   title: part.state.title,
                   rawInput: part.state.input,
                   rawOutput: {
-                    output: part.state.output,
-                    metadata: part.state.metadata,
+                    output,
+                    metadata: resolvedMetadata,
                   },
                 },
               })
@@ -878,6 +916,7 @@ export class Agent implements ACPAgent {
                 log.error("failed to send tool completed to ACP", { error: err })
               })
             break
+          }
           case "error":
             this.toolStarts.delete(part.callID)
             this.bashSnapshots.delete(part.callID)

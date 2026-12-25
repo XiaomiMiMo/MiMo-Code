@@ -4,6 +4,7 @@ import fs from "node:fs"
 import os from "node:os"
 import path from "node:path"
 import { pathToFileURL } from "node:url"
+import { isDeepStrictEqual } from "node:util"
 import { Effect, Layer } from "effect"
 import { GlobalBus, type GlobalEvent } from "../../src/bus/global"
 import { Flag } from "../../src/flag/flag"
@@ -15,12 +16,16 @@ import { Session as SessionNs } from "../../src/session"
 import { SessionPrompt } from "../../src/session/prompt"
 import { MessageV2 } from "../../src/session/message-v2"
 import { AttachmentBlob } from "../../src/session/attachment-blob"
-import { migrateBatch, SCAN_WINDOW } from "../../src/session/attachment-blob-migration"
+import { migrateBatch, SCAN_WINDOW, VERSION as BLOB_MIGRATION_VERSION } from "../../src/session/attachment-blob-migration"
+import { buildFileManifest } from "../../src/session/compaction"
 import { serializePart } from "../../src/session/trajectory"
 import { AttachmentBlobMigrationTable, PartTable } from "../../src/session/session.sql"
 import { MessageID, PartID } from "../../src/session/schema"
 import { Database, eq } from "../../src/storage"
 import { captureExportData } from "../../src/cli/cmd/export"
+import { storeImportedSession } from "../../src/cli/cmd/import"
+import { formatTranscript } from "../../src/cli/cmd/tui/util/transcript"
+import { projection } from "../../src/history/projection"
 import * as CrossSpawnSpawner from "../../src/effect/cross-spawn-spawner"
 import { provideTmpdirInstance } from "../fixture/fixture"
 import { testEffect } from "../lib/effect"
@@ -134,20 +139,134 @@ describe("AttachmentBlob store", () => {
     }
     const movedTool = AttachmentBlob.externalizePart(largeTool, root)
     expect(AttachmentBlob.isBlobUrl(movedTool.state.output)).toBe(true)
-    expect(movedTool.state.metadata).toMatchObject({
-      exit: 0,
-      outputPreview: largeOutput.slice(0, AttachmentBlob.TOOL_OUTPUT_PREVIEW_CHARS),
-      output: largeOutput.slice(0, AttachmentBlob.TOOL_OUTPUT_PREVIEW_CHARS),
-    })
-    expect((movedTool.state.metadata as Record<string, unknown>).outputPreview).toHaveLength(
-      AttachmentBlob.TOOL_OUTPUT_PREVIEW_CHARS,
+    expect(AttachmentBlob.isBlobUrl((movedTool.state.metadata as Record<string, string>).output)).toBe(true)
+    expect((movedTool.state.metadata as Record<string, string>).output).toBe(movedTool.state.output)
+    expect((movedTool.state.metadata as Record<string, unknown>).outputPreview).toBe(
+      largeOutput.slice(0, AttachmentBlob.TOOL_OUTPUT_PREVIEW_CHARS),
     )
-    expect((movedTool.state.metadata as Record<string, unknown>).output).toHaveLength(
+    expect((movedTool.state.metadata as Record<string, unknown>).outputPreview).toHaveLength(
       AttachmentBlob.TOOL_OUTPUT_PREVIEW_CHARS,
     )
     // Idempotent on already externalized tool output.
     expect(AttachmentBlob.externalizePart(movedTool, root)).toBe(movedTool)
-    expect(AttachmentBlob.hydratePart(movedTool, root).state.output).toBe(largeOutput)
+    // Strictly round-trip symmetric with hydratePart (isDeepStrictEqual).
+    expect(isDeepStrictEqual(AttachmentBlob.hydratePart(movedTool, root), largeTool)).toBe(true)
+
+    // Distinct 20 KiB metadata.output + 40 KiB state.output round-trip losslessly.
+    const distinctMetaOutput = "M".repeat(20 * 1024)
+    const distinctTool = {
+      type: "tool",
+      state: {
+        status: "completed",
+        output: largeOutput,
+        metadata: { exit: 0, output: distinctMetaOutput },
+      },
+    }
+    const movedDistinct = AttachmentBlob.externalizePart(distinctTool, root)
+    expect(AttachmentBlob.isBlobUrl(movedDistinct.state.output)).toBe(true)
+    expect(AttachmentBlob.isBlobUrl((movedDistinct.state.metadata as Record<string, string>).output)).toBe(true)
+    expect((movedDistinct.state.metadata as Record<string, string>).output).not.toBe(movedDistinct.state.output)
+    expect(isDeepStrictEqual(AttachmentBlob.hydratePart(movedDistinct, root), distinctTool)).toBe(true)
+
+    // Completed tool without metadata.output also round-trips cleanly (synthetic outputPreview stripped).
+    const noMetaOutputTool = {
+      type: "tool",
+      state: {
+        status: "completed",
+        output: largeOutput,
+        metadata: { exit: 0 },
+      },
+    }
+    const movedNoMeta = AttachmentBlob.externalizePart(noMetaOutputTool, root)
+    expect((movedNoMeta.state.metadata as Record<string, unknown>).outputPreview).toBe(
+      largeOutput.slice(0, AttachmentBlob.TOOL_OUTPUT_PREVIEW_CHARS),
+    )
+    expect(isDeepStrictEqual(AttachmentBlob.hydratePart(movedNoMeta, root), noMetaOutputTool)).toBe(true)
+
+    // resolveDisplayOutput hydrates blobs, falls back to outputPreview, then MISSING_TOOL_OUTPUT_TEXT.
+    expect(AttachmentBlob.resolveDisplayOutput(movedTool.state.output, movedTool.state.metadata, root)).toBe(largeOutput)
+    const missingRef = `mimo-blob://${"e".repeat(64)}`
+    expect(AttachmentBlob.resolveDisplayOutput(missingRef, { outputPreview: "preview text" }, root)).toBe("preview text")
+    expect(AttachmentBlob.resolveDisplayOutput(missingRef, {}, root)).toBe(AttachmentBlob.MISSING_TOOL_OUTPUT_TEXT)
+  })
+
+  test("buildFileManifest readLabel and formatTranscript resolve externalized tool outputs without leaking mimo-blob://", () => {
+    const root = AttachmentBlob.ROOT
+    const lines = Array.from({ length: 1200 }, (_, i) => `${i + 10}: ${"x".repeat(40)}`).join("\n")
+    const readOutput = `<path>/tmp/example/big.ts</path>\n<content>\n${lines}\n(Showing lines 10-1209 of 5000)\n</content>`
+    expect(Buffer.byteLength(readOutput, "utf8")).toBeGreaterThan(AttachmentBlob.TOOL_OUTPUT_EXTERNALIZE_BYTES)
+
+    const readPart = AttachmentBlob.externalizePart(
+      {
+        id: PartID.ascending(),
+        sessionID: "ses_example" as never,
+        messageID: "msg_example" as never,
+        type: "tool" as const,
+        callID: "call-read-big",
+        tool: "read",
+        state: {
+          status: "completed" as const,
+          input: { file_path: "/tmp/example/big.ts", offset: 10 },
+          output: readOutput,
+          title: "big.ts",
+          metadata: { truncated: true },
+          time: { start: 1, end: 2 },
+        },
+      },
+      root,
+    )
+    expect(AttachmentBlob.isBlobUrl(readPart.state.output)).toBe(true)
+
+    const manifest = buildFileManifest(
+      [
+        {
+          info: {
+            id: MessageID.ascending(),
+            sessionID: "ses_example" as never,
+            role: "assistant",
+            parentID: MessageID.ascending(),
+            providerID: ref.providerID,
+            modelID: ref.modelID,
+            mode: "build",
+            agent: "build",
+            path: { cwd: "/tmp/example", root: "/tmp/example" },
+            cost: 0,
+            tokens: { input: 0, output: 0, reasoning: 0, cache: { read: 0, write: 0 } },
+            time: { created: 1, completed: 2 },
+          },
+          parts: [readPart],
+        },
+      ],
+      { worktree: "/tmp/example" },
+    )
+    expect(manifest).toContain("big.ts (read: lines 10-1209)")
+    expect(manifest).not.toContain("read: full")
+
+    const transcript = formatTranscript(
+      { id: "ses_example", title: "Test", time: { created: 1, updated: 2 } },
+      [
+        {
+          info: {
+            id: "msg_example",
+            sessionID: "ses_example",
+            role: "assistant",
+            parentID: "msg_parent",
+            providerID: "test",
+            modelID: "test-model",
+            mode: "build",
+            agent: "build",
+            path: { cwd: "/tmp/example", root: "/tmp/example" },
+            cost: 0,
+            tokens: { input: 0, output: 0, reasoning: 0, cache: { read: 0, write: 0 } },
+            time: { created: 1, completed: 2 },
+          } as never,
+          parts: [readPart as never],
+        },
+      ],
+      { thinking: false, toolDetails: true, assistantMetadata: false },
+    )
+    expect(transcript).toContain("Showing lines 10-1209")
+    expect(transcript).not.toContain("mimo-blob://")
   })
 
   test("leaves non-inline URLs untouched and never treats a file:// URL as stored media", () => {
@@ -460,12 +579,48 @@ describe("media and large tool outputs leave part rows", () => {
 
         const storedTool = storedData(bigTool.id) as { state: { output: string; metadata: Record<string, unknown> } }
         expect(AttachmentBlob.isBlobUrl(storedTool.state.output)).toBe(true)
+        expect(AttachmentBlob.isBlobUrl(storedTool.state.metadata.output as string)).toBe(true)
         expect(storedTool.state.metadata.outputPreview).toBe(
           largeOutput.slice(0, AttachmentBlob.TOOL_OUTPUT_PREVIEW_CHARS),
         )
-        expect(storedTool.state.metadata.output).toBe(
+
+        // SQL history projection(true) never leaks mimo-blob:// and projection(false) carries outputPreview.
+        const projectedPreview = Database.use((db) =>
+          db.select(projection(true)).from(PartTable).where(eq(PartTable.id, bigTool.id as PartID)).get(),
+        )
+        expect(JSON.stringify(projectedPreview?.data)).not.toContain("mimo-blob://")
+        expect(JSON.stringify(projectedPreview?.data)).toContain("tool-line-data")
+        const projectedFull = Database.use((db) =>
+          db.select(projection(false)).from(PartTable).where(eq(PartTable.id, bigTool.id as PartID)).get(),
+        )
+        expect((projectedFull?.data as { state?: { metadata?: { outputPreview?: string } } })?.state?.metadata?.outputPreview).toBe(
           largeOutput.slice(0, AttachmentBlob.TOOL_OUTPUT_PREVIEW_CHARS),
         )
+
+        // Also add a >32 KiB completed tool output WITHOUT metadata.output to test both shapes in export -> import.
+        const largeOutputNoMeta = "no-meta-output-line\n".repeat(2500)
+        yield* sessions.updatePart({
+          id: PartID.ascending(),
+          messageID: assistant.info.id,
+          sessionID: info.id,
+          type: "tool",
+          callID: "call-big-output-no-meta",
+          tool: "read",
+          state: {
+            status: "completed",
+            input: { file_path: "/tmp/example/huge.txt" },
+            output: largeOutputNoMeta,
+            title: "huge.txt",
+            metadata: { truncated: false },
+            time: { start: 21, end: 22 },
+          },
+        })
+
+        // Export -> re-import isDeepStrictEqual round-trip (same DB and fresh DB).
+        const exportedData = captureExportData(info.id)
+        expect(JSON.stringify(exportedData.messages)).not.toContain("mimo-blob://")
+        storeImportedSession(exportedData.info, exportedData.messages, exportedData.queue)
+        expect(isDeepStrictEqual(captureExportData(info.id), exportedData)).toBe(true)
 
         // stripMedia: true still hydrates tool text output while stripping media attachments.
         const loaded = yield* sessions.messages({ sessionID: info.id })
@@ -480,7 +635,7 @@ describe("media and large tool outputs leave part rows", () => {
         }
 
         // Export hydrates externalized tool output.
-        const exported = JSON.stringify(captureExportData(info.id).messages)
+        const exported = JSON.stringify(exportedData.messages)
         expect(exported).toContain("tool-line-data")
         expect(exported).not.toContain(storedTool.state.output)
 
@@ -667,7 +822,21 @@ describe("media and large tool outputs leave part rows", () => {
             .run()
         })
 
-        Database.use((db) => db.insert(AttachmentBlobMigrationTable).values({ version: 1 }).onConflictDoUpdate({ target: AttachmentBlobMigrationTable.version, set: { cursor: 0 } }).run())
+        // Simulate a DB that already completed v1 (attachment_blob_migration empty),
+        // then apply the v2 SQL migration so historical user file parts and >= 32 KiB
+        // completed tool outputs are queued and migrated on upgrade.
+        Database.use((db) => db.delete(AttachmentBlobMigrationTable).run())
+        const v2Sql = fs.readFileSync(
+          path.resolve(import.meta.dir, "../../migration/20261222000000_attachment_blob_migration_v2/migration.sql"),
+          "utf8",
+        )
+        for (const stmt of v2Sql.split("--> statement-breakpoint")) {
+          const trimmed = stmt.trim()
+          if (trimmed) Database.Client().$client.exec(trimmed)
+        }
+        expect(Database.use((db) => db.select().from(AttachmentBlobMigrationTable).all())).toEqual([
+          { version: BLOB_MIGRATION_VERSION, cursor: 0 },
+        ])
 
         while (migrateBatch(Database.Client(), { budgetMs: 1000 })) {}
         expect(JSON.stringify(storedData(userFile.id))).not.toContain(";base64,")
@@ -691,7 +860,7 @@ describe("media and large tool outputs leave part rows", () => {
           const data = AttachmentBlob.mapFiles(storedData(tool.id)!, (file) => ({ ...file, url: PNG_URL }))
           for (const id of extra)
             db.insert(PartTable).values({ id, message_id: owner.message_id, session_id: owner.session_id, time_created: 0, data }).run()
-          db.insert(AttachmentBlobMigrationTable).values({ version: 1 }).run()
+          db.insert(AttachmentBlobMigrationTable).values({ version: BLOB_MIGRATION_VERSION }).run()
         })
         let batches = 0
         while (migrateBatch(Database.Client(), { budgetMs: 0 })) {

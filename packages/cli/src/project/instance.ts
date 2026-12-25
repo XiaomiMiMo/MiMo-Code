@@ -29,6 +29,7 @@ type GateState = {
   pending: boolean
   closing?: Promise<void>
   failed?: boolean
+  evicting?: boolean
   requested: number
   applied: number
   lastUsedTick: number
@@ -131,7 +132,7 @@ function isEvictable(directory: string, now: number, requiredIdleMs: number) {
 
 function evictDirectory(directory: string) {
   const state = gates.get(directory)
-  return requestDispose(directory, state ? state.requested : revision)
+  return requestDispose(directory, state ? state.requested : revision, { evicting: true })
 }
 
 function evictOverflow(excludeDirectory?: string) {
@@ -196,6 +197,8 @@ function schedule(directory: string) {
   const state = gate(directory)
   if (!state.pending || state.closing || state.requests || state.executions) return state.closing
   state.pending = false
+  const evicting = state.evicting === true
+  state.evicting = false
   const current = cache.get(directory)
   if (!current) {
     state.applied = state.requested
@@ -214,6 +217,21 @@ function schedule(directory: string) {
       notifyDrain()
     },
     (error) => {
+      if (evicting) {
+        // Background idle eviction failure must not permanently wedge the directory;
+        // drop the cached entry so the next provide() cleanly rebuilds it, or run any
+        // explicit dispose that arrived while eviction was in flight.
+        Log.Default.warn("instance idle eviction failed", { directory, error })
+        if (cache.get(directory) === current) cache.delete(directory)
+        state.closing = undefined
+        if (state.pending) {
+          schedule(directory)
+        } else {
+          cleanupGate(directory, state)
+        }
+        notifyDrain()
+        return
+      }
       Log.Default.warn("instance dispose failed", { directory, error })
       state.pending = true
       state.failed = true
@@ -223,11 +241,16 @@ function schedule(directory: string) {
   return closing
 }
 
-function requestDispose(directory: string, generation = ++revision) {
+function requestDispose(directory: string, generation = ++revision, opts?: { evicting?: boolean }) {
   const state = gate(directory)
   if (state.failed) {
     state.closing = undefined
     state.failed = false
+  }
+  if (opts?.evicting) {
+    if (!state.pending && !state.closing) state.evicting = true
+  } else {
+    state.evicting = false
   }
   state.requested = generation
   state.pending = true
@@ -347,7 +370,7 @@ export const Instance = {
       const closing = existingGate?.closing
       if (closing) {
         if (input.expected) throw new InstanceBusyError(directory)
-        await closing
+        await closing.catch(() => undefined)
         continue
       }
       enter(directory)

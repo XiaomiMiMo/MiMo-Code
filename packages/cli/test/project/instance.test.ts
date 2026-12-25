@@ -157,3 +157,41 @@ test("disposeDirectory and disposeAll clean up gates entries", async () => {
   await waitFor(() => Instance.stats().gates === 0)
   expect(Instance.stats()).toEqual({ cached: 0, gates: 0 })
 })
+
+test("failed background idle eviction does not permanently wedge subsequent Instance.provide calls", async () => {
+  await using d1 = await tmpdir()
+
+  let attempts = 0
+  const started = Promise.withResolvers<void>()
+  const release = Promise.withResolvers<void>()
+  const unregister = registerDisposer(async (directory) => {
+    if (directory !== d1.path) return
+    attempts++
+    if (attempts === 1) {
+      started.resolve()
+      await release.promise
+      throw new Error("transient eviction disposer failure")
+    }
+  })
+
+  try {
+    Instance.configureEviction({ max: 24, minIdleMs: 20, idleTtlMs: 30, sweepIntervalMs: 15 })
+    await Instance.provide({ directory: d1.path, fn: () => "initial" })
+
+    // Wait for TTL sweep to start background eviction and hold it in flight.
+    await started.promise
+
+    // A concurrent provide() waiting on the failing background eviction must recover cleanly.
+    const concurrent = Instance.provide({ directory: d1.path, fn: () => "recovered-concurrent" })
+    release.resolve()
+    expect(await concurrent).toBe("recovered-concurrent")
+    expect(attempts).toBe(1)
+
+    // Subsequent provide() after a failed idle eviction must also succeed (not wedged with InstanceBusyError).
+    expect(await Instance.provide({ directory: d1.path, fn: () => "recovered-after" })).toBe("recovered-after")
+    expect(Instance.refreshStatus(d1.path).state).toBe("applied")
+  } finally {
+    release.resolve()
+    unregister()
+  }
+})

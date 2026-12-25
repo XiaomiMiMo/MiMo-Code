@@ -3982,10 +3982,15 @@ NOTE: At any point in time through this workflow you should feel free to ask the
             Effect.ensuring(Effect.sync(() => {
               receiptResults.delete(prepared.receiptId!)
               receiptLeases.delete(prepared.receiptId!)
-              const row = Database.use((db) =>
-                db.select({ state: InboxTable.state }).from(InboxTable).where(eq(InboxTable.id, prepared.receiptId!)).get(),
-              )
-              if (!row || (row.state !== "accepted" && row.state !== "claimed")) {
+              try {
+                const row = Database.use((db) =>
+                  db.select({ state: InboxTable.state }).from(InboxTable).where(eq(InboxTable.id, prepared.receiptId!)).get(),
+                )
+                if (!row || (row.state !== "accepted" && row.state !== "claimed")) {
+                  receiptPrompts.delete(prepared.receiptId!)
+                }
+              } catch {
+                // DB may be suspended/closed during shutdown; drop the in-memory copy cleanly.
                 receiptPrompts.delete(prepared.receiptId!)
               }
             })),

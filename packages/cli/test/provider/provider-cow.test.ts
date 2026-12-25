@@ -120,3 +120,60 @@ test("catalog reset and refresh rebuilds the shared base cleanly", async () => {
   expect(modelAfter).not.toBe(modelBefore)
   expect(Object.isFrozen(modelAfter)).toBe(true)
 })
+
+test("custom loader receives a mutable clone and never mutates the shared frozen base catalog", async () => {
+  const { catalog } = await ModelsDev.getReadonly()
+  const rawAnthropic = catalog.anthropic
+  expect(rawAnthropic).toBeDefined()
+  const deepFreeze = <T>(value: T): T => {
+    if (!value || typeof value !== "object" || Object.isFrozen(value)) return value
+    Object.freeze(value)
+    for (const item of Object.values(value as Record<string, unknown>)) deepFreeze(item)
+    return value
+  }
+  const frozenBase = deepFreeze(Provider.fromModelsDevProvider(rawAnthropic))
+  expect(Object.isFrozen(frozenBase)).toBe(true)
+
+  const modelIDs = Object.keys(frozenBase.models)
+  expect(modelIDs.length).toBeGreaterThanOrEqual(2)
+  const targetID = modelIDs[0]!
+  const removedID = modelIDs[1]!
+  const originalCost = frozenBase.models[targetID]!.cost.input
+  expect(Object.isFrozen(frozenBase.models[targetID])).toBe(true)
+  expect(Object.isFrozen(frozenBase.models[targetID]!.cost)).toBe(true)
+
+  // Non-mutating custom loader keeps the shared frozen reference for COW efficiency.
+  const untouched = await Effect.runPromise(
+    Provider.invokeCustomLoader(
+      () => Effect.succeed({ autoload: false, options: { headers: { "x-test": "1" } } }),
+      frozenBase,
+    ),
+  )
+  expect(untouched.mutated).toBe(false)
+  expect(untouched.data).toBe(frozenBase)
+
+  // Mutating custom loader succeeds in strict mode without TypeError and never mutates the shared frozen catalog.
+  const mutated = await Effect.runPromise(
+    Provider.invokeCustomLoader(
+      (input) =>
+        Effect.sync(() => {
+          input.models[targetID]!.cost.input = originalCost + 42
+          delete input.models[removedID]
+          input.options.customFlag = true
+          return { autoload: true, options: {} }
+        }),
+      frozenBase,
+    ),
+  )
+  expect(mutated.mutated).toBe(true)
+  expect(mutated.data).not.toBe(frozenBase)
+  expect(mutated.data.models[targetID]!.cost.input).toBe(originalCost + 42)
+  expect(mutated.data.models[removedID]).toBeUndefined()
+  expect(mutated.data.options.customFlag).toBe(true)
+
+  // Shared frozen base catalog remains completely untouched.
+  expect(frozenBase.models[targetID]!.cost.input).toBe(originalCost)
+  expect(frozenBase.models[removedID]).toBeDefined()
+  expect(frozenBase.options.customFlag).toBeUndefined()
+  expect(Object.isFrozen(frozenBase.models[targetID])).toBe(true)
+})

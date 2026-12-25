@@ -29,6 +29,7 @@ import { BashTool } from "../../tool/bash"
 import { Locale } from "../../util"
 import { trimDiff } from "../../util/trim-diff"
 import { AppRuntime } from "@/effect/app-runtime"
+import { AttachmentBlob } from "../../session/attachment-blob"
 import { createCompletionTracker, type CompletionTracker } from "./run-completion"
 
 type ToolProps<T> = {
@@ -144,7 +145,9 @@ function write(info: ToolProps<typeof WriteTool>) {
       icon: "←",
       title: `Write ${normalizePath(info.input.file_path)}`,
     },
-    info.part.state.status === "completed" ? info.part.state.output : undefined,
+    info.part.state.status === "completed"
+      ? AttachmentBlob.resolveDisplayOutput(info.part.state.output, info.part.state.metadata)
+      : undefined,
   )
 }
 
@@ -205,7 +208,10 @@ function skill(info: ToolProps<typeof SkillTool>) {
 }
 
 function bash(info: ToolProps<typeof BashTool>) {
-  const output = info.part.state.status === "completed" ? info.part.state.output?.trim() : undefined
+  const output =
+    info.part.state.status === "completed"
+      ? AttachmentBlob.resolveDisplayOutput(info.part.state.output, info.part.state.metadata).trim()
+      : undefined
   block(
     {
       icon: "$",
