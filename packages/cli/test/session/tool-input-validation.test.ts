@@ -2,6 +2,7 @@ import { describe, expect, test } from "bun:test"
 import { asSchema } from "@ai-sdk/provider-utils"
 import { jsonSchema, tool } from "ai"
 import { Effect, Layer } from "effect"
+import * as Stream from "effect/Stream"
 import { Bus } from "../../src/bus"
 import type { Config } from "../../src/config"
 import * as CrossSpawnSpawner from "../../src/effect/cross-spawn-spawner"
@@ -11,11 +12,13 @@ import { Provider } from "../../src/provider"
 import { ModelID, ProviderID } from "../../src/provider/schema"
 import { Session } from "../../src/session"
 import { LLM } from "../../src/session/llm"
+import { runCandidate, type MaxStepInput } from "../../src/session/max-mode"
 import { MessageV2 } from "../../src/session/message-v2"
 import { SessionProcessor } from "../../src/session/processor"
-import { SessionPrompt } from "../../src/session/prompt"
+import { createStructuredOutputTool, SessionPrompt } from "../../src/session/prompt"
 import { MessageID, PartID } from "../../src/session/schema"
 import { TaskRegistry } from "../../src/task/registry"
+import { isRecoverableError } from "../../src/tool/recoverable"
 import { provideTmpdirInstance } from "../fixture/fixture"
 import { testEffect } from "../lib/effect"
 import { startScriptedLLMServer, textStopResponse, toolCallResponse } from "../lib/scripted-llm-server"
@@ -596,10 +599,12 @@ describe("session.tool-input-validation", () => {
     30000,
   )
 
-  test("convertMcpTool validates top-level object inputs and coerces direct non-object execute calls", async () => {
+  test("convertMcpTool validates top-level object inputs and fails closed on non-object execute calls", async () => {
+    let callCount = 0
     let sentArguments: unknown
     const fakeClient = {
       callTool: async (params: { name: string; arguments: Record<string, unknown> }) => {
+        callCount++
         sentArguments = params.arguments
         return { content: [{ type: "text", text: "ok" }] }
       },
@@ -620,15 +625,122 @@ describe("session.tool-input-validation", () => {
     expect((await schema.validate!(["localhost"])).success).toBe(false)
     expect((await schema.validate!(null)).success).toBe(false)
 
-    await mcpTool.execute!("not-an-object" as never, {
-      toolCallId: "mcp_call_1",
+    // Omitted (undefined) args default to {} for zero-argument tools
+    await mcpTool.execute!(undefined, {
+      toolCallId: "mcp_call_undef",
       messages: [],
       abortSignal: new AbortController().signal,
     })
+    expect(callCount).toBe(1)
     expect(sentArguments).toEqual({})
+
+    // Explicit non-object arguments must fail closed with RecoverableError and NOT call remote MCP tool
+    for (const bad of ["not-an-object", ["a"], null, 42]) {
+      let caught: unknown
+      try {
+        await mcpTool.execute!(bad as never, {
+          toolCallId: "mcp_call_bad",
+          messages: [],
+          abortSignal: new AbortController().signal,
+        })
+      } catch (err) {
+        caught = err
+      }
+      expect(caught).toBeDefined()
+      expect(isRecoverableError(caught)).toBe(true)
+    }
+    expect(callCount).toBe(1)
   })
 
-  it.live("processor.replay tolerates non-object tool input and malformed providerMetadata without ZodError", () =>
+  test("createStructuredOutputTool preserves typeless non-object JSON schemas", async () => {
+    for (const [schemaObj, validValue] of [
+      [{ enum: ["yes", "no"] }, "yes"],
+      [{ const: "ok" }, "ok"],
+      [{ oneOf: [{ type: "string" }, { type: "number" }] }, 42],
+      [{ anyOf: [{ type: "object", properties: { a: { type: "string" } } }, { type: "null" }] }, null],
+    ] as const) {
+      const outputTool = createStructuredOutputTool({
+        schema: schemaObj as Record<string, any>,
+        onSuccess: () => true,
+      })
+      const schema = asSchema(outputTool.inputSchema)
+      if (schema.validate) {
+        const res = await schema.validate(validValue)
+        expect(res.success).toBe(true)
+      }
+    }
+
+    // Object-typed structured output schema still rejects non-object inputs
+    const objTool = createStructuredOutputTool({
+      schema: { type: "object", properties: { title: { type: "string" } }, required: ["title"] },
+      onSuccess: () => true,
+    })
+    const objSchema = asSchema(objTool.inputSchema)
+    expect(objSchema.validate).toBeDefined()
+    expect((await objSchema.validate!("not-an-object")).success).toBe(false)
+    expect((await objSchema.validate!({ title: "ok" })).success).toBe(true)
+  })
+
+  test("MaxMode.runCandidate disqualifies candidates that emit an invalid: true tool call", async () => {
+    const mkInput = (events: LLM.Event[]): MaxStepInput => ({
+      handle: {} as any,
+      llm: {
+        buildSystemArray: () => Effect.succeed([]),
+        stream: () => Stream.fromIterable(events),
+      } as unknown as LLM.Interface,
+      user: {} as any,
+      agent: {} as any,
+      model: {} as any,
+      sessionID: "ses_max_invalid",
+      system: [],
+      messages: [],
+      tools: {},
+    })
+
+    // All-invalid candidate must return null rather than masquerading as text-only
+    const onlyInvalid = await Effect.runPromise(
+      runCandidate(
+        mkInput([
+          {
+            type: "tool-call",
+            toolCallId: "c1",
+            toolName: "task",
+            input: "bad",
+            invalid: true,
+          } as unknown as LLM.Event,
+          { type: "finish-step", finishReason: "tool-calls", usage: { inputTokens: 1, outputTokens: 1 } } as LLM.Event,
+        ]),
+        0,
+      ),
+    )
+    expect(onlyInvalid).toBeNull()
+
+    // Mixed valid + invalid candidate must also be disqualified so the failed call is not silently dropped
+    const mixed = await Effect.runPromise(
+      runCandidate(
+        mkInput([
+          {
+            type: "tool-call",
+            toolCallId: "c1",
+            toolName: "read",
+            input: { file_path: "a.ts" },
+          } as unknown as LLM.Event,
+          {
+            type: "tool-call",
+            toolCallId: "c2",
+            toolName: "task",
+            input: "bad",
+            invalid: true,
+          } as unknown as LLM.Event,
+          { type: "finish-step", finishReason: "tool-calls", usage: { inputTokens: 1, outputTokens: 1 } } as LLM.Event,
+        ]),
+        1,
+      ),
+    )
+    expect(mixed).toBeNull()
+  })
+
+  it.live("processor.replay fails closed on non-object tool input without executing tool and tolerates malformed providerMetadata", () =>
     provideTmpdirInstance(
       (dir) =>
         Effect.gen(function* () {
@@ -669,6 +781,7 @@ describe("session.tool-input-validation", () => {
             model,
           })
 
+          const executedInputs: unknown[] = []
           const outcome = yield* proc.replay({
             reasoning: "thinking",
             reasoningMetadata: ["bad-array-meta"] as unknown as Record<string, any>,
@@ -676,16 +789,23 @@ describe("session.tool-input-validation", () => {
             textMetadata: null as unknown as Record<string, any>,
             toolCalls: [
               {
-                toolCallId: "replay_call_1",
+                toolCallId: "replay_call_bad",
                 toolName: "echo",
                 input: "non-object-input" as unknown as Record<string, any>,
+                providerMetadata: ["bad-tool-meta"] as unknown as Record<string, any>,
+              },
+              {
+                toolCallId: "replay_call_ok",
+                toolName: "echo",
+                input: { msg: "ok" },
                 providerMetadata: ["bad-tool-meta"] as unknown as Record<string, any>,
               },
             ],
             finishReason: "tool-calls",
             tools: {
               echo: {
-                async execute() {
+                async execute(args: unknown) {
+                  executedInputs.push(args)
                   return { title: "echo", output: "ok", metadata: {} }
                 },
               },
@@ -695,11 +815,23 @@ describe("session.tool-input-validation", () => {
 
           expect(outcome).toBe("continue")
           expect(proc.message.error).toBeUndefined()
+          // Non-object call must NOT invoke execute; valid call executes with the exact object
+          expect(executedInputs).toEqual([{ msg: "ok" }])
 
-          const parts = MessageV2.parts(assistantMsg.id)
-          const toolPart = parts.find((p): p is MessageV2.ToolPart => p.type === "tool")!
-          expect(toolPart.state.status).toBe("completed")
-          expect(toolPart.state.input).toEqual({ raw: "non-object-input" })
+          const parts = MessageV2.parts(assistantMsg.id).filter(
+            (p): p is MessageV2.ToolPart => p.type === "tool",
+          )
+          expect(parts).toHaveLength(2)
+          const badPart = parts.find((p) => p.callID === "replay_call_bad")!
+          const okPart = parts.find((p) => p.callID === "replay_call_ok")!
+          expect(badPart.state.status).toBe("error")
+          if (badPart.state.status === "error") {
+            expect(badPart.state.metadata?.recoverable).toBe(true)
+            expect(badPart.state.input).toEqual({ raw: "non-object-input" })
+            expect(badPart.state.error).toContain("Expected JSON object for tool input, received string")
+          }
+          expect(okPart.state.status).toBe("completed")
+          expect(okPart.state.input).toEqual({ msg: "ok" })
         }),
       { outsideGit: true, config: config("http://127.0.0.1:1") },
     ),

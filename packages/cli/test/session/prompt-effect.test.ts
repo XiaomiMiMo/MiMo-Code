@@ -3718,6 +3718,7 @@ mcpIt.live("rejects direct deferred calls and returns recoverable mcp_tool_use e
       yield* llm.tool("mcp_success", {})
       yield* llm.tool("mcp_tool_use", { name: "mcp_missing", arguments: {} })
       yield* llm.tool("mcp_tool_use", { name: "mcp_success", arguments: [] })
+      yield* llm.tool("mcp_tool_use", { name: "mcp_success", arguments: null })
       yield* llm.text("done")
       yield* prompt.loop({ sessionID: session.id })
 
@@ -3733,12 +3734,15 @@ mcpIt.live("rejects direct deferred calls and returns recoverable mcp_tool_use e
           (item): item is ErrorToolPart =>
             item.type === "tool" && item.tool === "mcp_tool_use" && item.state.status === "error",
         )
-      expect(errors).toHaveLength(2)
+      expect(errors).toHaveLength(3)
       expect(errors[0].state.error).toContain("mcp_tool_search")
       expect(errors[0].state.metadata?.recoverable).toBe(true)
       expect(errors[1].state.error).toContain("must be an object")
       expect(errors[1].state.error).toContain("<functions>")
       expect(errors[1].state.metadata?.recoverable).toBe(true)
+      expect(errors[2].state.error).toContain("must be an object")
+      expect(errors[2].state.error).toContain("<functions>")
+      expect(errors[2].state.metadata?.recoverable).toBe(true)
     }),
     { git: true, config: providerCfg },
   ),

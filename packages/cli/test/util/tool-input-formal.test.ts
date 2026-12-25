@@ -6,6 +6,8 @@ import { isPlainRecord } from "../../src/util/record"
 import {
   coerceToolInputRecord,
   describeToolInputType,
+  hasForbiddenPrototypeKey,
+  normalizeInput,
   repairToolCall,
   schemaExpectsObject,
   validateObjectToolInput,
@@ -257,13 +259,25 @@ describe("formal verification: tool input invariants", () => {
     }
   })
 
-  test("schemaExpectsObject classifies JSONSchema7 root types accurately", () => {
-    expect(schemaExpectsObject(undefined)).toBe(true)
-    expect(schemaExpectsObject({})).toBe(true)
+  test("schemaExpectsObject classifies JSONSchema7 root types accurately without breaking typeless non-object schemas", () => {
     expect(schemaExpectsObject({ type: "object" })).toBe(true)
     expect(schemaExpectsObject({ properties: { a: { type: "string" } } })).toBe(true)
-    expect(schemaExpectsObject({ anyOf: [{ type: "object" }] })).toBe(true)
+    expect(schemaExpectsObject({ required: ["a"] })).toBe(true)
+    expect(schemaExpectsObject({ additionalProperties: false })).toBe(true)
+    expect(schemaExpectsObject({ patternProperties: { "^x_": { type: "string" } } })).toBe(true)
+    expect(schemaExpectsObject({ anyOf: [{ type: "object" }, { properties: { a: { type: "string" } } }] })).toBe(true)
+    expect(schemaExpectsObject({ oneOf: [{ type: "object" }] })).toBe(true)
+    expect(schemaExpectsObject({ allOf: [{ properties: { a: { type: "string" } } }] })).toBe(true)
     expect(schemaExpectsObject({ type: ["object"] })).toBe(true)
+
+    // Typeless schemas that may legitimately accept non-objects must NOT be forced to object-only
+    expect(schemaExpectsObject(undefined)).toBe(false)
+    expect(schemaExpectsObject({})).toBe(false)
+    expect(schemaExpectsObject({ enum: ["yes", "no"] })).toBe(false)
+    expect(schemaExpectsObject({ const: "ok" })).toBe(false)
+    expect(schemaExpectsObject({ $ref: "#/$defs/Answer" })).toBe(false)
+    expect(schemaExpectsObject({ oneOf: [{ type: "string" }, { type: "number" }] })).toBe(false)
+    expect(schemaExpectsObject({ anyOf: [{ type: "object" }, { type: "null" }] })).toBe(false)
     expect(schemaExpectsObject({ type: "string" })).toBe(false)
     expect(schemaExpectsObject({ type: "array" })).toBe(false)
     expect(schemaExpectsObject({ type: "number" })).toBe(false)
@@ -272,10 +286,65 @@ describe("formal verification: tool input invariants", () => {
     expect(schemaExpectsObject({ type: "null" })).toBe(false)
     expect(schemaExpectsObject({ type: ["object", "null"] })).toBe(false)
   })
+
+  test("describeToolInputType distinguishes non-plain objects from plain objects", () => {
+    expect(describeToolInputType(new Date(0))).toBe("Date")
+    expect(describeToolInputType(new Map())).toBe("Map")
+    expect(describeToolInputType(new Set())).toBe("Set")
+    expect(describeToolInputType(/abc/)).toBe("RegExp")
+    expect(describeToolInputType(Object.create(Object.create(null)))).toBe("non-plain object")
+    expect(describeToolInputType({})).toBe("object")
+
+    const dateErr = validateObjectToolInput(new Date(0))
+    expect(dateErr.success).toBe(false)
+    if (!dateErr.success) {
+      expect(dateErr.error.message).toBe("Expected JSON object for tool input, received Date")
+    }
+  })
+
+  test("prototype pollution defense: rejects __proto__ and constructor.prototype and uses Object.hasOwn for alias keys", async () => {
+    const withProto = JSON.parse('{"__proto__":{"polluted":true},"filePath":"/a.ts"}')
+    const nestedProto = JSON.parse('{"operation":{"__proto__":{"polluted":true},"action":"list"}}')
+    const withCtorProto = JSON.parse('{"constructor":{"prototype":{"polluted":true}},"action":"list"}')
+    const safeObj = { operation: { action: "list" } }
+
+    expect(hasForbiddenPrototypeKey(withProto)).toBe(true)
+    expect(hasForbiddenPrototypeKey(nestedProto)).toBe(true)
+    expect(hasForbiddenPrototypeKey(withCtorProto)).toBe(true)
+    expect(hasForbiddenPrototypeKey(safeObj)).toBe(false)
+
+    // repairToolCall must reject payloads carrying __proto__ rather than silently stripping & bypassing secureJsonParse
+    const protoRepair = await repairToolCall({
+      toolName: "read",
+      input: '{"__proto__":null,"filePath":"/a.ts"}',
+      toolNames: ["read"],
+      getSchema: () => ({ type: "object", properties: { file_path: { type: "string" } } }),
+    })
+    expect(protoRepair).toBeUndefined()
+
+    // normalizeInput must not mutate the prototype of its returned object when handed a __proto__ key
+    const normalized = normalizeInput(withProto, {
+      type: "object",
+      properties: { file_path: { type: "string" } },
+    }) as Record<string, unknown>
+    expect(Object.getPrototypeOf(normalized)).toBe(Object.prototype)
+    expect(Object.hasOwn(normalized, "__proto__")).toBe(false)
+    expect((normalized as { polluted?: unknown }).polluted).toBeUndefined()
+    expect(normalized.file_path).toBe("/a.ts")
+
+    // Alias resolution must work even when a schema property collides with Object.prototype keys (e.g. toString)
+    const protoKeySchema: JSONSchema7 = {
+      type: "object",
+      properties: { ["toString"]: { type: "string" as const } },
+    }
+    const aliased = normalizeInput({ to_string: "hello" }, protoKeySchema) as Record<string, unknown>
+    expect(Object.hasOwn(aliased, "toString")).toBe(true)
+    expect(Object.getOwnPropertyDescriptor(aliased, "toString")?.value).toBe("hello")
+  })
 })
 
 // ============================================================================
-// Finite-State Model Checking (Invariant I6: Exhaustive Trace Verification)
+// Finite-State Model Checking (Invariant I6: Abstract Spec Exhaustive Verification)
 // ============================================================================
 
 describe("formal verification: finite-state tool part model checking", () => {
@@ -308,9 +377,10 @@ describe("formal verification: finite-state tool part model checking", () => {
   ]
 
   /**
-   * Executable specification of the ToolPart transition relation implemented by
-   * SessionProcessor + PartUpdated projector. Every transition is verified against
-   * the real MessageV2.ToolState Zod schema and the real coerceToolInputRecord helper.
+   * Abstract transition-system specification for ToolPart states (not a direct
+   * driver of SessionProcessor; live SessionProcessor behavior is verified in
+   * test/session/tool-input-validation.test.ts). Every transition is validated
+   * against the real MessageV2.ToolState Zod schema and coerceToolInputRecord.
    */
   function step(state: ModelState, event: ModelEvent): ModelState {
     switch (event) {

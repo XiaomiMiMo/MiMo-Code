@@ -137,6 +137,7 @@ export const runCandidate = (input: MaxStepInput, index: number): Effect.Effect<
       toolCalls: [],
       finishReason: "stop",
     }
+    let hasInvalidToolCall = false
 
     const schemaOnly = toSchemaOnlyTools(input.tools)
     // Propose-only candidates share sessionID and run in parallel, but session.status{retry}
@@ -177,7 +178,10 @@ export const runCandidate = (input: MaxStepInput, index: number): Effect.Effect<
           if (event.providerMetadata) candidate.textMetadata = event.providerMetadata
           break
         case "tool-call":
-          if ("invalid" in event && event.invalid === true) break
+          if ("invalid" in event && event.invalid === true) {
+            hasInvalidToolCall = true
+            break
+          }
           candidate.toolCalls.push({
             toolCallId: event.toolCallId,
             toolName: event.toolName,
@@ -205,6 +209,11 @@ export const runCandidate = (input: MaxStepInput, index: number): Effect.Effect<
       }
       return Effect.void
     })
+
+    if (hasInvalidToolCall) {
+      log.warn("candidate emitted invalid tool call", { index })
+      return null
+    }
 
     // A candidate whose stream closed without a finish frame did not finish;
     // it never competes. If every candidate is incomplete, runMaxStep falls back

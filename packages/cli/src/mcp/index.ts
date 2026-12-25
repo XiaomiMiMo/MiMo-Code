@@ -1,6 +1,6 @@
 import { toolPresentationProgress } from "./tool-progress"
 import { elicitationRecorder, toolMessageID } from "./tool-context"
-import { dynamicTool, type Tool, jsonSchema, type JSONSchema7 } from "ai"
+import { dynamicTool, type Tool, type JSONSchema7 } from "ai"
 import { childProcessEnv } from "@/util/child-process-env"
 import { Client } from "@modelcontextprotocol/sdk/client/index.js"
 import { randomBytes } from "node:crypto"
@@ -14,7 +14,7 @@ import {
 import { Config } from "../config"
 import { ConfigMCP } from "../config/mcp"
 import { Log, ToolCompat } from "../util"
-import { isPlainRecord } from "@/util/record"
+import { RecoverableError } from "@/tool/recoverable"
 import { NamedError } from "@mimo-ai/shared/util/error"
 import z from "zod/v4"
 import { Installation } from "../installation"
@@ -461,8 +461,18 @@ export function convertMcpTool(mcpTool: MCPToolDef, client: MCPClient, timeout?:
 
   return dynamicTool({
     description: mcpTool.description ?? "",
-    inputSchema: jsonSchema(schema, { validate: ToolCompat.validateObjectToolInput }),
+    inputSchema: ToolCompat.toolJsonSchema(schema),
     execute: async (args: unknown, options) => {
+      let validatedArgs: Record<string, unknown>
+      if (args === undefined) {
+        validatedArgs = {}
+      } else {
+        const checked = ToolCompat.validateObjectToolInput(args)
+        if (!checked.success) {
+          throw new RecoverableError(`Invalid arguments for MCP tool "${mcpTool.name}": ${checked.error.message}`)
+        }
+        validatedArgs = checked.value
+      }
       // `callId` lets a server name this call when it sends a request back
       // (elicitation) while the call is in flight.
       const metadata =
@@ -484,7 +494,7 @@ export function convertMcpTool(mcpTool: MCPToolDef, client: MCPClient, timeout?:
         return await client.callTool(
           {
             name: mcpTool.name,
-            arguments: isPlainRecord(args) ? args : {},
+            arguments: validatedArgs,
             ...metadata,
           },
           CallToolResultSchema,

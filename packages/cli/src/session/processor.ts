@@ -1522,6 +1522,8 @@ export const layer: Layer.Layer<
 
             for (const call of input.toolCalls) {
               if (ctx.needsOverflowHandling || ctx.blocked) break
+              const checkedInput = ToolCompat.validateObjectToolInput(call.input)
+              const persistedInput = ToolCompat.coerceToolInputRecord(call.input)
               yield* handleEvent({
                 type: "tool-input-start",
                 id: call.toolCallId,
@@ -1532,9 +1534,21 @@ export const layer: Layer.Layer<
                 type: "tool-call",
                 toolCallId: call.toolCallId,
                 toolName: call.toolName,
-                input: call.input,
+                input: persistedInput,
                 providerMetadata: call.providerMetadata,
+                ...(!checkedInput.success ? { invalid: true } : {}),
               } as unknown as StreamEvent)
+
+              if (!checkedInput.success) {
+                yield* handleEvent({
+                  type: "tool-error",
+                  toolCallId: call.toolCallId,
+                  toolName: call.toolName,
+                  input: persistedInput,
+                  error: new RecoverableError(checkedInput.error.message),
+                } as unknown as StreamEvent)
+                continue
+              }
 
               const t = input.tools[call.toolName]
               if (!t || !t.execute) {
@@ -1542,7 +1556,7 @@ export const layer: Layer.Layer<
                   type: "tool-error",
                   toolCallId: call.toolCallId,
                   toolName: call.toolName,
-                  input: call.input,
+                  input: checkedInput.value,
                   error: new Error(`Tool "${call.toolName}" has no executor`),
                 } as unknown as StreamEvent)
                 continue
@@ -1550,7 +1564,7 @@ export const layer: Layer.Layer<
 
               const outcome = yield* Effect.tryPromise({
                 try: () =>
-                  t.execute!(call.input, {
+                  t.execute!(checkedInput.value, {
                     toolCallId: call.toolCallId,
                     messages: input.messages,
                     abortSignal: ctrl.signal,
@@ -1566,7 +1580,7 @@ export const layer: Layer.Layer<
                   type: "tool-error",
                   toolCallId: call.toolCallId,
                   toolName: call.toolName,
-                  input: call.input,
+                  input: checkedInput.value,
                   error: outcome.error,
                 } as unknown as StreamEvent)
               } else {
@@ -1578,7 +1592,7 @@ export const layer: Layer.Layer<
                   type: "tool-result",
                   toolCallId: call.toolCallId,
                   toolName: call.toolName,
-                  input: call.input,
+                  input: checkedInput.value,
                   output: outcome.output,
                 } as unknown as StreamEvent)
               }

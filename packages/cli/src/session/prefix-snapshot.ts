@@ -1,6 +1,6 @@
 import { createHash } from "node:crypto"
 import type { Tool as AITool } from "ai"
-import { jsonSchema, tool } from "ai"
+import { tool } from "ai"
 import { asSchema } from "@ai-sdk/provider-utils"
 import { Effect } from "effect"
 import { and, Database, eq } from "@/storage"
@@ -85,9 +85,7 @@ export function restoreTools(items: SessionPrefixToolSnapshot[]) {
       item.name,
       tool({
         description: item.description,
-        inputSchema: ToolCompat.schemaExpectsObject(item.input_schema)
-          ? jsonSchema(item.input_schema, { validate: ToolCompat.validateObjectToolInput })
-          : jsonSchema(item.input_schema),
+        inputSchema: ToolCompat.toolJsonSchema(item.input_schema),
       }),
     ]),
   )
