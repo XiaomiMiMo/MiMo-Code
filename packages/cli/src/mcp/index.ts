@@ -13,7 +13,8 @@ import {
 } from "@modelcontextprotocol/sdk/types.js"
 import { Config } from "../config"
 import { ConfigMCP } from "../config/mcp"
-import { Log } from "../util"
+import { Log, ToolCompat } from "../util"
+import { isPlainRecord } from "@/util/record"
 import { NamedError } from "@mimo-ai/shared/util/error"
 import z from "zod/v4"
 import { Installation } from "../installation"
@@ -460,7 +461,7 @@ export function convertMcpTool(mcpTool: MCPToolDef, client: MCPClient, timeout?:
 
   return dynamicTool({
     description: mcpTool.description ?? "",
-    inputSchema: jsonSchema(schema),
+    inputSchema: jsonSchema(schema, { validate: ToolCompat.validateObjectToolInput }),
     execute: async (args: unknown, options) => {
       // `callId` lets a server name this call when it sends a request back
       // (elicitation) while the call is in flight.
@@ -483,7 +484,7 @@ export function convertMcpTool(mcpTool: MCPToolDef, client: MCPClient, timeout?:
         return await client.callTool(
           {
             name: mcpTool.name,
-            arguments: (args || {}) as Record<string, unknown>,
+            arguments: isPlainRecord(args) ? args : {},
             ...metadata,
           },
           CallToolResultSchema,

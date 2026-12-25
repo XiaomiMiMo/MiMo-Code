@@ -8,6 +8,7 @@ import type { Provider } from "../provider"
 import { LLM } from "./llm"
 import { ToolRegistry } from "../tool"
 import { ProviderTransform } from "../provider"
+import { ToolCompat } from "../util"
 import type { PromptConfig } from "./session"
 
 /**
@@ -104,7 +105,9 @@ export const buildLLMRequestPrefix = Effect.fn("Session.buildLLMRequestPrefix")(
     const schema = ProviderTransform.schema(input.model, z.toJSONSchema(item.parameters))
     tools[item.id] = tool({
       description: item.description,
-      inputSchema: jsonSchema(schema),
+      inputSchema: ToolCompat.schemaExpectsObject(schema)
+        ? jsonSchema(schema, { validate: ToolCompat.validateObjectToolInput })
+        : jsonSchema(schema),
     })
   }
 

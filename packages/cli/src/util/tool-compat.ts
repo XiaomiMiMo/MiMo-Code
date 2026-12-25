@@ -1,5 +1,46 @@
 import type { JSONSchema7 } from "@ai-sdk/provider"
-import { isRecord } from "./record"
+import { isPlainRecord, isRecord } from "./record"
+
+export function describeToolInputType(value: unknown): string {
+  if (value === null) return "null"
+  if (Array.isArray(value)) return "array"
+  return typeof value
+}
+
+export function schemaExpectsObject(schema: JSONSchema7 | undefined): boolean {
+  if (!schema) return true
+  if (schema.type === "object") return true
+  if (Array.isArray(schema.type)) {
+    return schema.type.length === 1 && schema.type[0] === "object"
+  }
+  if (typeof schema.type === "string") return false
+  return true
+}
+
+export function validateObjectToolInput(
+  value: unknown,
+): { success: true; value: Record<string, unknown> } | { success: false; error: Error } {
+  if (isPlainRecord(value)) return { success: true, value }
+  return {
+    success: false,
+    error: new Error(`Expected JSON object for tool input, received ${describeToolInputType(value)}`),
+  }
+}
+
+export function coerceToolInputRecord(input: unknown): Record<string, unknown> {
+  if (isPlainRecord(input)) return input
+  if (input === undefined) return {}
+  if (typeof input === "string" || typeof input === "boolean" || input === null) {
+    return { raw: input }
+  }
+  if (typeof input === "number") {
+    return { raw: Number.isFinite(input) ? input : String(input) }
+  }
+  if (Array.isArray(input)) {
+    return { raw: input }
+  }
+  return { raw: String(input) }
+}
 
 /**
  * Collapse PascalCase, camelCase, snake_case, and kebab-case to one comparable
@@ -204,6 +245,7 @@ export async function repairToolCall(input: RepairToolCallInput): Promise<Repair
     }
   }
   const normalized = normalizeInput(parsed, schema)
+  if (schemaExpectsObject(schema) && !isPlainRecord(normalized)) return undefined
   const repairedInput = stringifyToolInput(normalized)
 
   if (repairedInput === input.input) return undefined

@@ -585,12 +585,15 @@ const live: Layer.Layer<
       ) {
         tools["_noop"] = tool({
           description: "Do not call this tool. It exists only for API compatibility and must never be invoked.",
-          inputSchema: jsonSchema({
-            type: "object",
-            properties: {
-              reason: { type: "string", description: "Unused" },
+          inputSchema: jsonSchema(
+            {
+              type: "object",
+              properties: {
+                reason: { type: "string", description: "Unused" },
+              },
             },
-          }),
+            { validate: ToolCompat.validateObjectToolInput },
+          ),
           execute: async () => ({ output: "", title: "", metadata: {} }),
         })
         activeTools.push("_noop")
@@ -615,6 +618,10 @@ const live: Layer.Layer<
           try {
             const schema = await Promise.resolve(asSchema(t.inputSchema).jsonSchema)
             const args = ToolCompat.normalizeInput(ToolCompat.parseToolInput(argsJson), schema)
+            if (ToolCompat.schemaExpectsObject(schema)) {
+              const checked = ToolCompat.validateObjectToolInput(args)
+              if (!checked.success) return { result: "", error: checked.error.message }
+            }
             const result = await t.execute!(args, {
               toolCallId: _requestID,
               messages: input.messages,
@@ -760,6 +767,7 @@ const live: Layer.Layer<
               input: repaired.input,
             }
           }
+          if (!tools["invalid"]) return null
           return {
             ...failed.toolCall,
             input: JSON.stringify({

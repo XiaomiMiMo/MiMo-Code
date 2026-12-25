@@ -1,4 +1,5 @@
 import { describe, expect, test } from "bun:test"
+import { asSchema } from "@ai-sdk/provider-utils"
 import { jsonSchema, tool } from "ai"
 import { Instance } from "../../src/project/instance"
 import { Session as SessionNs } from "../../src/session"
@@ -138,5 +139,27 @@ describe("session prefix snapshot", () => {
     expect(SessionPrefixSnapshot.toolsHash(first, ["beta", "alpha"])).toBe(
       SessionPrefixSnapshot.toolsHash(second, ["alpha", "beta"]),
     )
+  })
+
+  test("restoreTools attaches runtime object validation without changing toolsHash", async () => {
+    const plain = {
+      task: tool({
+        description: "task",
+        inputSchema: jsonSchema({ type: "object", properties: { operation: { type: "object" } } }),
+      }),
+    }
+    const snap = await SessionPrefixSnapshot.snapshotTools(plain, ["task"])
+    const restored = SessionPrefixSnapshot.restoreTools(snap)
+
+    expect(SessionPrefixSnapshot.toolsHash(restored, ["task"])).toBe(
+      SessionPrefixSnapshot.toolsHash(plain, ["task"]),
+    )
+
+    const schema = asSchema(restored.task.inputSchema)
+    expect(schema.validate).toBeDefined()
+    expect((await schema.validate!({ operation: { action: "list" } })).success).toBe(true)
+    expect((await schema.validate!("list")).success).toBe(false)
+    expect((await schema.validate!(null)).success).toBe(false)
+    expect((await schema.validate!(["list"])).success).toBe(false)
   })
 })

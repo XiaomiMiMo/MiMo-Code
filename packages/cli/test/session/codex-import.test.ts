@@ -1,5 +1,7 @@
 import { test, expect, describe } from "bun:test"
 import { parse } from "../../src/session/codex-import"
+import { parse as parseClaude } from "../../src/session/claude-import"
+import { MessageV2 } from "../../src/session/message-v2"
 import { SessionID } from "../../src/session/schema"
 
 const SID = SessionID.descending()
@@ -326,6 +328,73 @@ describe("codex-import parse", () => {
       if (toolParts[0].part.state.status === "completed") {
         expect(toolParts[0].part.state.output).toContain("output.txt")
       }
+    }
+  })
+
+  test("coerces non-object function_call arguments into Zod-valid ToolPart records", () => {
+    const rawInputs: unknown[] = [
+      JSON.stringify("ls -la"),
+      JSON.stringify(["a", "b"]),
+      "null",
+      "42",
+      "true",
+      ["raw-array"],
+      123,
+    ]
+    const lines = [
+      sessionMeta(),
+      userMessage("Run malformed calls"),
+      ...rawInputs.map((args, i) =>
+        line("response_item", {
+          type: "function_call",
+          name: "task",
+          arguments: args,
+          call_id: `call_bad_${i}`,
+        }),
+      ),
+    ]
+    const result = parse(lines.join("\n"), SID)!
+    const assistant = result.messages.find((m) => m.info.role === "assistant")!
+    const toolParts = assistant.parts.filter((p) => p.part.type === "tool")
+    expect(toolParts).toHaveLength(rawInputs.length)
+    for (const entry of toolParts) {
+      const checked = MessageV2.ToolPart.safeParse(entry.part)
+      expect(checked.success).toBe(true)
+    }
+  })
+
+  test("claude-import coerces non-object tool_use inputs into Zod-valid ToolPart records", () => {
+    const rawInputs: unknown[] = ["list", ["a", "b"], null, 42, true]
+    const lines = [
+      JSON.stringify({
+        type: "user",
+        timestamp: "2026-06-01T10:00:00.000Z",
+        cwd: "/Users/test/project",
+        message: { role: "user", content: "Run calls" },
+      }),
+      JSON.stringify({
+        type: "assistant",
+        timestamp: "2026-06-01T10:00:01.000Z",
+        cwd: "/Users/test/project",
+        message: {
+          role: "assistant",
+          model: "anthropic/claude-test",
+          content: rawInputs.map((input, i) => ({
+            type: "tool_use",
+            id: `toolu_${i}`,
+            name: "task",
+            input,
+          })),
+        },
+      }),
+    ]
+    const result = parseClaude(lines.join("\n"), SID)!
+    const assistant = result.messages.find((m) => m.info.role === "assistant")!
+    const toolParts = assistant.parts.filter((p) => p.part.type === "tool")
+    expect(toolParts).toHaveLength(rawInputs.length)
+    for (const entry of toolParts) {
+      const checked = MessageV2.ToolPart.safeParse(entry.part)
+      expect(checked.success).toBe(true)
     }
   })
 })

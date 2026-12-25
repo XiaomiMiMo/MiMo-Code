@@ -7,7 +7,7 @@ import { readFile } from "fs/promises"
 import { Slug } from "@mimo-ai/shared/util/slug"
 import { Glob } from "@mimo-ai/shared/util/glob"
 import { Global } from "../global"
-import { Log, Filesystem } from "../util"
+import { Log, Filesystem, ToolCompat } from "../util"
 import { Database, eq, and, inArray } from "../storage"
 import { ProjectTable } from "../project/project.sql"
 import { ProjectID } from "../project/schema"
@@ -55,7 +55,7 @@ function stringifyToolContent(content: unknown): string {
 
 type Built = { info: MessageV2.Info; parts: { part: MessageV2.Part; time: number }[] }
 
-function parse(text: string, sessionId: SessionID) {
+export function parse(text: string, sessionId: SessionID) {
   const entries = text
     .split("\n")
     .map((l) => l.trim())
@@ -202,6 +202,7 @@ function parse(text: string, sessionId: SessionID) {
       } else if (b?.type === "text" && typeof b.text === "string") {
         current.parts.push({ part: { id: PartID.ascending(), sessionID: sessionId, messageID: mid, type: "text", text: b.text }, time: t })
       } else if (b?.type === "tool_use") {
+        const input = ToolCompat.coerceToolInputRecord(b.input)
         const part: MessageV2.ToolPart = {
           id: PartID.ascending(),
           sessionID: sessionId,
@@ -209,7 +210,7 @@ function parse(text: string, sessionId: SessionID) {
           type: "tool",
           callID: b.id,
           tool: b.name,
-          state: { status: "pending", input: b.input ?? {}, raw: JSON.stringify(b.input ?? {}) },
+          state: { status: "pending", input, raw: JSON.stringify(input) },
         }
         current.parts.push({ part, time: t })
         toolByCall.set(b.id, { part, start: t })

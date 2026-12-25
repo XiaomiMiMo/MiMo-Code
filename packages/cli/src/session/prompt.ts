@@ -164,7 +164,17 @@ import { Shell } from "@/shell/shell"
 import { AppFileSystem } from "@mimo-ai/shared/filesystem"
 import { Truncate } from "@/tool"
 import { decodeDataUrl } from "@/util/data-url"
-import { Process } from "@/util"
+import { Process, ToolCompat } from "@/util"
+
+function toolJsonSchema<T = unknown>(schema: JSONSchema7) {
+  return ToolCompat.schemaExpectsObject(schema)
+    ? jsonSchema<T>(schema, {
+        validate: ToolCompat.validateObjectToolInput as (
+          value: unknown,
+        ) => { success: true; value: T } | { success: false; error: Error },
+      })
+    : jsonSchema<T>(schema)
+}
 import { Cause, Deferred, Effect, Exit, Fiber, Layer, Option, Scope, Context } from "effect"
 import { EffectLogger } from "@/effect"
 import { InstanceState } from "@/effect"
@@ -1880,8 +1890,11 @@ NOTE: At any point in time through this workflow you should feel free to ask the
                 title: val.title,
                 metadata: val.metadata,
                 status: "running",
-                input: args,
-                time: { start: Date.now() },
+                input:
+                  match.state.status === "running"
+                    ? match.state.input
+                    : ToolCompat.coerceToolInputRecord(args),
+                time: { start: match.state.status === "running" ? match.state.time.start : Date.now() },
               },
             }
           }),
@@ -1920,7 +1933,7 @@ NOTE: At any point in time through this workflow you should feel free to ask the
         input.processor.registerTool(item.id)
         tools[item.id] = tool({
           description: item.description,
-          inputSchema: jsonSchema(schema),
+          inputSchema: toolJsonSchema(schema),
           execute(args, options) {
             // Invalid arguments never receive the read/search failure exemption.
             const gateTool =
@@ -2069,7 +2082,7 @@ NOTE: At any point in time through this workflow you should feel free to ask the
 
         const schema = yield* Effect.promise(() => Promise.resolve(asSchema(item.inputSchema).jsonSchema))
         const transformed = ProviderTransform.schema(input.model, schema)
-        item.inputSchema = jsonSchema(transformed)
+        item.inputSchema = toolJsonSchema(transformed)
         const available =
           input.tools?.[key] !== false &&
           !disabledMcpTools.has(key) &&
@@ -2347,19 +2360,30 @@ NOTE: At any point in time through this workflow you should feel free to ask the
         input.processor.registerTool(MCP_TOOL_USE_ID)
         tools[MCP_TOOL_USE_ID] = tool({
           description: MCP_TOOL_USE_DESCRIPTION,
-          inputSchema: jsonSchema(ProviderTransform.schema(input.model, z.toJSONSchema(McpToolUseParameters))),
+          inputSchema: toolJsonSchema(ProviderTransform.schema(input.model, z.toJSONSchema(McpToolUseParameters))),
           execute(args: z.infer<typeof McpToolUseParameters>, options) {
-            const dispatch = mcpDispatch.get(args.name)
-            if (dispatch) return dispatch(args.arguments ?? {}, options)
+            const parsed = McpToolUseParameters.safeParse(args)
+            if (!parsed.success) {
+              return run.promise(
+                input.processor.executeTool(
+                  MCP_TOOL_USE_ID,
+                  options.toolCallId,
+                  Effect.fail(new RecoverableError(Tool.validationErrorMessage(MCP_TOOL_USE_ID, parsed.error))),
+                  { signal: options.abortSignal },
+                ),
+              )
+            }
+            const dispatch = mcpDispatch.get(parsed.data.name)
+            if (dispatch) return dispatch(parsed.data.arguments ?? {}, options)
             return run.promise(
               input.processor.executeTool(
                 MCP_TOOL_USE_ID,
                 options.toolCallId,
                 Effect.fail(
                   new RecoverableError(
-                    directMcpTools.has(args.name)
-                      ? `"${args.name}" is not an available deferred MCP tool for this request. It is directly available: call the top-level tool "${args.name}" instead.`
-                      : `"${args.name}" is not an available deferred MCP tool for this request. Use ${MCP_TOOL_SEARCH_ID} to find the exact tool name.`,
+                    directMcpTools.has(parsed.data.name)
+                      ? `"${parsed.data.name}" is not an available deferred MCP tool for this request. It is directly available: call the top-level tool "${parsed.data.name}" instead.`
+                      : `"${parsed.data.name}" is not an available deferred MCP tool for this request. Use ${MCP_TOOL_SEARCH_ID} to find the exact tool name.`,
                   ),
                 ),
                 { signal: options.abortSignal },
@@ -8136,7 +8160,7 @@ export function createStructuredOutputTool(input: {
 
   return tool({
     description: STRUCTURED_OUTPUT_DESCRIPTION,
-    inputSchema: jsonSchema(toolSchema as JSONSchema7),
+    inputSchema: toolJsonSchema(toolSchema as JSONSchema7),
     async execute(args) {
       // AI SDK validates args against inputSchema before calling execute()
       const accepted = input.onSuccess(args)
