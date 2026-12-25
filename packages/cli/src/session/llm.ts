@@ -40,6 +40,7 @@ import * as SessionRetry from "./retry"
 import { MCP_TOOL_SEARCH_ID, MCP_TOOL_USE_ID } from "@/tool/mcp-tool-search"
 import { TOOL_SCRIPT_EXCLUDED } from "@/tool/tool-script-ref"
 import { Flag } from "@/flag/flag"
+import { isValidInlineBase64 } from "./tool-attachment"
 
 const log = Log.create({ service: "llm" })
 
@@ -807,7 +808,7 @@ const live: Layer.Layer<
         // Keep one SDK-level retry for a failure before response headers. The
         // processor owns the persistent stream retry budget below this layer.
         maxRetries: input.retries ?? 0,
-        messages,
+        messages: unwrapInlineDataUrls(messages),
         model: wrapLanguageModel({
           model: language,
           middleware: [
@@ -1117,6 +1118,54 @@ function resolveTools(input: Pick<StreamInput, "tools" | "activeTools" | "agent"
         ((key === MCP_TOOL_SEARCH_ID || key === MCP_TOOL_USE_ID) && input.activeTools?.includes(key) === true) ||
         (key === "exec" && allowExecGateway)),
   )
+}
+
+const SIMPLE_DATA_URL_MIME = /^[a-z0-9][a-z0-9!#$&^_.+-]*\/[a-z0-9][a-z0-9!#$&^_.+-]*$/i
+
+export function unwrapInlineDataUrl(value: unknown): { data: string; mediaType: string } | undefined {
+  if (typeof value !== "string" || value.length < 14) return undefined
+  if (value.slice(0, 5).toLowerCase() !== "data:") return undefined
+  const comma = value.indexOf(",")
+  if (comma < 13 || comma > 256 || comma + 1 >= value.length) return undefined
+  const header = value.slice(5, comma)
+  if (header.slice(-7).toLowerCase() !== ";base64") return undefined
+  const mediaType = header.slice(0, -7)
+  if (!SIMPLE_DATA_URL_MIME.test(mediaType)) return undefined
+  if (!isValidInlineBase64(value, comma + 1)) return undefined
+  return { data: value.slice(comma + 1), mediaType: mediaType.toLowerCase() }
+}
+
+/**
+ * Strip `data:<mime>;base64,` prefixes from inline user file/image parts before
+ * handing messages to AI SDK `streamText`. Passing raw base64 strings skips
+ * `downloadAssets` → `fetch(data:...)` → undici `dataURLProcessor` decode and
+ * the provider adapter's subsequent re-encode back to base64.
+ */
+export function unwrapInlineDataUrls(messages: ModelMessage[]): ModelMessage[] {
+  let changed = false
+  const next = messages.map((message) => {
+    if (message.role !== "user" || !Array.isArray(message.content)) return message
+    let partChanged = false
+    const content = message.content.map((part) => {
+      if (part.type === "file") {
+        const parsed = unwrapInlineDataUrl(part.data)
+        if (!parsed) return part
+        partChanged = true
+        return { ...part, data: parsed.data, mediaType: parsed.mediaType || part.mediaType }
+      }
+      if (part.type === "image") {
+        const parsed = unwrapInlineDataUrl(part.image)
+        if (!parsed) return part
+        partChanged = true
+        return { ...part, image: parsed.data, mediaType: parsed.mediaType || part.mediaType }
+      }
+      return part
+    })
+    if (!partChanged) return message
+    changed = true
+    return { ...message, content }
+  })
+  return changed ? next : messages
 }
 
 // Check if messages contain any tool-call content

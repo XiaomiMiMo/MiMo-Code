@@ -2,14 +2,86 @@ import { Flag } from "@/flag/flag"
 
 export const TEXT_NGRAM_MAX_RECOVERY = 2
 
+function isWhitespaceCode(code: number): boolean {
+  if (code <= 0x20) return code === 0x20 || (code >= 0x09 && code <= 0x0d)
+  if (code < 0xa0) return false
+  return (
+    code === 0xa0 ||
+    code === 0x1680 ||
+    (code >= 0x2000 && code <= 0x200a) ||
+    code === 0x2028 ||
+    code === 0x2029 ||
+    code === 0x202f ||
+    code === 0x205f ||
+    code === 0x3000 ||
+    code === 0xfeff
+  )
+}
+
+function isCjkCode(code: number): boolean {
+  if (code < 0x3000) return false
+  return (
+    (code >= 0x3000 && code <= 0x30ff) ||
+    (code >= 0x3400 && code <= 0x4dbf) ||
+    (code >= 0x4e00 && code <= 0x9fff) ||
+    (code >= 0xf900 && code <= 0xfaff) ||
+    (code >= 0xff00 && code <= 0xffef)
+  )
+}
+
+function scanChunkTokens(chunk: string, out: string[], keepTrailingWord: boolean, carry: string = ""): string {
+  const lower = chunk.toLowerCase()
+  const len = lower.length
+  let wordStart = -1
+
+  for (let i = 0; i < len; i++) {
+    const code = lower.charCodeAt(i)
+    if (isWhitespaceCode(code)) {
+      if (wordStart !== -1) {
+        const part = lower.slice(wordStart, i)
+        out.push(carry ? carry + part : part)
+        carry = ""
+        wordStart = -1
+      } else if (carry) {
+        out.push(carry)
+        carry = ""
+      }
+      continue
+    }
+    if (isCjkCode(code)) {
+      if (wordStart !== -1) {
+        const part = lower.slice(wordStart, i)
+        out.push(carry ? carry + part : part)
+        carry = ""
+        wordStart = -1
+      } else if (carry) {
+        out.push(carry)
+        carry = ""
+      }
+      out.push(lower[i]!)
+      continue
+    }
+    if (wordStart === -1) wordStart = i
+  }
+
+  if (wordStart !== -1) {
+    const tail = lower.slice(wordStart)
+    const next = carry ? carry + tail : tail
+    if (keepTrailingWord) return next
+    out.push(next)
+    return ""
+  }
+  if (carry) {
+    if (keepTrailingWord) return carry
+    out.push(carry)
+  }
+  return ""
+}
+
 export function tokenizeForNgram(text: string): string[] {
-  return text
-    .toLowerCase()
-    .replace(/\s+/g, " ")
-    .replace(/([　-ヿ㐀-䶿一-鿿豈-﫿＀-￯])/g, " $1 ")
-    .trim()
-    .split(" ")
-    .filter(Boolean)
+  const out: string[] = []
+  scanChunkTokens(text, out, false)
+  return out
 }
 
 export function detectRepeatedNgram(tokens: readonly string[], n: number, threshold: number): boolean {
@@ -52,8 +124,8 @@ export function detectConsecutiveRepeat(
 }
 
 export class TextNgramMonitor {
-  private buffer = ""
   private tokens: string[] = []
+  private pending = ""
 
   constructor(
     private readonly n: number,
@@ -62,18 +134,61 @@ export class TextNgramMonitor {
     private readonly minDistinct: number = 3,
   ) {}
 
+  // First-trigger detector: callers latch/abort on `true` or call `reset()`.
   append(text: string): boolean {
     if (!text) return false
-    this.buffer += text
-    const all = tokenizeForNgram(this.buffer)
-    this.tokens = all.length > this.windowTokens ? all.slice(-this.windowTokens) : all
-    if (all.length > this.windowTokens * 2) this.buffer = this.tokens.join(" ")
-    return detectConsecutiveRepeat(this.tokens, this.n, this.threshold, this.minDistinct)
+    const beforeLen = this.tokens.length
+    this.pending = scanChunkTokens(text, this.tokens, true, this.pending)
+    const addedFinalized = this.tokens.length - beforeLen
+    const hasPending = this.pending.length > 0
+
+    if (this.tokens.length > this.windowTokens * 2) {
+      this.tokens = this.tokens.slice(-this.windowTokens)
+    }
+
+    const totalLen = this.tokens.length + (hasPending ? 1 : 0)
+    const windowStart = Math.max(0, totalLen - this.windowTokens)
+    const winLen = totalLen - windowStart
+    if (this.threshold < 2 || winLen < this.n * this.threshold) return false
+
+    const touchedTail = addedFinalized + (hasPending ? 1 : 0)
+    if (touchedTail <= 0) return false
+
+    // Only endings within the newly appended/modified tail can form a first-time repeat.
+    const checkFrom = Math.max(windowStart, totalLen - touchedTail)
+    const maxPeriod = Math.floor(winLen / this.threshold)
+    const tokens = this.tokens
+    const tokensLen = tokens.length
+    const pending = this.pending
+    const at = (idx: number): string => (idx < tokensLen ? tokens[idx]! : pending)
+
+    for (let end = checkFrom; end < totalLen; end++) {
+      const avail = end - windowStart + 1
+      const localMaxPeriod = Math.min(maxPeriod, Math.floor(avail / this.threshold))
+      for (let p = this.n; p <= localMaxPeriod; p++) {
+        if (at(end) !== at(end - p)) continue
+        const need = p * (this.threshold - 1)
+        let matched = true
+        for (let k = 1; k < need; k++) {
+          if (at(end - k) !== at(end - k - p)) {
+            matched = false
+            break
+          }
+        }
+        if (!matched) continue
+        const distinct = new Set<string>()
+        for (let j = end - p + 1; j <= end; j++) {
+          distinct.add(at(j))
+          if (distinct.size >= this.minDistinct) return true
+        }
+      }
+    }
+    return false
   }
 
   reset() {
-    this.buffer = ""
     this.tokens = []
+    this.pending = ""
   }
 }
 

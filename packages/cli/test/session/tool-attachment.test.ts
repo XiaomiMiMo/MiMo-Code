@@ -205,6 +205,26 @@ describe("session tool attachment routing", () => {
     expect(inlineToolAttachment({ mime: "image/png", url: "https://example.com/image.png" })).toBeUndefined()
     expect(inlineToolAttachment({ mime: "image/png", url: "data:image/png;base64," })).toBeUndefined()
     expect(inlineToolAttachment({ mime: "image/png", url: "data:audio/wav;base64,Zm9v" })).toBeUndefined()
+    expect(inlineToolAttachment({ mime: "image/png", url: "data:image/png;base64,not valid!" })).toBeUndefined()
+    expect(inlineToolAttachment({ mime: "image/png", url: "data:image/png;base64,===" })).toBeUndefined()
+    const bigPayload = "A".repeat(8190) + "=="
+    expect(inlineToolAttachment({ mime: "image/png", url: `data:image/png;base64,${bigPayload}` })).toEqual({
+      data: bigPayload,
+      mediaType: "image/png",
+    })
+    // Full payload validation catches corruption in the interior of >4 KB media.
+    const corruptMiddle = "A".repeat(2048) + "!\n" + "A".repeat(2048)
+    expect(inlineToolAttachment({ mime: "image/png", url: `data:image/png;base64,${corruptMiddle}` })).toBeUndefined()
+    const mimeWrapped = "AAAA\r\n".repeat(1000)
+    expect(inlineToolAttachment({ mime: "application/pdf", url: `data:application/pdf;base64,${mimeWrapped}` })).toBeUndefined()
+    expect(inlineToolAttachment({ mime: "image/png", url: `data:image/png;base64,${"A".repeat(8192)}==` })).toBeUndefined()
+    expect(
+      routeToolAttachment({
+        model: makeModel({ npm: "@ai-sdk/anthropic", image: true }),
+        attachment: { mime: "image/png", url: `data:image/png;base64,${corruptMiddle}` },
+        allowNative: true,
+      }),
+    ).toBe("placeholder")
   })
 
   test("sanitizes untrusted resource URIs used as attachment names", () => {

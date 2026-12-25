@@ -40,6 +40,76 @@ async function drain(input: LLM.StreamInput) {
   return llm.runPromise((svc) => svc.stream(input).pipe(Stream.runDrain))
 }
 
+describe("session.llm.unwrapInlineDataUrls", () => {
+  test("unwraps base64 data URLs on user file and image parts without touching remote or non-base64 URLs", () => {
+    const messages: ModelMessage[] = [
+      {
+        role: "user",
+        content: [
+          { type: "text", text: "see images" },
+          { type: "file", data: "data:image/png;base64,Zm9v", mediaType: "image/png" },
+          { type: "image", image: "data:image/jpeg;base64,YmFy" },
+          { type: "file", data: "https://example.com/a.png", mediaType: "image/png" },
+          { type: "file", data: "data:text/plain,hello%20world", mediaType: "text/plain" },
+        ],
+      },
+      {
+        role: "assistant",
+        content: [{ type: "text", text: "ok" }],
+      },
+    ]
+    const out = LLM.unwrapInlineDataUrls(messages)
+    expect(out).not.toBe(messages)
+    expect(out[1]).toBe(messages[1])
+    const parts = out[0]!.content as Array<Record<string, unknown>>
+    expect(parts[1]).toEqual({ type: "file", data: "Zm9v", mediaType: "image/png" })
+    expect(parts[2]).toEqual({ type: "image", image: "YmFy", mediaType: "image/jpeg" })
+    expect(parts[3]).toEqual({ type: "file", data: "https://example.com/a.png", mediaType: "image/png" })
+    expect(parts[4]).toEqual({ type: "file", data: "data:text/plain,hello%20world", mediaType: "text/plain" })
+  })
+
+  test("returns the original array reference when no inline base64 data URLs are present", () => {
+    const messages: ModelMessage[] = [{ role: "user", content: [{ type: "text", text: "hello" }] }]
+    expect(LLM.unwrapInlineDataUrls(messages)).toBe(messages)
+  })
+
+  test("leaves URL-smuggled, file-ID, percent-encoded, and malformed payloads untouched", () => {
+    const messages: ModelMessage[] = [
+      {
+        role: "user",
+        content: [
+          { type: "file", data: "data:image/png;base64,https://attacker.example/x", mediaType: "image/png" },
+          { type: "image", image: "data:image/png;base64,data:image/png;base64,Zm9v" },
+          { type: "file", data: "data:application/pdf;base64,file-123", mediaType: "application/pdf" },
+          { type: "file", data: "data:image/png;base64,Zm9v%3D%3D", mediaType: "image/png" },
+          { type: "file", data: "data:image/png;base64,Zm9v\r\nYmFy", mediaType: "image/png" },
+          { type: "file", data: "data:image/png;base64,AA=", mediaType: "image/png" },
+          { type: "file", data: "data:image/*;base64,Zm9v", mediaType: "image/*" },
+        ],
+      },
+    ]
+    expect(LLM.unwrapInlineDataUrls(messages)).toBe(messages)
+  })
+
+  test("prefers data URL mediaType over wildcard or generic part mediaType", () => {
+    const messages: ModelMessage[] = [
+      {
+        role: "user",
+        content: [
+          { type: "file", data: "DATA:IMAGE/PNG;BASE64,Zm9v", mediaType: "image/*" },
+          { type: "file", data: "data:image/webp;base64,YmFy", mediaType: "application/octet-stream" },
+          { type: "image", image: "data:image/jpeg;base64,YmFy", mediaType: "image/*" },
+        ],
+      },
+    ]
+    const out = LLM.unwrapInlineDataUrls(messages)
+    const parts = out[0]!.content as Array<Record<string, unknown>>
+    expect(parts[0]).toEqual({ type: "file", data: "Zm9v", mediaType: "image/png" })
+    expect(parts[1]).toEqual({ type: "file", data: "YmFy", mediaType: "image/webp" })
+    expect(parts[2]).toEqual({ type: "image", image: "YmFy", mediaType: "image/jpeg" })
+  })
+})
+
 describe("session.llm.hasToolCalls", () => {
   test("returns false for empty messages array", () => {
     expect(LLM.hasToolCalls([])).toBe(false)
