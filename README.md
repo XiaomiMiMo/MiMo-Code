@@ -167,6 +167,8 @@ Press `Tab` to switch between primary agents. Build and Plan can switch at any t
 
 ### Persistent Memory
 
+Memory is off by default. Start with `MIMOCODE_ENABLE_MEMORY=1 mimocode` to enable memory search, prompt instructions, indexing and checkpoints. With memory off, context uses ordinary compaction and existing memory files are preserved. The tool flag alone cannot enable memory.
+
 Cross-session memory powered by SQLite FTS5 full-text search:
 
 - **Project memory** (`MEMORY.md`) — persistent project knowledge, rules, and architecture decisions
@@ -174,7 +176,7 @@ Cross-session memory powered by SQLite FTS5 full-text search:
 - **Scratch notes** (`notes.md`) — temporary note area for agents
 - **Task progress** (`tasks/<id>/progress.md`) — per-task logs
 
-Memory is injected automatically when a session resumes, so the agent does not need to relearn project context.
+When enabled, checkpoint rebuilds include project and global memory within the configured token budgets.
 
 ### Intelligent Context Management
 
@@ -406,6 +408,8 @@ Custom providers must register at least one model in their `models` field to be 
 </details>
 
 ### Dream & Distill
+
+These commands require `MIMOCODE_ENABLE_MEMORY=1`.
 
 - **`/dream`** — scans recent session traces, extracts persistent knowledge into project memory, and removes outdated entries
 - **`/distill`** — discovers repeated manual workflows in recent work and packages high-confidence candidates into reusable skills, subagents, or commands

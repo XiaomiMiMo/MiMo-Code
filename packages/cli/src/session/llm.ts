@@ -70,7 +70,7 @@ export function isTransientCapacityError(error: unknown): boolean {
 /**
  * Memory-system instructions appended to the main agent's system prompt.
  *
- * Always injected for main/peer actors (`servesCheckpoint`); memory ownership
+ * When enabled, injected for main/peer actors (`servesCheckpoint`); memory ownership
  * is not gated on checkpoint. `MIMOCODE_DISABLE_CHECKPOINT` only drops the
  * checkpoint-write subsections:
  * - Always: project MEMORY.md + when the agent may Edit; global MEMORY.md;
@@ -90,7 +90,7 @@ function buildMemoryInstructions(memoryRoot: string): string {
   const sessionMemoryDir = path.join(memoryRoot, "sessions", "<session_id>")
   const globalMemoryFile = path.join(memoryRoot, "global", "MEMORY.md")
   const notesFile = path.join(sessionMemoryDir, "notes.md")
-  const checkpointEnabled = !Flag.MIMOCODE_DISABLE_CHECKPOINT
+  const checkpointEnabled = Flag.checkpointEnabled
 
   const files = [
     `- Project memory at \`${memoryFile}\` — persistent across all sessions in this project. Contains: project context, rules, architecture decisions, durable cross-task knowledge.`,
@@ -345,7 +345,7 @@ const live: Layer.Layer<
       ephemeral?: boolean
     }) {
       // "Is this a main/peer actor" — the single judgement memory-instructions
-      // and replace-agent base override share. Memory system is ALWAYS taught to
+      // and replace-agent base override share. Enabled memory is taught to
       // these actors; only checkpoint-write copy inside the block is
       // flag-filtered. Injected only for actors whose context the checkpoint
       // flow serves — main + peer. Subagents (explore/general/…) run in the
@@ -379,7 +379,7 @@ const live: Layer.Layer<
           .join("\n"),
       )
 
-      // Memory-instructions section. Always injected for main/peer actors —
+      // Memory-instructions section. When enabled, injected for main/peer actors —
       // memory paths/ownership are independent of checkpoint. The checkpoint
       // flag only narrows which subsections buildMemoryInstructions emits
       // (writer/ckpt/Active-recall extras). Project ID is resolved from the
@@ -387,7 +387,7 @@ const live: Layer.Layer<
       // (mirrors session/checkpoint.ts) for the MEMORY.md migration only; the
       // block itself names no project. system-spawned actors
       // (checkpoint-writer et al.) stay out via servesCheckpoint.
-      if (servesCheckpoint) {
+      if (Flag.MIMOCODE_ENABLE_MEMORY && servesCheckpoint) {
         const projectID =
           (yield* Effect.try({
             try: () => Instance.current?.project?.id as ProjectID | undefined,

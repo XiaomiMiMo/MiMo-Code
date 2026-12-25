@@ -433,6 +433,12 @@ export const layer = Layer.effect(
           },
         }
 
+        if (!Flag.MIMOCODE_ENABLE_MEMORY) {
+          delete agents["checkpoint-writer"]
+          delete agents.dream
+          delete agents.distill
+        }
+
         for (const [key, value] of Object.entries(cfg.agent ?? {})) {
           if (value.disable) {
             delete agents[key]

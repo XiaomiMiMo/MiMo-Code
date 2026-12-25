@@ -1,3 +1,4 @@
+import { withEnv } from "../lib/env"
 import { afterEach, beforeEach, describe, expect } from "bun:test"
 import { Effect, Layer } from "effect"
 import * as fs from "fs/promises"
@@ -148,3 +149,5 @@ sharedterm b`),
     ),
   )
 })
+
+withEnv({ MIMOCODE_ENABLE_MEMORY: "1" })

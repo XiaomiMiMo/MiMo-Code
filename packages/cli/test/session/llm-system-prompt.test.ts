@@ -1,3 +1,4 @@
+import { withEnv } from "../lib/env"
 import { afterAll, beforeAll, beforeEach, describe, expect, test } from "bun:test"
 import path from "path"
 import { Effect, Stream, ManagedRuntime, Layer } from "effect"
@@ -798,3 +799,5 @@ describe("session.llm outbound headers", () => {
     })
   })
 })
+
+withEnv({ MIMOCODE_ENABLE_MEMORY: "1" })

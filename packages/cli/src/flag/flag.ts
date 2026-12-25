@@ -261,8 +261,15 @@ export const Flag = {
   get MIMOCODE_ENABLE_HISTORY_TOOL() {
     return truthy("MIMOCODE_ENABLE_HISTORY_TOOL")
   },
+  // Memory is opt-in. Neither the tool override nor checkpoint config can enable it.
+  get MIMOCODE_ENABLE_MEMORY() {
+    return truthy("MIMOCODE_ENABLE_MEMORY")
+  },
+  get checkpointEnabled() {
+    return this.MIMOCODE_ENABLE_MEMORY && !this.MIMOCODE_DISABLE_CHECKPOINT
+  },
   get MIMOCODE_ENABLE_MEMORY_TOOL() {
-    return truthy("MIMOCODE_ENABLE_MEMORY_TOOL")
+    return this.MIMOCODE_ENABLE_MEMORY && !falsy("MIMOCODE_ENABLE_MEMORY_TOOL")
   },
 
   get MIMOCODE_ENABLE_SKILL_SEARCH() {

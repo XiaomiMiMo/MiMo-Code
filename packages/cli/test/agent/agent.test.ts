@@ -17,7 +17,7 @@ import TOOL_BASH_TXT from "../../src/tool/bash.txt"
 import TOOL_READ_TXT from "../../src/tool/read.txt"
 import { withEnv } from "../lib/env"
 
-withEnv({ MIMOCODE_ENABLE_PLAN_MODE: "1" })
+withEnv({ MIMOCODE_ENABLE_MEMORY: "1", MIMOCODE_ENABLE_PLAN_MODE: "1" })
 
 const itTool = testEffect(Layer.mergeAll(ToolRegistry.defaultLayer, Agent.defaultLayer, CrossSpawnSpawner.defaultLayer))
 

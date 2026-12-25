@@ -1,3 +1,4 @@
+import { withEnv } from "../lib/env"
 import { describe, expect } from "bun:test"
 import { Effect, Layer } from "effect"
 import fs from "node:fs/promises"
@@ -216,3 +217,5 @@ describe("checkpoint writer after a rebuild", () => {
       120_000,
     )
 })
+
+withEnv({ MIMOCODE_ENABLE_MEMORY: "1" })

@@ -1,3 +1,5 @@
+import { Flag } from "@/flag/flag"
+import { SessionReminder } from "./reminder"
 import { fileURLToPath } from "node:url"
 import { BusEvent } from "@/bus/bus-event"
 import { SessionID, MessageID, PartID } from "./schema"
@@ -1210,6 +1212,7 @@ export const toModelMessagesEffect = Effect.fnUntraced(function* (
           // The current catalog is a metadata-tagged reminder; legacy copies would
           // duplicate it.
           if (isLegacySkillCatalogPart(part)) continue
+          if (!Flag.MIMOCODE_ENABLE_MEMORY && SessionReminder.tag(part)?.key === "memory-paths") continue
           if (!part.ignored)
             userMessage.parts.push({
               type: "text",

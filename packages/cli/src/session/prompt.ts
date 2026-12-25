@@ -1013,7 +1013,7 @@ export const layer = Layer.effect(
       /** Run once, immediately before the wait begins, to explain the stall. */
       onWaitingForWriter?: Effect.Effect<void>
     }) {
-      if (Flag.MIMOCODE_DISABLE_CHECKPOINT) return "checkpoint-off" as const
+      if (!Flag.checkpointEnabled) return "checkpoint-off" as const
 
       // 0. Memory writing off → there is nothing to try. Bail out BEFORE any of
       //    the work below, because with the switch on every step of it is
@@ -5506,7 +5506,7 @@ NOTE: At any point in time through this workflow you should feel free to ask the
               })
             }
           }
-          if (yield* actorRegistry.servesCheckpoint(sessionID, lastUser.agentID)) {
+          if (Flag.MIMOCODE_ENABLE_MEMORY && (yield* actorRegistry.servesCheckpoint(sessionID, lastUser.agentID))) {
             const sessionMemoryDir = metaDir(sessionID)
             const reminder = { key: "memory-paths", rev: sessionMemoryDir }
             const target = SessionReminder.windowTarget({ msgs, sessionID, reminder })
@@ -5592,7 +5592,7 @@ NOTE: At any point in time through this workflow you should feel free to ask the
           // Per-step turn heartbeat: only writer of turn_count; advances last_turn_time/time_updated so the orchestrator can tell progressing children from stalled ones. Safe 0-row no-op when no registry row exists.
           yield* actorRegistry.updateTurn(sessionID, resolvedAgentID).pipe(Effect.ignore)
 
-          if (step === 1 && !session.parentID) {
+          if (Flag.MIMOCODE_ENABLE_MEMORY && step === 1 && !session.parentID) {
             const cfg = yield* config.get()
             const dreamTrigger = yield* shouldAutoDream(cfg).pipe(Effect.catch(() => Effect.succeed(false)))
             const distillTrigger = yield* shouldAutoDistill(cfg).pipe(Effect.catch(() => Effect.succeed(false)))
@@ -5812,7 +5812,7 @@ NOTE: At any point in time through this workflow you should feel free to ask the
               // existing behaviour untouched.
               if (attempt === "memory-write-off")
                 yield* noticeMemoryWriteOffFallback(sessionID).pipe(Effect.ignore)
-              if (attempt === "checkpoint-off")
+              if (attempt === "checkpoint-off" && Flag.MIMOCODE_ENABLE_MEMORY)
                 yield* noticeCheckpointOffFallback(sessionID).pipe(Effect.ignore)
               skipOverflowCheck = true
               continue
@@ -6622,7 +6622,7 @@ NOTE: At any point in time through this workflow you should feel free to ask the
                     // Same reason-split as the token-threshold site.
                     if (attempt2 === "memory-write-off")
                       yield* noticeMemoryWriteOffFallback(sessionID).pipe(Effect.ignore)
-                    if (attempt2 === "checkpoint-off")
+                    if (attempt2 === "checkpoint-off" && Flag.MIMOCODE_ENABLE_MEMORY)
                       yield* noticeCheckpointOffFallback(sessionID).pipe(Effect.ignore)
                     skipOverflowCheck = true
                   }
@@ -6930,7 +6930,7 @@ NOTE: At any point in time through this workflow you should feel free to ask the
       // The busy status is set BEFORE any work so the TUI spinner lights up
       // immediately; because the runLoop is never entered, its onIdle won't
       // clear busy status, so every return path clears idle explicitly.
-      if (input.command === Command.Default.REBUILD) {
+      if (Flag.MIMOCODE_ENABLE_MEMORY && input.command === Command.Default.REBUILD) {
         const msgs = yield* sessions.messages({ sessionID: input.sessionID, agentID: "main" })
         const lastUser = msgs.findLast((m) => m.info.role === "user")
         const model = yield* lastModel(input.sessionID)

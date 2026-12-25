@@ -1,3 +1,4 @@
+import { Flag } from "@/flag/flag"
 import path from "path"
 import { Effect, Option } from "effect"
 import { EffectLogger } from "@/effect"
@@ -36,7 +37,7 @@ export const assertExternalDirectoryEffect = Effect.fn("Tool.assertExternalDirec
   // is redundant and, in headless run mode (no permission replier), deadlocks on a
   // never-resolved Deferred. memory-path-guard allows a task-bound subagent its own
   // tasks/<taskId>/*.md and rejects cross-task / wrong-agent writes.
-  if (AppFileSystem.contains(path.join(Global.Path.data, "memory"), full)) return
+  if (Flag.MIMOCODE_ENABLE_MEMORY && AppFileSystem.contains(path.join(Global.Path.data, "memory"), full)) return
 
   // App-managed worktrees live under <data>/worktree/<projectID>/<name>. They are
   // TRUSTED workspaces created and owned by the app itself (workflow isolation and
@@ -79,12 +80,12 @@ export async function assertExternalDirectory(ctx: Tool.Context, target?: string
  * serviceOption reads the service out of the ambient runtime when present
  * (always, in-app) without adding it to the requirement set.
  *
- * Fails OPEN — no Config service (unit tests, detached fibers) means writing
+ * When memory is enabled, no Config service (unit tests, detached fibers) means writing
  * stays enabled. A config we cannot read must never silently block memory writes.
  */
 const memoryWriteEnabled = Effect.gen(function* () {
   const svc = yield* Effect.serviceOption(Config.Service)
-  if (Option.isNone(svc)) return true
+  if (Option.isNone(svc)) return isMemoryWriteEnabled(undefined)
   return isMemoryWriteEnabled(yield* svc.value.get())
 })
 
@@ -104,8 +105,11 @@ export const assertWriteAllowed = Effect.fn("Tool.assertWriteAllowed")(function*
   target?: string,
   options?: Options,
 ) {
-  yield* assertExternalDirectoryEffect(ctx, target, options)
   if (!target) return
+  if (!Flag.MIMOCODE_ENABLE_MEMORY && AppFileSystem.contains(path.join(Global.Path.data, "memory"), target)) {
+    return yield* Effect.die(new Error("Memory is disabled. Set MIMOCODE_ENABLE_MEMORY=1 to enable it."))
+  }
+  yield* assertExternalDirectoryEffect(ctx, target, options)
 
   // Instance.current is a getter that THROWS when no instance is ALS-bound
   // (detached fibers, tests without a project fixture). The optional chain runs
@@ -158,7 +162,7 @@ export const askEditUnlessMemory = Effect.fn("Tool.askEditUnlessMemory")(functio
   input: { patterns: string[]; diff: string; files?: unknown },
 ) {
   const full = process.platform === "win32" ? AppFileSystem.normalizePath(filepath) : filepath
-  if (AppFileSystem.contains(path.join(Global.Path.data, "memory"), full)) return
+  if (Flag.MIMOCODE_ENABLE_MEMORY && AppFileSystem.contains(path.join(Global.Path.data, "memory"), full)) return
   yield* ctx.ask({
     permission: "edit",
     patterns: input.patterns,

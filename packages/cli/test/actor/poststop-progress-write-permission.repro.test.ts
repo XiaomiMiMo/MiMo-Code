@@ -1,3 +1,4 @@
+import { withEnv } from "../lib/env"
 import { NodeFileSystem } from "@effect/platform-node"
 import { FetchHttpClient } from "effect/unstable/http"
 import { afterEach, describe, expect } from "bun:test"
@@ -431,3 +432,5 @@ describe("postStop progress.md is gated by the subagent's write permission", () 
     ),
   )
 })
+
+withEnv({ MIMOCODE_ENABLE_MEMORY: "1" })

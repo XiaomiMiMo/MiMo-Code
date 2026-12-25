@@ -1,3 +1,4 @@
+import { withEnv } from "../lib/env"
 import { afterEach, describe, expect } from "bun:test"
 import { Effect } from "effect"
 import path from "path"
@@ -60,3 +61,5 @@ describe("askEditUnlessMemory", () => {
     ),
   )
 })
+
+withEnv({ MIMOCODE_ENABLE_MEMORY: "1" })

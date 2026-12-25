@@ -1,3 +1,4 @@
+import { withEnv } from "../lib/env"
 import { describe, expect } from "bun:test"
 import { Deferred, Effect, Layer } from "effect"
 import { Bus } from "../../src/bus"
@@ -166,3 +167,5 @@ describe("checkpoint watermark is transactional (advances only on writer success
     ),
   )
 })
+
+withEnv({ MIMOCODE_ENABLE_MEMORY: "1" })

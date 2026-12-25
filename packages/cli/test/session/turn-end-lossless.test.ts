@@ -1,3 +1,4 @@
+import { withEnv } from "../lib/env"
 import path from "path"
 import { expect } from "bun:test"
 import { Effect, Layer } from "effect"
@@ -175,3 +176,5 @@ it.live(
     }),
   60_000,
 )
+
+withEnv({ MIMOCODE_ENABLE_MEMORY: "1" })

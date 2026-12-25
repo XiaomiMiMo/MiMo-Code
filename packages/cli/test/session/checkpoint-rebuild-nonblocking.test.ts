@@ -1,3 +1,4 @@
+import { withEnv } from "../lib/env"
 import { describe, expect } from "bun:test"
 import { Deferred, Effect, Layer } from "effect"
 import { Bus } from "../../src/bus"
@@ -162,3 +163,5 @@ describe("renderRebuildContext: waits (bounded) for an in-flight writer, then de
     ),
   )
 })
+
+withEnv({ MIMOCODE_ENABLE_MEMORY: "1" })

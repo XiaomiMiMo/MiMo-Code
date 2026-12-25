@@ -127,7 +127,7 @@ export const Client = lazy(() => {
     migrateReplaySafe(db, entries)
   }
   if (!Flag.MIMOCODE_SKIP_MIGRATIONS) {
-    startMemoryIndexMigration(db)
+    if (Flag.MIMOCODE_ENABLE_MEMORY) startMemoryIndexMigration(db)
     startIndexMigration(db)
     startAttachmentBlobMigration(db)
   }

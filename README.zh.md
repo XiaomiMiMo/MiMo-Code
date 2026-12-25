@@ -162,6 +162,8 @@ mimo attach http://127.0.0.1:4096
 
 ### 持久化记忆
 
+记忆默认关闭。使用 `MIMOCODE_ENABLE_MEMORY=1 mimocode` 启动可开启记忆搜索、提示词注入、索引和检查点。关闭时使用普通上下文压缩，保留已有记忆文件。单独开启工具开关无法启用记忆。
+
 基于 SQLite FTS5 全文搜索的跨会话记忆：
 
 - **项目记忆** (`MEMORY.md`) — 跨会话持久的项目知识、规则、架构决策
@@ -169,7 +171,7 @@ mimo attach http://127.0.0.1:4096
 - **笔记暂存** (`notes.md`) — Agent 临时记录区
 - **任务进展** (`tasks/<id>/progress.md`) — 逐任务日志
 
-记忆自动在会话恢复时注入上下文，agent 无需重新理解项目背景。
+开启后，从检查点重建上下文时会按配置的 token 预算注入项目记忆和全局记忆。
 
 ### 智能上下文管理
 
@@ -395,6 +397,8 @@ export PULSE_SERVER=tcp:127.0.0.1:4713
 </details>
 
 ### Dream & Distill
+
+这两个命令需要先设置 `MIMOCODE_ENABLE_MEMORY=1`。
 
 - **`/dream`** — 扫描近期会话轨迹，提取持久知识到项目记忆，清理过时条目
 - **`/distill`** — 发现近期工作中重复的手动工作流，将高置信度候选打包成可复用的 skill、subagent 或 command

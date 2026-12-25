@@ -1,3 +1,4 @@
+import { withEnv } from "../lib/env"
 import { describe, expect, test } from "bun:test"
 import fs from "fs/promises"
 import { AppRuntime } from "../../src/effect/app-runtime"
@@ -157,3 +158,5 @@ describe("SubagentProgressCheckerPlugin matcher (C1 regression)", () => {
     expect(matchesActor(matcher, { mode: "subagent", agentType: "my-custom-reviewer" })).toBe(true)
   })
 })
+
+withEnv({ MIMOCODE_ENABLE_MEMORY: "1" })
