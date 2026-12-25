@@ -356,11 +356,11 @@ export const layer: Layer.Layer<
       })
       const localTools = new Set<string>()
       const invalidCalls = new Set<string>()
-      const ready = new Map<string, Deferred.Deferred<void>>()
+      const ready = new Map<string, Deferred.Deferred<boolean>>()
       const toolReady = (callID: string) => {
         let value = ready.get(callID)
         if (!value) {
-          value = Deferred.makeUnsafe<void>()
+          value = Deferred.makeUnsafe<boolean>()
           ready.set(callID, value)
         }
         return value
@@ -572,8 +572,14 @@ export const layer: Layer.Layer<
       const executeTool: Handle["executeTool"] = (tool, callID, body, options) => Effect.gen(function* () {
         if (toolsClosed || options?.signal?.aborted) return yield* Effect.fail(new Error("Tool execution is closed"))
         const execution = Effect.gen(function* () {
-          yield* Deferred.await(toolReady(callID))
-          return yield* toolGate.run(options?.gateTool ?? tool, callID, Effect.gen(function* () {
+          const validInput = yield* Deferred.await(toolReady(callID))
+          const gateTool = validInput ? (options?.gateTool ?? tool) : "invalid"
+          return yield* toolGate.run(gateTool, callID, Effect.gen(function* () {
+            if (!validInput) {
+              const error = new RecoverableError(`Invalid arguments for the ${tool} tool: expected a JSON object.`)
+              yield* failToolCall(callID, error)
+              return yield* Effect.fail(error)
+            }
             const call = ctx.toolcalls[callID]
             if (!call) return yield* Effect.fail(new Error("Tool call is not registered"))
             yield* session.mutateToolPart(call, (part) => {
@@ -722,7 +728,9 @@ export const layer: Layer.Layer<
             const normalizedInput = ToolCompat.coerceToolInputRecord(value.input)
             const safeProviderMetadata = optionalRecord(value.providerMetadata)
             const isInvalidCall = "invalid" in value && value.invalid === true
-            if (isInvalidCall) invalidCalls.add(value.toolCallId)
+            // The stored representation of malformed input must never authorize execution.
+            const validInput = !isInvalidCall && isPlainRecord(value.input)
+            if (!validInput) invalidCalls.add(value.toolCallId)
             if (!(value.toolCallId in ctx.toolcalls) && !toolsClosed) {
               const partID = PartID.ascending()
               const created = yield* session.mutateToolPart(
@@ -777,7 +785,8 @@ export const layer: Layer.Layer<
                   ? { ...safeProviderMetadata, providerExecuted: true }
                   : safeProviderMetadata,
             }))
-            yield* Deferred.succeed(toolReady(value.toolCallId), undefined)
+            yield* Deferred.succeed(toolReady(value.toolCallId), validInput)
+            if (!validInput) return
 
             const parts = MessageV2.parts(ctx.assistantMessage.id)
             const recentParts = parts.slice(-DOOM_LOOP_THRESHOLD)

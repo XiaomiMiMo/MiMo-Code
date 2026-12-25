@@ -1413,6 +1413,26 @@ describe("tool.bash abort", () => {
     })
   })
 
+  test.skipIf(process.platform === "win32")("distinguishes signal termination from a numeric exit and timeout", async () => {
+    await Instance.provide({
+      directory: projectRoot,
+      fn: async () => {
+        const bash = await initBash()
+        const run = (command: string) => Effect.runPromise(bash.execute({ command, timeout: 1500 }, ctx))
+        const killed = await run("echo before; kill -TERM $$")
+        expect(killed.metadata).toMatchObject({ exit: 143, signal: "SIGTERM" })
+        expect(killed.metadata).not.toHaveProperty("timedOut")
+        expect(killed.output).toContain("before")
+        expect(killed.output).toContain("SIGTERM")
+
+        const exited = await run("exit 143")
+        expect(exited.metadata.exit).toBe(143)
+        expect(exited.metadata).not.toHaveProperty("signal")
+        expect(exited.output).not.toContain("SIGTERM")
+      },
+    })
+  })
+
   test("terminates command on timeout", async () => {
     await Instance.provide({
       directory: projectRoot,
@@ -1448,6 +1468,48 @@ describe("tool.bash abort", () => {
       },
     })
   })
+
+  for (const label of ["bash", "zsh"]) {
+    const shell = Bun.which(label)
+    if (!shell || process.platform === "win32") continue
+    test(
+      `pipefail preserves failures and expected pipeline exits [${label}]`,
+      withShell({ label, shell }, async () => {
+        await Instance.provide({
+          directory: projectRoot,
+          fn: async () => {
+            const tool = await initBash()
+            const run = (command: string) => Effect.runPromise(tool.execute({ command }, ctx))
+            const failed = await run("cd . && sh -c 'echo failed >&2; exit 7' 2>&1 | tail -5 && echo unexpected")
+            expect(failed.metadata.exit).toBe(7)
+            expect(failed.output).toContain("failed")
+            expect(failed.output).not.toContain("unexpected")
+            expect((await run("yes | head -1 && echo done")).output).toContain("done")
+            expect((await run("yes | cat | head -1")).metadata.exit).toBe(0)
+            expect((await run("cd . && yes | grep y 2>&1 | head -1")).metadata.exit).toBe(0)
+            expect((await run("(yes) | head -1")).metadata.exit).toBe(0)
+            expect((await run("yes | head -1 | sh -c 'exit 8'")).metadata.exit).toBe(8)
+            expect((await run("printf '你好' | grep missing 2>&1 | tail -1")).metadata.exit).toBe(0)
+            expect((await run("sh -c 'exit 141' | cat")).metadata.exit).toBe(141)
+            expect((await run("false | head -1")).metadata.exit).toBe(1)
+            expect((await run("cd . && grep missing /dev/null 2>&1 | head -5")).metadata.exit).toBe(0)
+            expect((await run("grep missing /dev/null | tail -5")).metadata.exit).toBe(0)
+            expect((await run("grep pipefail /dev/null | head -1")).metadata.exit).toBe(0)
+            expect((await run("grep missing /dev/null/example 2>&1 | head -5")).metadata.exit).toBe(2)
+            expect((await run("sh -c 'exit 9' | grep missing | head -5")).metadata.exit).toBe(9)
+            expect((await run("printf data | grep missing")).metadata.exit).toBe(1)
+            expect((await run("grep missing /dev/null")).metadata.exit).toBe(1)
+            expect((await run("false | tail -1 || echo recovered")).output).toContain("recovered")
+            expect((await run("set +o pipefail; false | tail -1")).metadata.exit).toBe(0)
+            expect((await run("set -o pipefail; grep missing /dev/null | tail -1")).metadata.exit).toBe(1)
+            expect((await run("printf '%s' 'grep missing | head -1'")).output).toContain("grep missing | head -1")
+            const statuses = label === "bash" ? "${PIPESTATUS[0]}" : "${pipestatus[1]}"
+            expect((await run(`grep missing /dev/null | tail -1; echo code=${statuses}`)).output).toContain("code=1")
+          },
+        })
+      }),
+    )
+  }
 
   test("returns non-zero exit code", async () => {
     await Instance.provide({

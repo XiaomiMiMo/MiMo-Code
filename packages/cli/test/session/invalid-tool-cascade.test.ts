@@ -30,6 +30,14 @@ const calls = [
 ]
 
 for (const entry of [
+  ...["printf executed > original-marker.txt", [calls[0].args], 42, false, null].map((args) => ({
+    name: "bash",
+    args,
+    disable: undefined,
+    prefix: false,
+    invalidShape: args == null ? "null" : Array.isArray(args) ? "array" : typeof args,
+  })),
+  { name: "read", args: ["source.txt"], disable: undefined, prefix: false, invalidShape: "array" },
   ...calls.map((call) => ({ ...call, disable: undefined, prefix: false })),
   ...["1", "true"].map((disable) => ({ ...calls[1], disable, prefix: false })),
   { ...calls[1], disable: undefined, prefix: true },
@@ -45,9 +53,11 @@ for (const entry of [
   },
 ])
   it.live(
-    entry.disable
-      ? `cascade opt-out ${entry.disable} preserves the invalid ${entry.name} result and executes the following write`
-      : `invalid ${entry.name} handles later calls${"whitelist" in entry ? " with an actor whitelist" : ""}${"deny" in entry ? " excluding read" : ""}${entry.prefix ? " and preserves earlier successful writes" : ""}`,
+    "invalidShape" in entry
+      ? `rejects ${entry.invalidShape} ${entry.name} input without aborting the session`
+      : entry.disable
+        ? `cascade opt-out ${entry.disable} preserves the invalid ${entry.name} result and executes the following write`
+        : `invalid ${entry.name} handles later calls${"whitelist" in entry ? " with an actor whitelist" : ""}${"deny" in entry ? " excluding read" : ""}${entry.prefix ? " and preserves earlier successful writes" : ""}`,
     () =>
       Effect.gen(function* () {
         const previous = {
@@ -122,8 +132,15 @@ for (const entry of [
                 .filter((part) => part.type === "tool")
               expect(tools).toHaveLength(entry.prefix ? 3 : 2)
               const bad = tools.find((part) => part.callID === "bad-name")!
-              expect(bad.tool).toBe(entry.name === "read" ? "read" : "invalid")
-              if (entry.name !== "read") expect(bad.state.input.tool).toBe(entry.name)
+              if ("invalidShape" in entry) {
+                expect(bad.tool).toBe(entry.name)
+                expect(bad.state.input).toEqual({})
+                expect(bad.state.status === "error" && bad.state.metadata?.recoverable).toBe(true)
+                expect(bad.state.status === "error" && bad.state.error).toContain("JSON object")
+              } else {
+                expect(bad.tool).toBe(entry.name === "read" ? "read" : "invalid")
+                if (entry.name !== "read") expect(bad.state.input.tool).toBe(entry.name)
+              }
               expect(bad.state.status).toBe("deny" in entry ? "completed" : "error")
               const failure =
                 bad.state.status === "error"
@@ -141,6 +158,7 @@ for (const entry of [
               expect(result.parts.some((part) => part.type === "text" && part.text === "Recovered")).toBe(true)
               expect(server.captures).toHaveLength(2)
               const continuation = JSON.stringify(server.captures[1].messages)
+              if ("invalidShape" in entry) expect(continuation).toContain("JSON object")
               expect(continuation).toContain("bad-name")
               expect(continuation).toContain(entry.name)
               if (entry.prefix) {
