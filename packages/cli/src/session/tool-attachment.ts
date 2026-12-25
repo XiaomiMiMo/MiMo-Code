@@ -129,12 +129,57 @@ export function routeToolAttachment(input: {
   return "placeholder"
 }
 
+function isBase64CharCode(code: number): boolean {
+  return (
+    (code >= 65 && code <= 90) || // A-Z
+    (code >= 97 && code <= 122) || // a-z
+    (code >= 48 && code <= 57) || // 0-9
+    code === 43 || // +
+    code === 47 // /
+  )
+}
+
+function isValidInlineBase64Payload(url: string, start: number): boolean {
+  const len = url.length - start
+  if (len <= 0) return false
+  let end = url.length
+  let pad = 0
+  while (pad < 2 && end > start && url.charCodeAt(end - 1) === 61) {
+    end--
+    pad++
+  }
+  if (end <= start) return false
+  // Full scan for small payloads; O(1) head/tail check for large media to avoid
+  // multi-tens-of-ms main-thread regex stalls on multi-MB base64 attachments.
+  if (end - start <= 4096) {
+    for (let i = start; i < end; i++) {
+      if (!isBase64CharCode(url.charCodeAt(i))) return false
+    }
+    return true
+  }
+  const sample = 256
+  for (let i = start; i < start + sample; i++) {
+    if (!isBase64CharCode(url.charCodeAt(i))) return false
+  }
+  for (let i = end - sample; i < end; i++) {
+    if (!isBase64CharCode(url.charCodeAt(i))) return false
+  }
+  return true
+}
+
 export function inlineToolAttachment(attachment: ToolAttachment) {
-  const match = attachment.url.match(/^data:([^;,]+);base64,([a-z0-9+/]+={0,2})$/i)
-  if (!match) return undefined
-  if (match[1].toLowerCase() !== attachment.mime.toLowerCase()) return undefined
+  const url = attachment.url
+  if (url.length < 14 || url.slice(0, 5).toLowerCase() !== "data:") return undefined
+  const comma = url.indexOf(",")
+  if (comma < 13 || comma > 256) return undefined
+  const header = url.slice(5, comma)
+  if (header.slice(-7).toLowerCase() !== ";base64") return undefined
+  const mime = header.slice(0, -7)
+  if (!mime || mime.includes(";")) return undefined
+  if (mime.toLowerCase() !== attachment.mime.toLowerCase()) return undefined
+  if (!isValidInlineBase64Payload(url, comma + 1)) return undefined
   return {
-    data: match[2],
+    data: url.slice(comma + 1),
     mediaType: attachment.mime,
   }
 }

@@ -807,7 +807,7 @@ const live: Layer.Layer<
         // Keep one SDK-level retry for a failure before response headers. The
         // processor owns the persistent stream retry budget below this layer.
         maxRetries: input.retries ?? 0,
-        messages,
+        messages: unwrapInlineDataUrls(messages),
         model: wrapLanguageModel({
           model: language,
           middleware: [
@@ -1121,6 +1121,51 @@ function resolveTools(input: Pick<StreamInput, "tools" | "activeTools" | "agent"
 
 // Check if messages contain any tool-call content
 // Used to determine if a dummy tool should be added for LiteLLM proxy compatibility
+export function unwrapInlineDataUrl(value: unknown): { data: string; mediaType: string } | undefined {
+  if (typeof value !== "string" || value.length < 14) return undefined
+  if (value.slice(0, 5).toLowerCase() !== "data:") return undefined
+  const comma = value.indexOf(",")
+  if (comma < 13 || comma > 256 || comma + 1 >= value.length) return undefined
+  const header = value.slice(5, comma)
+  if (header.slice(-7).toLowerCase() !== ";base64") return undefined
+  const mediaType = header.slice(0, -7)
+  if (!mediaType || mediaType.includes(";")) return undefined
+  return { data: value.slice(comma + 1), mediaType }
+}
+
+/**
+ * Strip `data:<mime>;base64,` prefixes from inline user file/image parts before
+ * handing messages to AI SDK `streamText`. Passing raw base64 strings skips
+ * `downloadAssets` → `fetch(data:...)` → undici `dataURLProcessor` decode and
+ * the provider adapter's subsequent re-encode back to base64.
+ */
+export function unwrapInlineDataUrls(messages: ModelMessage[]): ModelMessage[] {
+  let changed = false
+  const next = messages.map((message) => {
+    if (message.role !== "user" || !Array.isArray(message.content)) return message
+    let partChanged = false
+    const content = message.content.map((part) => {
+      if (part.type === "file") {
+        const parsed = unwrapInlineDataUrl(part.data)
+        if (!parsed) return part
+        partChanged = true
+        return { ...part, data: parsed.data, mediaType: part.mediaType || parsed.mediaType }
+      }
+      if (part.type === "image") {
+        const parsed = unwrapInlineDataUrl(part.image)
+        if (!parsed) return part
+        partChanged = true
+        return { ...part, image: parsed.data, mediaType: part.mediaType || parsed.mediaType }
+      }
+      return part
+    })
+    if (!partChanged) return message
+    changed = true
+    return { ...message, content }
+  })
+  return changed ? next : messages
+}
+
 export function hasToolCalls(messages: ModelMessage[]): boolean {
   for (const msg of messages) {
     if (!Array.isArray(msg.content)) continue

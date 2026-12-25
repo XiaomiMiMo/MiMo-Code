@@ -27,7 +27,6 @@ export const TOOL_OUTPUT_PREVIEW_CHARS = 4000
 export const MISSING_TOOL_OUTPUT_TEXT = "[Tool output is no longer available]"
 const REFERENCE = /^mimo-blob:\/\/([0-9a-f]{64})$/i
 const DATA_URL = /^data:([^;,]+);base64,/i
-const BASE64 = /^[a-z0-9+/]+={0,2}$/i
 
 /** `<root>/blobs/<sha[0:2]>/<sha[2:4]>/<sha256>` */
 export function blobPath(sha256: string, root = ROOT) {
@@ -142,7 +141,7 @@ export function externalize<T extends { mime: string; url: string }>(file: T, ro
   if (!match) return file
   if (match[1] !== file.mime) return file
   const payload = file.url.slice(match[0].length)
-  if (payload.length % 4 !== 0 || !BASE64.test(payload)) return file
+  if (payload.length === 0 || payload.length % 4 !== 0) return file
   const bytes = Buffer.from(payload, "base64")
   if (bytes.toString("base64") !== payload) return file
   return { ...file, url: put(bytes, root) }

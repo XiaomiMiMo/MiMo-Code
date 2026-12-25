@@ -205,6 +205,13 @@ describe("session tool attachment routing", () => {
     expect(inlineToolAttachment({ mime: "image/png", url: "https://example.com/image.png" })).toBeUndefined()
     expect(inlineToolAttachment({ mime: "image/png", url: "data:image/png;base64," })).toBeUndefined()
     expect(inlineToolAttachment({ mime: "image/png", url: "data:audio/wav;base64,Zm9v" })).toBeUndefined()
+    expect(inlineToolAttachment({ mime: "image/png", url: "data:image/png;base64,not valid!" })).toBeUndefined()
+    expect(inlineToolAttachment({ mime: "image/png", url: "data:image/png;base64,===" })).toBeUndefined()
+    const bigPayload = "A".repeat(8192) + "=="
+    expect(inlineToolAttachment({ mime: "image/png", url: `data:image/png;base64,${bigPayload}` })).toEqual({
+      data: bigPayload,
+      mediaType: "image/png",
+    })
   })
 
   test("sanitizes untrusted resource URIs used as attachment names", () => {
