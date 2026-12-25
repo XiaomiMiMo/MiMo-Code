@@ -333,3 +333,81 @@ test("[S8 / L3 / S7] reload does not livelock concurrent provide during boot, an
     unregister()
   }
 })
+
+test("[S2 / L2d-reload / L2d-disposeFail] quiesce blocks competing disposeDirectory, and reload/failed-dispose re-arm idleTtlMs=0 overflow draining", async () => {
+  await using d1 = await tmpdir()
+  await using d2 = await tmpdir()
+
+  // S2: disposeDirectory during quiesce throws InstanceBusyError instead of double-disposing d2.
+  await Instance.provide({ directory: d1.path, fn: () => undefined })
+  await Instance.provide({ directory: d2.path, fn: () => undefined })
+  const d1DisposeStarted = Promise.withResolvers<void>()
+  const releaseD1Dispose = Promise.withResolvers<void>()
+  let d2Disposals = 0
+  let d2Concurrent = 0
+  let d2MaxConcurrent = 0
+  const unregisterS2 = registerDisposer(async (directory) => {
+    if (directory === d1.path) {
+      d1DisposeStarted.resolve()
+      await releaseD1Dispose.promise
+    }
+    if (directory === d2.path) {
+      d2Disposals++
+      d2Concurrent++
+      d2MaxConcurrent = Math.max(d2MaxConcurrent, d2Concurrent)
+      await Bun.sleep(15)
+      d2Concurrent--
+    }
+  })
+  try {
+    const quiescingPromise = Instance.quiesce({ timeoutMs: 5000 })
+    await d1DisposeStarted.promise
+    await expect(Instance.disposeDirectory(d2.path)).rejects.toThrow("Instance busy")
+    await Instance.disposeAll()
+    releaseD1Dispose.resolve()
+    await quiescingPromise
+    expect(d2Disposals).toBe(1)
+    expect(d2MaxConcurrent).toBe(1)
+  } finally {
+    releaseD1Dispose.resolve()
+    Instance.resumeAdmission()
+    unregisterS2()
+  }
+
+  // L2d-reload: idleTtlMs=0 overflow created by reload() drains back to <= max after cooldown.
+  Instance.configureEviction({ max: 1, minIdleMs: 50, idleTtlMs: 0, sweepIntervalMs: 15 })
+  await Instance.provide({ directory: d1.path, fn: () => undefined })
+  await Instance.reload({ directory: d2.path })
+  await waitFor(() => Instance.stats().cached === 1, 2000)
+  expect(Instance.stats()).toEqual({ cached: 1, gates: 1 })
+
+  // L2d-disposeFail: idleTtlMs=0 overflow restored after explicit dispose failure drains evictable sibling.
+  await Instance.disposeAll()
+  Instance.configureEviction({ max: 24, minIdleMs: 60, idleTtlMs: 0, sweepIntervalMs: 15 })
+  await Instance.provide({ directory: d1.path, fn: () => undefined })
+  const failDisposeStarted = Promise.withResolvers<void>()
+  const releaseFailDispose = Promise.withResolvers<void>()
+  let shouldFailD1 = true
+  const unregisterFail = registerDisposer(async (directory) => {
+    if (directory === d1.path && shouldFailD1) {
+      shouldFailD1 = false
+      failDisposeStarted.resolve()
+      await releaseFailDispose.promise
+      throw new Error("explicit dispose failed")
+    }
+  })
+  try {
+    const disposingD1 = Instance.disposeDirectory(d1.path)
+    await failDisposeStarted.promise
+    await Instance.provide({ directory: d2.path, fn: () => undefined })
+    Instance.configureEviction({ max: 1, minIdleMs: 40, idleTtlMs: 0, sweepIntervalMs: 15 })
+    releaseFailDispose.resolve()
+    await disposingD1
+    // d1 stays cached in failed state; d2 becomes overflow and drains once its cooldown elapses.
+    await waitFor(() => Instance.stats().cached === 1, 2000)
+  } finally {
+    releaseFailDispose.resolve()
+    unregisterFail()
+    await Instance.disposeAll()
+  }
+})

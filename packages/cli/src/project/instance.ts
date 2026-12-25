@@ -273,6 +273,8 @@ function schedule(directory: string) {
       state.closingEvicting = false
       state.pending = true
       state.failed = true
+      evictOverflow()
+      ensureSweepTimer()
       notifyDrain()
     },
   )
@@ -281,8 +283,7 @@ function schedule(directory: string) {
 
 function requestDispose(directory: string, generation = ++revision, opts?: { evicting?: boolean }) {
   const state = gate(directory)
-  if (state.failed) {
-    state.closing = undefined
+  if (state.failed && !state.closing) {
     state.closingEvicting = false
     state.failed = false
   }
@@ -575,6 +576,8 @@ export const Instance = {
       state.closingEvicting = false
       reloadGate.resolve()
       schedule(directory)
+      evictOverflow(directory)
+      ensureSweepTimer()
       cleanupGate(directory, state)
       notifyDrain()
     }
@@ -612,9 +615,11 @@ export const Instance = {
     }
   },
   async disposeDirectory(input: string) {
-    while (updating) await updating.catch(() => undefined)
     const directory = AppFileSystem.resolve(input)
     assertSafeDirectory(directory)
+    if (quiescing) throw new InstanceBusyError(directory)
+    while (updating) await updating.catch(() => undefined)
+    if (quiescing) throw new InstanceBusyError(directory)
     const closing = requestDispose(directory)
     if (!closing) return
     await withTimeout(closing, DIRECTORY_DISPOSE_TIMEOUT).catch((error) => {
@@ -625,8 +630,10 @@ export const Instance = {
     await Instance.disposeDirectory(Instance.directory)
   },
   async disposeAll() {
+    if (quiescing) return
     stopSweepTimer()
     while (updating) await updating.catch(() => undefined)
+    if (quiescing) return
     const generation = ++revision
     const directories = new Set([...cache.keys(), ...gates.keys()])
     const closings = [...directories].map((directory) => requestDispose(directory, generation)).filter((value): value is Promise<void> => !!value)
@@ -637,7 +644,10 @@ export const Instance = {
         }),
       ))
     } finally {
-      if (cache.size > 0 && !quiescing) ensureSweepTimer()
+      if (cache.size > 0 && !quiescing) {
+        evictOverflow()
+        ensureSweepTimer()
+      }
     }
   },
   /**
@@ -677,29 +687,39 @@ export const Instance = {
           continue
         }
         const state = gate(directory)
-        const closing = disposeCached(directory, current)
-        state.closing = closing
-        state.closingEvicting = false
-        // Only clear `state.closing` when `disposeCached` actually settles so a quiesce
-        // timeout cannot allow concurrent re-entry or double-disposal while cleanup is still running.
-        void closing.then(
-          () => {
-            if (state.closing === closing) {
-              state.closing = undefined
-              state.closingEvicting = false
-            }
-            cleanupGate(directory, state)
-            notifyDrain()
-          },
-          () => {
-            if (state.closing === closing) {
-              state.closing = undefined
-              state.closingEvicting = false
-            }
-            cleanupGate(directory, state)
-            notifyDrain()
-          },
-        )
+        const existingClosing = state.closing
+        let closing: Promise<void>
+        if (existingClosing) {
+          state.closingEvicting = false
+          closing = existingClosing
+        } else {
+          state.failed = false
+          closing = disposeCached(directory, current)
+          state.closing = closing
+          state.closingEvicting = false
+          // Only clear `state.closing` when `disposeCached` actually settles so a quiesce
+          // timeout cannot allow concurrent re-entry or double-disposal while cleanup is still running.
+          void closing.then(
+            () => {
+              if (state.closing === closing) {
+                state.closing = undefined
+                state.closingEvicting = false
+              }
+              cleanupGate(directory, state)
+              notifyDrain()
+            },
+            () => {
+              if (state.closing === closing) {
+                state.closing = undefined
+                state.closingEvicting = false
+              }
+              evictOverflow()
+              ensureSweepTimer()
+              cleanupGate(directory, state)
+              notifyDrain()
+            },
+          )
+        }
         const remaining = Math.max(100, deadline - Date.now())
         await withTimeout(closing, remaining)
         state.pending = false
@@ -717,12 +737,14 @@ export const Instance = {
       }
     } catch (error) {
       quiescing = false
+      evictOverflow()
       ensureSweepTimer()
       throw error
     }
   },
   resumeAdmission() {
     quiescing = false
+    evictOverflow()
     ensureSweepTimer()
   },
 }
