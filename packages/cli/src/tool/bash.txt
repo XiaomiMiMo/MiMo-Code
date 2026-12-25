@@ -1,5 +1,1 @@
-Executes a bash command and returns its output.
-
-- Working directory persists between calls, but prefer absolute paths
-— `cd` in a compound command can trigger a permission prompt. Shell state (env vars, functions) does not persist; the shell is initialized from the user's profile.
-Current environment: OS: ${os}, Shell: ${shell}
+Execute a command in a fresh ${shell} shell. Timeout is in milliseconds.

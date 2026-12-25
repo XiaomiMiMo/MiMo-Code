@@ -2,7 +2,7 @@ import ACTOR_EXEC from "./actor.exec.txt"
 import TASK_EXEC from "./task.exec.txt"
 import { Session } from "../session"
 import { QuestionTool } from "./question"
-import { BashTool, bashDescription } from "./bash"
+import { BashTool } from "./bash"
 import { EditTool } from "./edit"
 import { MultiEditTool } from "./multiedit"
 import { GlobTool } from "./glob"
@@ -437,7 +437,7 @@ export const layer = Layer.effect(
         Effect.fnUntraced(function* (tool: Tool.Def) {
           using _ = log.time(tool.id)
           const output = {
-            description: tool.id === BashTool.id && availableTools.useGPTTools ? bashDescription(true) : tool.description,
+            description: tool.description,
             parameters: tool.parameters,
           }
           yield* plugin.trigger("tool.definition", { toolID: tool.id }, output)

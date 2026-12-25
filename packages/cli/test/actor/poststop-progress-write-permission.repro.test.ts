@@ -301,7 +301,7 @@ describe("postStop progress.md is gated by the subagent's write permission", () 
 
         const target = progressPath(parent.id, task.id)
 
-        yield* llm.tool("bash", { command: "printf example", description: "Print example" })
+        yield* llm.tool("bash", { command: "printf example" })
         yield* llm.text("**Status**: partial\n**Summary**: checked example")
 
         const result = yield* actor.spawn({

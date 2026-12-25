@@ -601,13 +601,11 @@ return r.output;`,
   })
 
   test("exec_command maps to bash while direct bash remains backward compatible", async () => {
-    const seen: Array<{ command: string; timeout: number; max_output_tokens?: number; description: string }> = []
-    const parameters = z.object({
+    const seen: Array<{ command: string; timeout: number; max_output_tokens?: number }> = []
+    const parameters = z.strictObject({
       command: z.string(),
       timeout: z.number(),
       max_output_tokens: z.number().optional(),
-      workdir: z.string().optional(),
-      description: z.string(),
     })
     const bash: Tool.Def<typeof parameters> = {
       id: "bash",
@@ -618,14 +616,13 @@ return r.output;`,
           command: args.command,
           timeout: args.timeout,
           max_output_tokens: args.max_output_tokens,
-          description: args.description,
         })
-        return Effect.succeed({ title: args.description, output: `ran:${args.command}`, metadata: {} })
+        return Effect.succeed({ title: args.command, output: `ran:${args.command}`, metadata: {} })
       },
     }
     const result = await runToolScript(
       `return await Promise.all([
-        tools.bash({ command: "direct", timeout: 25000, description: "direct bash" }),
+        tools.bash({ command: "direct", timeout: 25000 }),
         tools.exec_command({ cmd: "alias", yield_time_ms: 15000, max_output_tokens: 25000 }),
       ])`,
       [bash],
@@ -635,18 +632,16 @@ return r.output;`,
     expect(result.output).toContain("ran:direct")
     expect(result.output).toContain("ran:alias")
     expect(seen).toEqual(expect.arrayContaining([
-      { command: "direct", timeout: 25000, max_output_tokens: undefined, description: "direct bash" },
-      { command: "alias", timeout: 15000, max_output_tokens: 25000, description: "alias" },
+      { command: "direct", timeout: 25000, max_output_tokens: undefined },
+      { command: "alias", timeout: 15000, max_output_tokens: 25000 },
     ]))
   })
 
   test("exec_command defaults yield_time_ms and max_output_tokens to 10000", async () => {
-    const parameters = z.object({
+    const parameters = z.strictObject({
       command: z.string(),
       timeout: z.number(),
       max_output_tokens: z.number(),
-      workdir: z.string().optional(),
-      description: z.string(),
     })
     const bash: Tool.Def<typeof parameters> = {
       id: "bash",
@@ -654,7 +649,7 @@ return r.output;`,
       parameters,
       execute: (args) =>
         Effect.succeed({
-          title: args.description,
+          title: args.command,
           output: `${args.timeout}:${args.max_output_tokens}`,
           metadata: {},
         }),
@@ -666,30 +661,28 @@ return r.output;`,
   })
 
   test("exec_command repairs unambiguous parameter spelling mistakes", async () => {
-    const seen: Array<{ workdir?: string; timeout: number }> = []
-    const parameters = z.object({
+    const seen: Array<{ max_output_tokens: number; timeout: number }> = []
+    const parameters = z.strictObject({
       command: z.string(),
       timeout: z.number(),
       max_output_tokens: z.number(),
-      workdir: z.string().optional(),
-      description: z.string(),
     })
     const bash: Tool.Def<typeof parameters> = {
       id: "bash",
       description: "fake bash",
       parameters,
       execute: (args) => {
-        seen.push({ workdir: args.workdir, timeout: args.timeout })
-        return Effect.succeed({ title: args.description, output: "ok", metadata: {} })
+        seen.push({ max_output_tokens: args.max_output_tokens, timeout: args.timeout })
+        return Effect.succeed({ title: args.command, output: "ok", metadata: {} })
       },
     }
     const result = await runToolScript(
-      `return await tools.exec_command({ cmd: "pwd", workdiir: "/tmp", yieldTimeMs: 1234 })`,
+      `return await tools.exec_command({ cmd: "pwd", max_output_token: 321, yieldTimeMs: 1234 })`,
       [bash],
     )
 
     expect(result.metadata.status).toBe("completed")
-    expect(seen).toEqual([{ workdir: "/tmp", timeout: 1234 }])
+    expect(seen).toEqual([{ max_output_tokens: 321, timeout: 1234 }])
   })
 
   test("lists exec_command instead of bash in the code-mode catalog", async () => {
@@ -703,10 +696,8 @@ return r.output;`,
 
   test("supports parallel bash calls with millisecond timeouts", async () => {
     const seen: Array<{ command: string; timeout?: number }> = []
-    const parameters = z.object({
+    const parameters = z.strictObject({
       command: z.string(),
-      description: z.string(),
-      workdir: z.string().optional(),
       timeout: z.number().optional(),
     })
     const bash: Tool.Def<typeof parameters> = {
@@ -715,14 +706,14 @@ return r.output;`,
       parameters,
       execute: (args) => {
         seen.push({ command: args.command, timeout: args.timeout })
-        return Effect.succeed({ title: args.description, output: args.command, metadata: { timeout: args.timeout } })
+        return Effect.succeed({ title: args.command, output: args.command, metadata: { timeout: args.timeout } })
       },
     }
     const result = await runToolScript(
       `const results = await Promise.allSettled([
-        tools.bash({ command: "git status --short --branch && git diff --check", description: "Confirm branch state and check diff whitespace", timeout: 120000 }),
-        tools.bash({ command: "bun test --timeout 30000", workdir: ${JSON.stringify(tmp)}, description: "Run the complete opencode test suite", timeout: 600000 }),
-        tools.bash({ command: "bun run typecheck", workdir: ${JSON.stringify(tmp)}, description: "Run opencode TypeScript checks", timeout: 600000 }),
+        tools.bash({ command: "git status --short --branch && git diff --check", timeout: 120000 }),
+        tools.bash({ command: "bun test --timeout 30000", timeout: 600000 }),
+        tools.bash({ command: "bun run typecheck", timeout: 600000 }),
       ]);
       return results.map((x, i) => x.status === "fulfilled"
         ? { index: i, output: x.value.output, metadata: x.value.metadata }
@@ -1033,7 +1024,7 @@ describe("renderToolScriptDeclarations", () => {
     expect(text).not.toContain("timeout?: number")
     expect(text).not.toContain("interactive?: boolean")
     const declaration = text.split("\n").find((line) => line.includes("exec_command(input:"))
-    expect(declaration).toContain("description?: string")
+    expect(declaration).not.toMatch(/description|workdir/)
     expect(text).not.toContain("\n  bash(input:")
   })
 

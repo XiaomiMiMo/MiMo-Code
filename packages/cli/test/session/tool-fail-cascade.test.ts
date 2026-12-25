@@ -24,7 +24,7 @@ const it = testEffect(
 )
 const cancelled = "Tool call cancelled because an earlier tool call in this response failed."
 const edit = { name: "edit", args: { file_path: "source.txt", old_string: "absent", new_string: "replacement" } }
-const bash = { name: "bash", args: { command: "printf executed > marker.txt", description: "Create local marker" } }
+const bash = { name: "bash", args: { command: "printf executed > marker.txt" } }
 const write = { name: "write", args: { file_path: "marker.txt", content: "executed" } }
 
 const cases = [
@@ -65,7 +65,7 @@ const cases = [
   })),
   {
     title: "a nonzero bash exit cancels the following write",
-    first: { name: "bash", args: { command: "printf original-failure; exit 7", description: "Fail locally" } },
+    first: { name: "bash", args: { command: "printf original-failure; exit 7" } },
     next: write,
     error: "original-failure",
     runs: false,

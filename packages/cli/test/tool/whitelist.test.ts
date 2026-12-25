@@ -304,7 +304,7 @@ describe("Tool whitelist (Task 14)", () => {
         })
 
         // Turn 1: model emits a bash tool call. Turn 2: model wraps up.
-        yield* llm.tool("bash", { command: "echo hello", description: "echo", workdir: "/tmp" })
+        yield* llm.tool("bash", { command: "echo hello" })
         yield* llm.text("done")
 
         yield* prompt.prompt({
@@ -412,7 +412,7 @@ describe("Tool whitelist (Task 14)", () => {
         })
 
         yield* llm.tool("exec", {
-          code: 'return await tools.bash({ command: "printf nested-ok", description: "print nested marker", workdir: "/tmp" })',
+          code: 'return await tools.bash({ command: "printf nested-ok" })',
         })
         yield* llm.text("done")
 

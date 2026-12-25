@@ -14,7 +14,6 @@ import PROMPT_GENERATE_GPT from "../../src/agent/prompt/generate-gpt.txt"
 import PROMPT_EXPLORE from "../../src/agent/prompt/explore.txt"
 import PROMPT_GENERAL from "../../src/agent/prompt/general.txt"
 import TOOL_BASH_TXT from "../../src/tool/bash.txt"
-import TOOL_BASH_GPT_TXT from "../../src/tool/bash.gpt.txt"
 import TOOL_READ_TXT from "../../src/tool/read.txt"
 import { withEnv } from "../lib/env"
 
@@ -51,7 +50,7 @@ test("agent prompts use runtime tool names and GPT generation guidance", () => {
 
 test("agent and tool prompts leave tool scheduling to the runtime", () => {
   // Runtime FIFO gate owns admission; prompts must not teach cross-tool parallel/serial rules.
-  for (const prompt of [PROMPT_GENERAL, PROMPT_EXPLORE, TOOL_BASH_TXT, TOOL_BASH_GPT_TXT, TOOL_READ_TXT]) {
+  for (const prompt of [PROMPT_GENERAL, PROMPT_EXPLORE, TOOL_BASH_TXT, TOOL_READ_TXT]) {
     expect(prompt).not.toMatch(/run .{0,40}tool calls? in parallel/i)
     expect(prompt).not.toMatch(/bash .{0,20}(commands? )?in parallel/i)
     expect(prompt).not.toContain("ALWAYS USE PARALLEL")

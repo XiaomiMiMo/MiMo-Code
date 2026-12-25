@@ -1,5 +1,7 @@
 import { describe, expect } from "bun:test"
 import { Effect, Layer } from "effect"
+import { z } from "zod"
+import { Shell } from "../../src/shell/shell"
 import { Flag } from "../../src/flag/flag"
 import { toolScriptRegistry } from "../../src/tool/tool-script-ref"
 import { ToolRegistry } from "../../src/tool"
@@ -138,6 +140,18 @@ describe("ToolRegistry.tools: toolset selection", () => {
           modelID: ModelID.make("gpt-5.4"),
           agent: build,
         })
+        for (const tools of [normalDefault, responsesDefault, gptDefault]) {
+          const bash = tools.find((tool) => tool.id === "bash")!
+          expect(bash.description).toBe(`Execute a command in a fresh ${Shell.name(Shell.acceptable())} shell. Timeout is in milliseconds.`)
+          const schema = z.toJSONSchema(bash.parameters)
+          expect(Object.keys(schema.properties ?? {})).toEqual(["command", "timeout", "max_output_tokens"])
+          expect(schema.required).toEqual(["command"])
+          expect(JSON.stringify(schema)).not.toContain('"description"')
+        }
+        for (const tools of [normalCodex, responsesCodex]) {
+          expect(tools[0].description).not.toContain("workdir")
+          expect(tools[0].description).toContain("exec_command(input: { cmd: string")
+        }
         expect(gptDefault.map((tool) => tool.id)).toContain("bash")
         expect(gptDefault.map((tool) => tool.id)).not.toContain("exec")
         expect(responsesCodex.map((tool) => tool.id)).toEqual(["exec"])

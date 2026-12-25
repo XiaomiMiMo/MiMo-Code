@@ -23,7 +23,7 @@ const it = testEffect(
 const cancelled = "Tool call cancelled because an earlier tool call in this response failed."
 
 const calls = [
-  { name: "Bash", args: { command: "printf executed > original-marker.txt", description: "Create local marker" } },
+  { name: "Bash", args: { command: "printf executed > original-marker.txt" } },
   { name: "Grep", args: { pattern: "original", path: "." } },
   { name: "Read", args: { file_path: "source.txt" } },
   { name: "Write", args: { file_path: "original-marker.txt", content: "executed" } },

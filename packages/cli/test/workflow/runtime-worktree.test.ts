@@ -98,7 +98,7 @@ describe("WorkflowRuntime worktree isolation", () => {
           permission: [{ permission: "*", pattern: "*", action: "allow" }],
         })
         // The single agent writes a relative file (one tool call), then ends its turn.
-        yield* llm.tool("bash", { command: "printf '// rust' > port.rs", description: "Write relative worktree file" })
+        yield* llm.tool("bash", { command: "printf '// rust' > port.rs" })
         yield* llm.text("done")
         // A worktree is a fresh checkout of HEAD; uncommitted files (like the
         // fixture's mimocode.json provider config) do NOT propagate. Commit it so
@@ -217,9 +217,9 @@ describe("WorkflowRuntime worktree isolation", () => {
         // that distinct worktrees keep them from clobbering each other.
         const isA = (h: { body: unknown }) => JSON.stringify(h.body).includes("WF_TASK_ONE")
         const isB = (h: { body: unknown }) => JSON.stringify(h.body).includes("WF_TASK_TWO")
-        yield* llm.toolMatch(isA, "bash", { command: "printf '// one' > port.rs", description: "Write relative worktree file" })
+        yield* llm.toolMatch(isA, "bash", { command: "printf '// one' > port.rs" })
         yield* llm.textMatch(isA, "done")
-        yield* llm.toolMatch(isB, "bash", { command: "printf '// two' > port.rs", description: "Write relative worktree file" })
+        yield* llm.toolMatch(isB, "bash", { command: "printf '// two' > port.rs" })
         yield* llm.textMatch(isB, "done")
         yield* Effect.promise(() => $`git add -A && git commit -q -m wf-config`.cwd(dir).quiet().nothrow())
         const script = [

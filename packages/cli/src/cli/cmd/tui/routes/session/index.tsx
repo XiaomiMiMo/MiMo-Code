@@ -97,7 +97,6 @@ import { usePromptRef } from "../../context/prompt"
 import { useExit } from "../../context/exit"
 import { Filesystem } from "@/util"
 import { trimDiff } from "@/util/trim-diff"
-import { Global } from "@/global"
 import { PermissionPrompt } from "./permission"
 import { QuestionPrompt } from "./question"
 import { DialogExportOptions } from "../../ui/dialog-export-options"
@@ -3123,7 +3122,6 @@ function hasLongDisplayLine(content: string) {
 function Bash(props: ToolProps<typeof BashTool>) {
   const { theme } = useTheme()
   const ctx = use()
-  const sync = useSync()
   const isRunning = createMemo(() => props.part.state.status === "running")
   const output = createMemo(() =>
     stripAnsi(
@@ -3141,36 +3139,11 @@ function Bash(props: ToolProps<typeof BashTool>) {
     return Collapse.clip(output(), columns(), TOOL_BLOCK_COLLAPSE_MAX_ROWS)
   })
 
-  const workdirDisplay = createMemo(() => {
-    const workdir = props.input.workdir
-    if (!workdir || workdir === ".") return undefined
-
-    const base = sync.path.directory
-    if (!base) return undefined
-
-    const absolute = path.resolve(base, workdir)
-    if (absolute === base) return undefined
-
-    const home = Global.Path.home
-    if (!home) return absolute
-
-    const match = absolute === home || absolute.startsWith(home + path.sep)
-    return match ? absolute.replace(home, "~") : absolute
-  })
-
-  const title = createMemo(() => {
-    const desc = props.input.description ?? "Shell"
-    const wd = workdirDisplay()
-    const prefix = props.tool === "exec_command" ? "# exec_command" : `# ${desc}`
-    if (!wd || (props.tool !== "exec_command" && desc.includes(wd))) return prefix
-    return `${prefix} in ${wd}`
-  })
-
   return (
     <Switch>
       <Match when={props.metadata.output !== undefined}>
         <BlockTool
-          title={title()}
+          title={props.tool === "exec_command" ? "# exec_command" : "# Shell"}
           part={props.part}
           spinner={isRunning()}
           onClick={overflow() ? () => setExpanded((prev) => !prev) : undefined}
