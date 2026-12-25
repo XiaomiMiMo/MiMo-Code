@@ -1,6 +1,7 @@
 import fs from "node:fs/promises"
 import path from "node:path"
 import { expect } from "bun:test"
+import type { z } from "zod"
 import { Deferred, Effect, Fiber, Layer } from "effect"
 import { Flag } from "../../src/flag/flag"
 import { Metrics } from "../../src/metrics"
@@ -65,6 +66,30 @@ const cases = [
     runs: false,
   })),
   {
+    title: "a zero bash exit records success and allows the following write",
+    first: { name: "bash", args: { command: "printf original-success" } },
+    next: write,
+    error: "original-success",
+    runs: true,
+    exit: 0,
+  },
+  {
+    title: "a silent bash exit shows only the return code to the model",
+    first: { name: "bash", args: { command: "exit 1" } },
+    next: write,
+    error: "(no output)",
+    exit: 1,
+    runs: false,
+  },
+  {
+    title: "an explicit bash exit 124 reports failure without a timeout",
+    first: { name: "bash", args: { command: "printf explicit-exit; exit 124" } },
+    next: write,
+    error: "explicit-exit",
+    runs: false,
+    exit: 124,
+  },
+  {
     title: "a bash timeout records one error and cancels the following write",
     first: { name: "bash", args: { command: "echo started && sleep 30", timeout: 500 } },
     next: write,
@@ -76,6 +101,7 @@ const cases = [
     first: { name: "bash", args: { command: "printf original-failure; exit 7" } },
     next: write,
     error: "original-failure",
+    exit: 7,
     runs: false,
   },
   {
@@ -108,6 +134,7 @@ const cases = [
   next: { name: string; args: Record<string, unknown> }
   error: string
   runs: boolean
+  exit?: number
   disable?: string
   hook?: boolean
   mcp?: boolean
@@ -215,12 +242,12 @@ for (const entry of cases)
               const sessions = yield* Session.Service
               const prompt = yield* SessionPrompt.Service
               const session = yield* sessions.create({ title: "Failure cascade" })
-              const statuses: string[] = []
-              if ("timeout" in entry.first.args) {
+              const metrics: z.infer<typeof Metrics.ToolCall.properties>[] = []
+              if (entry.first.name === "bash") {
                 const bus = yield* Bus.Service
                 const off = yield* bus.subscribeCallback(Metrics.ToolCall, ({ properties }) => {
                   if (properties.sessionID === session.id && properties.tool_name === "bash")
-                    statuses.push(properties.tool_call_status)
+                    metrics.push(properties)
                 })
                 yield* Effect.addFinalizer(() => Effect.sync(off))
               }
@@ -254,10 +281,17 @@ for (const entry of cases)
                   exit: 124,
                 })
                 expect(original).toContain("started")
-                expect(statuses).toEqual(["error"])
-              } else if (entry.first.name === "bash") {
+                expect(metrics).toHaveLength(1)
+                expect(metrics[0]).toMatchObject({ tool_call_status: "error", bash_exit_code: 124, bash_timed_out: true })
+              } else if ("exit" in entry) {
                 expect(first.state.status).toBe("completed")
-                if (first.state.status === "completed") expect(first.state.metadata.exit).toBe(7)
+                if (first.state.status === "completed") expect(first.state.metadata.exit).toBe(entry.exit)
+                expect(metrics).toHaveLength(1)
+                expect(metrics[0]).toMatchObject({
+                  tool_call_status: entry.exit === 0 ? "success" : "error",
+                  bash_exit_code: entry.exit,
+                  bash_timed_out: false,
+                })
               }
               expect(yield* Effect.promise(() => Bun.file(path.join(dir, "marker.txt")).exists())).toBe(entry.runs)
               expect(following.state.status).toBe(entry.runs ? "completed" : "error")
@@ -275,7 +309,19 @@ for (const entry of cases)
               expect(result.info.role === "assistant" && result.info.error).toBeUndefined()
               expect(result.parts.some((part) => part.type === "text" && part.text === "Recovered")).toBe(true)
               expect(server.captures).toHaveLength(3)
-              expect(JSON.stringify(server.captures[1].messages)).toContain(entry.error)
+              const messages = server.captures[1].messages
+              if ("exit" in entry) {
+                const body = entry.exit === 1 ? "" : entry.error
+                expect(messages.find((message) => message.role === "tool")?.content).toBe(
+                  `${body}\n\nTool metadata: {'returncode': ${entry.exit}}`,
+                )
+                expect(original).not.toContain("Tool metadata:")
+              } else {
+                expect(JSON.stringify(messages)).toContain(entry.error)
+                if ("timeout" in entry.first.args) {
+                  expect(JSON.stringify(messages)).toContain("Tool metadata: {'returncode': 124, 'reason': 'pod_timeout', 'timeout': 0.5}")
+                }
+              }
               if (!entry.runs) expect(JSON.stringify(server.captures[1].messages)).toContain(cancelled)
             }),
           {

@@ -220,6 +220,8 @@ export type EventMetricsToolCall = {
     output_bytes: number
     tool_call_id: string
     tool_call_status: "success" | "error" | "cancelled"
+    bash_exit_code?: number
+    bash_timed_out?: boolean
   }
 }
 

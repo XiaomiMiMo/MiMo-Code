@@ -2007,9 +2007,9 @@ NOTE: At any point in time through this workflow you should feel free to ask the
                   output,
                 )
                 // These tools report failures as structured results rather than throwing.
-                if (item.id === "bash" && typeof output.metadata.exit === "number" && output.metadata.exit !== 0) {
-                  gate.fail(gateTool)
-                }
+                const commandFailed =
+                  item.id === "bash" && typeof output.metadata.exit === "number" && output.metadata.exit !== 0
+                if (commandFailed) gate.fail(gateTool)
                 if (item.id === "workflow" && args.operation === "run" && output.metadata.status === "failed") {
                   gate.fail(gateTool)
                 }
@@ -2027,7 +2027,8 @@ NOTE: At any point in time through this workflow you should feel free to ask the
                     input_bytes: Metrics.jsonByteLength(beforeOutput.args),
                     output_bytes: Buffer.byteLength(output.output ?? "", "utf8"),
                     tool_call_id: options.toolCallId,
-                    tool_call_status: "success",
+                    tool_call_status: commandFailed ? "error" : "success",
+                    ...Metrics.bashExit(item.id, output.metadata),
                   })
                   .pipe(Effect.ignore)
                 if (options.abortSignal?.aborted) {

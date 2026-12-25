@@ -835,6 +835,7 @@ export const layer: Layer.Layer<
                 output_bytes: 0,
                 tool_call_id: value.toolCallId,
                 tool_call_status: "error",
+                ...Metrics.bashExit(value.toolName, getToolResultMetadata(value.error)),
               })
               .pipe(Effect.ignore)
             return
