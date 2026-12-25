@@ -8,6 +8,9 @@ locally and answer directly when you already have the information.
 The only exception is `run`, which blocks for an inline result. Use it only for a tiny
 lookup needed for your very next decision. If unsure, use `spawn`.
 
+Wrap each action in an `operation` object. Always use IDs returned by previous calls,
+except for the fixed destination `main`.
+
 Subagents report via their final response. If Actor is available to a subagent,
 its only allowed action is `send` with `to_actor_id: "main"`.
 
@@ -45,16 +48,3 @@ its only allowed action is `send` with `to_actor_id: "main"`.
 - Use `cancel` to stop work and `status` to confirm exit.
 - For persistent peers, use `send` and `status`. A successful peer turn won't resolve
   `wait`, which times out after 10 minutes by default.
-
-## Examples
-
-Wrap each action in an `operation` object. These independent calls can run in parallel
-(assume the Task tool returned T4 for the review):
-
-{"operation":{"action":"spawn","subagent_type":"explore","description":"Find parser callers","prompt":"List callers of parse() in src/ with file and line."}}
-{"operation":{"action":"spawn","subagent_type":"general","description":"Review parser compliance","prompt":"Compare src/parser.ts with docs/spec.md. Report gaps only.","task_id":"T4"}}
-{"operation":{"action":"spawn","subagent_type":"explore","description":"Check recovery coverage","prompt":"List untested error paths in src/parser.ts using tests/parser.test.ts."}}
-
-Follow up using the actor ID returned by the first call:
-
-{"operation":{"action":"send","to_actor_id":"explore-1","content":"Which callers handle parse errors?"}}
