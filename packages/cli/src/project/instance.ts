@@ -683,7 +683,13 @@ export const Instance = {
         const current = cache.get(directory)
         if (!current) {
           const stale = gates.get(directory)
-          if (stale) cleanupGate(directory, stale)
+          if (stale && stale.requests === 0 && stale.executions === 0 && !stale.closing) {
+            stale.pending = false
+            stale.evicting = false
+            stale.failed = false
+            stale.applied = stale.requested
+            cleanupGate(directory, stale)
+          }
           continue
         }
         const state = gate(directory)
@@ -693,44 +699,58 @@ export const Instance = {
           state.closingEvicting = false
           closing = existingClosing
         } else {
+          const generation = state.requested
+          state.pending = false
+          state.evicting = false
           state.failed = false
-          closing = disposeCached(directory, current)
-          state.closing = closing
-          state.closingEvicting = false
-          // Only clear `state.closing` when `disposeCached` actually settles so a quiesce
-          // timeout cannot allow concurrent re-entry or double-disposal while cleanup is still running.
-          void closing.then(
+          const rawClosing = disposeCached(directory, current)
+          // Single source of truth for settlement: both normal completion and post-timeout late
+          // settlement update gate state identically (matching schedule()), preventing stranded
+          // pending/orphan gates on timeout (B1) and preserving failed fail-closed semantics (B2).
+          closing = rawClosing.then(
             () => {
+              state.applied = Math.max(state.applied, generation)
+              state.failed = false
               if (state.closing === closing) {
                 state.closing = undefined
                 state.closingEvicting = false
               }
+              schedule(directory)
               cleanupGate(directory, state)
               notifyDrain()
             },
-            () => {
+            (error) => {
+              Log.Default.warn("instance dispose failed during quiesce", { directory, error })
               if (state.closing === closing) {
                 state.closing = undefined
                 state.closingEvicting = false
               }
+              state.pending = true
+              state.failed = true
               evictOverflow()
               ensureSweepTimer()
-              cleanupGate(directory, state)
               notifyDrain()
+              throw error
             },
           )
+          // Prevent unhandledRejection if `withTimeout` times out before `closing` rejects.
+          void closing.catch(() => {})
+          state.closing = closing
+          state.closingEvicting = false
         }
         const remaining = Math.max(100, deadline - Date.now())
         await withTimeout(closing, remaining)
-        state.pending = false
-        state.failed = false
-        state.applied = state.requested
-        if (state.closing === closing) {
-          state.closing = undefined
-          state.closingEvicting = false
+        if (existingClosing) {
+          state.pending = false
+          state.failed = false
+          state.applied = state.requested
+          if (state.closing === closing) {
+            state.closing = undefined
+            state.closingEvicting = false
+          }
+          cleanupGate(directory, state)
+          notifyDrain()
         }
-        cleanupGate(directory, state)
-        notifyDrain()
       }
       if ([...gates.values()].some((state) => state.requests > 0 || state.executions > 0)) {
         throw new Error("engine instances became busy during quiesce")

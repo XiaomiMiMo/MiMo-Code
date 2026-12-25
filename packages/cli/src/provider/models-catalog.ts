@@ -58,6 +58,7 @@ export function createCatalog(options: {
   explicit?: string
   snapshot: () => Promise<unknown>
   fetch: () => Promise<Response>
+  readFile?: (file: string, encoding: "utf8") => Promise<string>
   disabled?: () => boolean
   lock?: (run: () => Promise<void>) => Promise<void>
   onError?: (error: unknown) => void
@@ -71,8 +72,9 @@ export function createCatalog(options: {
   let queuedForce = false
   let timer: ReturnType<typeof setInterval> | undefined
   const listeners = new Set<() => void>()
+  const readText = options.readFile ?? readFile
   const readCache = (file: string) =>
-    readFile(file, "utf8")
+    readText(file, "utf8")
       .then(JSON.parse)
       .then((value) => validateCatalog(value))
       .catch(() => undefined)

@@ -465,36 +465,65 @@ test("getReadonly returns deeply frozen shared reference and increments generati
 
 test("[M2] stale concurrent load after reset never overwrites a newer publish", () =>
   fixture(async (cache) => {
-    const gate = Promise.withResolvers<void>()
-    let snapshotCalls = 0
-    let fetchName = "V2-Fresh"
+    const fetchStarted = Promise.withResolvers<void>()
+    const releaseFetch = Promise.withResolvers<void>()
+    const loadReadStarted = Promise.withResolvers<void>()
+    const releaseLoadRead = Promise.withResolvers<void>()
+    let pauseNextRead = false
+    let fetchCount = 0
+
     const catalog = createCatalog({
       cache,
-      snapshot: async () => {
-        snapshotCalls++
-        if (snapshotCalls === 1) await gate.promise
-        return baseline
+      snapshot: async () => baseline,
+      readFile: async (file, encoding) => {
+        const raw = await readFile(file, encoding)
+        if (pauseNextRead) {
+          pauseNextRead = false
+          loadReadStarted.resolve()
+          await releaseLoadRead.promise
+        }
+        return raw
       },
-      fetch: async () => Response.json({ native: { ...baseline.native, name: fetchName } }),
+      fetch: async () => {
+        fetchCount++
+        if (fetchCount === 1) {
+          return Response.json({ native: { ...baseline.native, name: "V1-Disk" } })
+        }
+        fetchStarted.resolve()
+        await releaseFetch.promise
+        return Response.json({ native: { ...baseline.native, name: "V2-Fresh" } })
+      },
     })
 
-    // Start an initial load that blocks on snapshot, then race a refresh(true) publish.
-    const slowLoad = catalog.getReadonly()
-    // Wait a tick so slowLoad is suspended inside snapshot(), then release it only after refresh finishes.
-    await Bun.sleep(10)
-    gate.resolve()
-    await slowLoad
-
-    // Simulate reset + concurrent load vs publish: write V2 via refresh while load settles.
+    // Seed disk cache and memory with V1.
     await catalog.refresh(true)
-    const afterV2 = await catalog.getReadonly()
-    expect(afterV2.catalog.native.name).toBe("V2-Fresh")
+    const initial = await catalog.getReadonly()
+    expect(initial.catalog.native.name).toBe("V1-Disk")
 
-    // Verify reset() + concurrent refresh(true) + getReadonly() converges on the fresh V3 catalog.
-    fetchName = "V3-Newer"
+    // Start refresh #2 (V2) and pause inside fetch() AFTER update()'s await load() has already completed.
+    const refreshV2 = catalog.refresh(true)
+    await fetchStarted.promise
+
+    // Reset catalog (resetGeneration=1, current=undefined) and start a concurrent load2 that reads V1 from disk,
+    // then pauses BEFORE settling `current`.
     catalog.reset()
-    const [rLoad, _rRefresh] = await Promise.all([catalog.getReadonly(), catalog.refresh(true)])
-    const finalView = await catalog.getReadonly()
-    expect(finalView.catalog.native.name).toBe("V3-Newer")
-    expect(rLoad.catalog.native.name === "V2-Fresh" || rLoad.catalog.native.name === "V3-Newer").toBe(true)
+    pauseNextRead = true
+    const staleLoad = catalog.getReadonly()
+    await loadReadStarted.promise
+
+    // Now let refresh #2 write V2 to disk and call publish(V2) under the SAME resetGeneration=1.
+    releaseFetch.resolve()
+    await refreshV2
+    const afterPublish = await catalog.getReadonly()
+    expect(afterPublish.catalog.native.name).toBe("V2-Fresh")
+
+    // Finally let stale load2 (holding V1 in memory, gen === resetGeneration) settle.
+    // Because `current` is already populated with V2, load2 MUST NOT overwrite `current` or bump generation.
+    releaseLoadRead.resolve()
+    const loadResult = await staleLoad
+    const afterStaleSettle = await catalog.getReadonly()
+    expect(afterStaleSettle.catalog.native.name).toBe("V2-Fresh")
+    expect(afterStaleSettle.catalog).toBe(afterPublish.catalog)
+    expect(afterStaleSettle.generation).toBe(afterPublish.generation)
+    expect(loadResult.catalog.native.name).toBe("V2-Fresh")
   }))

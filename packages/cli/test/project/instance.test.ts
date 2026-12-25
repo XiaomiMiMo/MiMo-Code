@@ -411,3 +411,93 @@ test("[S2 / L2d-reload / L2d-disposeFail] quiesce blocks competing disposeDirect
     await Instance.disposeAll()
   }
 })
+
+test("[B1 / B2] quiesce post-timeout settlement clears pending/orphan gate cleanly and quiesce dispose rejection preserves fail-closed S7", async () => {
+  await using d1 = await tmpdir()
+
+  // B1: quiesce() times out while disposeCached is running; a post-timeout disposeDirectory() bumps
+  // requested/pending and reuses state.closing; late fulfillment settles applied/pending cleanly with
+  // zero orphan gate and without spuriously disposing the next provide().
+  await Instance.provide({ directory: d1.path, fn: () => undefined })
+  let disposals = 0
+  let holdFirst = true
+  const started = Promise.withResolvers<void>()
+  const release = Promise.withResolvers<void>()
+  const unregisterB1 = registerDisposer(async (directory) => {
+    if (directory !== d1.path) return
+    disposals++
+    if (holdFirst) {
+      holdFirst = false
+      started.resolve()
+      await release.promise
+    }
+  })
+  try {
+    const q = Instance.quiesce({ timeoutMs: 80 })
+    await started.promise
+    await expect(q).rejects.toThrow(/timed out/i)
+
+    // Post-timeout disposeDirectory while quiesce's disposeCached is still in flight.
+    const concurrentDispose = Instance.disposeDirectory(d1.path)
+    release.resolve()
+    await concurrentDispose
+
+    expect(Instance.stats()).toEqual({ cached: 0, gates: 0 })
+    expect(Instance.refreshStatus().state).toBe("applied")
+    expect(Instance.refreshStatus(d1.path).state).toBe("applied")
+    expect(await Instance.updateIdle(async () => {})).toBe(true)
+
+    // Next provide() must stay cached (not spuriously disposed on leave()).
+    await Instance.provide({ directory: d1.path, fn: () => undefined })
+    expect(Instance.stats()).toEqual({ cached: 1, gates: 1 })
+    expect(disposals).toBe(1)
+  } finally {
+    release.resolve()
+    Instance.resumeAdmission()
+    unregisterB1()
+    await Instance.disposeAll()
+  }
+
+  // B2: quiesce() disposal failure keeps provide() and claim() blocked (S7) until a later dispose succeeds.
+  await Instance.provide({ directory: d1.path, fn: () => undefined })
+  let failOnce = true
+  const unregisterB2 = registerDisposer(async (directory) => {
+    if (directory !== d1.path) return
+    if (failOnce) {
+      failOnce = false
+      throw new Error("quiesce disposer boom")
+    }
+  })
+  try {
+    await expect(Instance.quiesce({ timeoutMs: 2000 })).rejects.toThrow("Instance disposal failed")
+    await expect(Instance.provide({ directory: d1.path, fn: () => undefined })).rejects.toThrow("Instance busy")
+    expect(() => Instance.claim(d1.path)).toThrow("Instance busy")
+    expect(Instance.refreshStatus(d1.path).state).toBe("pending")
+
+    // Explicit dispose retries and clears failed state cleanly.
+    await Instance.disposeDirectory(d1.path)
+    expect(Instance.stats()).toEqual({ cached: 0, gates: 0 })
+    expect(Instance.refreshStatus(d1.path).state).toBe("applied")
+  } finally {
+    Instance.resumeAdmission()
+    unregisterB2()
+  }
+
+  // Note #2: reload() boot failure leaves a failed gate with no cache entry; quiesce() cleans it up.
+  await Instance.provide({ directory: d1.path, fn: () => undefined })
+  await expect(
+    Instance.reload({
+      directory: d1.path,
+      init: async () => {
+        throw new Error("reload boot boom")
+      },
+    }),
+  ).rejects.toThrow("reload boot boom")
+  expect(Instance.stats()).toEqual({ cached: 0, gates: 1 })
+  await Instance.quiesce({ timeoutMs: 2000 })
+  try {
+    expect(Instance.stats()).toEqual({ cached: 0, gates: 0 })
+  } finally {
+    Instance.resumeAdmission()
+  }
+})
