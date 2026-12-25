@@ -44,7 +44,6 @@ import {
   type Tool as AITool,
   type ModelMessage,
   tool,
-  jsonSchema,
   type ToolExecutionOptions,
   asSchema,
   generateText,
@@ -164,7 +163,7 @@ import { Shell } from "@/shell/shell"
 import { AppFileSystem } from "@mimo-ai/shared/filesystem"
 import { Truncate } from "@/tool"
 import { decodeDataUrl } from "@/util/data-url"
-import { Process } from "@/util"
+import { Process, ToolCompat } from "@/util"
 import { Cause, Deferred, Effect, Exit, Fiber, Layer, Option, Scope, Context } from "effect"
 import { EffectLogger } from "@/effect"
 import { InstanceState } from "@/effect"
@@ -1880,8 +1879,11 @@ NOTE: At any point in time through this workflow you should feel free to ask the
                 title: val.title,
                 metadata: val.metadata,
                 status: "running",
-                input: args,
-                time: { start: Date.now() },
+                input:
+                  match.state.status === "running"
+                    ? match.state.input
+                    : ToolCompat.coerceToolInputRecord(args),
+                time: { start: match.state.status === "running" ? match.state.time.start : Date.now() },
               },
             }
           }),
@@ -1920,7 +1922,7 @@ NOTE: At any point in time through this workflow you should feel free to ask the
         input.processor.registerTool(item.id)
         tools[item.id] = tool({
           description: item.description,
-          inputSchema: jsonSchema(schema),
+          inputSchema: ToolCompat.toolJsonSchema(schema),
           execute(args, options) {
             // Invalid arguments never receive the read/search failure exemption.
             const gateTool =
@@ -2069,7 +2071,7 @@ NOTE: At any point in time through this workflow you should feel free to ask the
 
         const schema = yield* Effect.promise(() => Promise.resolve(asSchema(item.inputSchema).jsonSchema))
         const transformed = ProviderTransform.schema(input.model, schema)
-        item.inputSchema = jsonSchema(transformed)
+        item.inputSchema = ToolCompat.toolJsonSchema(transformed)
         const available =
           input.tools?.[key] !== false &&
           !disabledMcpTools.has(key) &&
@@ -2347,10 +2349,24 @@ NOTE: At any point in time through this workflow you should feel free to ask the
         input.processor.registerTool(MCP_TOOL_USE_ID)
         tools[MCP_TOOL_USE_ID] = tool({
           description: MCP_TOOL_USE_DESCRIPTION,
-          inputSchema: jsonSchema(ProviderTransform.schema(input.model, z.toJSONSchema(McpToolUseParameters))),
+          inputSchema: ToolCompat.toolJsonSchema(ProviderTransform.schema(input.model, z.toJSONSchema(McpToolUseParameters))),
           execute(args: z.infer<typeof McpToolUseParameters>, options) {
+            if (typeof args.name !== "string" || !args.name) {
+              return run.promise(
+                input.processor.executeTool(
+                  MCP_TOOL_USE_ID,
+                  options.toolCallId,
+                  Effect.fail(
+                    new RecoverableError(
+                      `Invalid arguments for the ${MCP_TOOL_USE_ID} tool: "name" must be a non-empty string.`,
+                    ),
+                  ),
+                  { signal: options.abortSignal },
+                ),
+              )
+            }
             const dispatch = mcpDispatch.get(args.name)
-            if (dispatch) return dispatch(args.arguments ?? {}, options)
+            if (dispatch) return dispatch(args.arguments === undefined ? {} : args.arguments, options)
             return run.promise(
               input.processor.executeTool(
                 MCP_TOOL_USE_ID,
@@ -8200,7 +8216,7 @@ export function createStructuredOutputTool(input: {
 
   return tool({
     description: STRUCTURED_OUTPUT_DESCRIPTION,
-    inputSchema: jsonSchema(toolSchema as JSONSchema7),
+    inputSchema: ToolCompat.toolJsonSchema(toolSchema as JSONSchema7),
     async execute(args) {
       // AI SDK validates args against inputSchema before calling execute()
       const accepted = input.onSuccess(args)

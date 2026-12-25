@@ -7,7 +7,7 @@ import { Log } from "@/util"
 import { errorMessage } from "@/util/error"
 import { Context, Duration, Effect, Layer, Record, Cause } from "effect"
 import * as Stream from "effect/Stream"
-import { streamText, wrapLanguageModel, type ModelMessage, type Tool, tool, jsonSchema, NoSuchToolError } from "ai"
+import { streamText, wrapLanguageModel, type ModelMessage, type Tool, tool, NoSuchToolError } from "ai"
 import { mergeDeep, pipe } from "remeda"
 import { GitLabWorkflowLanguageModel } from "gitlab-ai-provider"
 import { ProviderTransform } from "@/provider"
@@ -585,7 +585,7 @@ const live: Layer.Layer<
       ) {
         tools["_noop"] = tool({
           description: "Do not call this tool. It exists only for API compatibility and must never be invoked.",
-          inputSchema: jsonSchema({
+          inputSchema: ToolCompat.toolJsonSchema({
             type: "object",
             properties: {
               reason: { type: "string", description: "Unused" },
@@ -614,7 +614,15 @@ const live: Layer.Layer<
           }
           try {
             const schema = await Promise.resolve(asSchema(t.inputSchema).jsonSchema)
-            const args = ToolCompat.normalizeInput(ToolCompat.parseToolInput(argsJson), schema)
+            const parsed = ToolCompat.parseToolInput(argsJson)
+            if (ToolCompat.hasForbiddenPrototypeKey(parsed)) {
+              return { result: "", error: "Tool input contains a forbidden prototype property" }
+            }
+            const args = ToolCompat.normalizeInput(parsed, schema)
+            if (ToolCompat.schemaExpectsObject(schema)) {
+              const checked = ToolCompat.validateObjectToolInput(args)
+              if (!checked.success) return { result: "", error: checked.error.message }
+            }
             const result = await t.execute!(args, {
               toolCallId: _requestID,
               messages: input.messages,
@@ -760,6 +768,7 @@ const live: Layer.Layer<
               input: repaired.input,
             }
           }
+          if (!tools["invalid"]) return null
           return {
             ...failed.toolCall,
             input: JSON.stringify({

@@ -1,5 +1,115 @@
 import type { JSONSchema7 } from "@ai-sdk/provider"
-import { isRecord } from "./record"
+import { jsonSchema } from "ai"
+import { isPlainRecord, isRecord } from "./record"
+
+export function describeToolInputType(value: unknown): string {
+  if (value === null) return "null"
+  if (Array.isArray(value)) return "array"
+  if (typeof value === "object") {
+    const proto = Object.getPrototypeOf(value)
+    if (proto && proto !== Object.prototype) {
+      const ctor = (value as { constructor?: { name?: unknown } }).constructor
+      if (typeof ctor?.name === "string" && ctor.name) return ctor.name
+      return "non-plain object"
+    }
+    return "object"
+  }
+  return typeof value
+}
+
+export function schemaExpectsObject(schema: JSONSchema7 | undefined): boolean {
+  if (!schema) return false
+  if (schema.type === "object") return true
+  if (Array.isArray(schema.type)) {
+    return schema.type.length === 1 && schema.type[0] === "object"
+  }
+  if (typeof schema.type === "string") return false
+  if (schema.enum !== undefined || schema.const !== undefined || schema.$ref !== undefined) {
+    return false
+  }
+  for (const key of ["anyOf", "oneOf"] as const) {
+    const branches = schema[key]
+    if (Array.isArray(branches) && branches.length > 0) {
+      return branches.every((branch) => isRecord(branch) && schemaExpectsObject(branch as JSONSchema7))
+    }
+  }
+  if (Array.isArray(schema.allOf) && schema.allOf.length > 0) {
+    if (schema.allOf.some((branch) => isRecord(branch) && schemaExpectsObject(branch as JSONSchema7))) {
+      return true
+    }
+  }
+  return (
+    schema.properties !== undefined ||
+    schema.additionalProperties !== undefined ||
+    schema.patternProperties !== undefined ||
+    schema.required !== undefined
+  )
+}
+
+export function validateObjectToolInput(
+  value: unknown,
+): { success: true; value: Record<string, unknown> } | { success: false; error: Error } {
+  if (isPlainRecord(value)) return { success: true, value }
+  return {
+    success: false,
+    error: new Error(`Expected JSON object for tool input, received ${describeToolInputType(value)}`),
+  }
+}
+
+export function toolJsonSchema<T = unknown>(schema: JSONSchema7) {
+  return schemaExpectsObject(schema)
+    ? jsonSchema<T>(schema, {
+        validate: validateObjectToolInput as (
+          value: unknown,
+        ) => { success: true; value: T } | { success: false; error: Error },
+      })
+    : jsonSchema<T>(schema)
+}
+
+export function coerceToolInputRecord(input: unknown): Record<string, unknown> {
+  if (isPlainRecord(input)) return input
+  if (input === undefined) return {}
+  if (typeof input === "string" || typeof input === "boolean" || input === null) {
+    return { raw: input }
+  }
+  if (typeof input === "number") {
+    return { raw: Number.isFinite(input) ? input : String(input) }
+  }
+  if (Array.isArray(input)) {
+    return { raw: input }
+  }
+  if (typeof input === "bigint" || typeof input === "symbol" || typeof input === "function") {
+    return { raw: String(input) }
+  }
+  return { raw: Object.prototype.toString.call(input) }
+}
+
+function setOwnProperty(target: Record<string, unknown>, key: string, value: unknown): void {
+  Object.defineProperty(target, key, {
+    value,
+    writable: true,
+    enumerable: true,
+    configurable: true,
+  })
+}
+
+export function hasForbiddenPrototypeKey(value: unknown, seen = new Set<unknown>()): boolean {
+  if (!value || typeof value !== "object") return false
+  if (seen.has(value)) return false
+  seen.add(value)
+  if (Array.isArray(value)) {
+    return value.some((item) => hasForbiddenPrototypeKey(item, seen))
+  }
+  if (Object.hasOwn(value, "__proto__")) return true
+  if (Object.hasOwn(value, "constructor")) {
+    const ctor = (value as Record<string, unknown>).constructor
+    if (ctor && typeof ctor === "object" && Object.hasOwn(ctor, "prototype")) return true
+  }
+  for (const entry of Object.values(value)) {
+    if (hasForbiddenPrototypeKey(entry, seen)) return true
+  }
+  return false
+}
 
 /**
  * Collapse PascalCase, camelCase, snake_case, and kebab-case to one comparable
@@ -66,21 +176,23 @@ export function normalizeInput(input: unknown, schema: JSONSchema7): unknown {
 
   // Pass 1: exact matches always win over aliases regardless of iteration order.
   for (const [key, value] of Object.entries(input)) {
+    if (key === "__proto__") continue
     if (!propertyKeySet.has(key)) continue
-    normalized[key] = normalizeValue(value, childSchemaFor(key))
+    setOwnProperty(normalized, key, normalizeValue(value, childSchemaFor(key)))
     exactKeys.add(key)
   }
 
   // Pass 2: alias keys only fill slots not claimed by an exact match.
   for (const [key, value] of Object.entries(input)) {
+    if (key === "__proto__") continue
     if (propertyKeySet.has(key)) continue
     const resolvedKey = byCanonical.get(canonical(key))
     if (resolvedKey) {
-      if (exactKeys.has(resolvedKey) || resolvedKey in normalized) continue
-      normalized[resolvedKey] = normalizeValue(value, childSchemaFor(resolvedKey))
+      if (exactKeys.has(resolvedKey) || Object.hasOwn(normalized, resolvedKey)) continue
+      setOwnProperty(normalized, resolvedKey, normalizeValue(value, childSchemaFor(resolvedKey)))
       continue
     }
-    normalized[key] = value
+    setOwnProperty(normalized, key, value)
   }
 
   // Recurse into combinator branches (allOf/anyOf/oneOf) so nested properties
@@ -191,6 +303,7 @@ export async function repairToolCall(input: RepairToolCallInput): Promise<Repair
 
   const schema = await Promise.resolve(input.getSchema(input.toolName))
   const parsed = parseToolInput(input.input)
+  if (hasForbiddenPrototypeKey(parsed)) return undefined
   const codeSchema = isRecord(schema.properties) ? schema.properties.code : undefined
   if (
     input.toolName === "exec" &&
@@ -204,6 +317,7 @@ export async function repairToolCall(input: RepairToolCallInput): Promise<Repair
     }
   }
   const normalized = normalizeInput(parsed, schema)
+  if (schemaExpectsObject(schema) && !isPlainRecord(normalized)) return undefined
   const repairedInput = stringifyToolInput(normalized)
 
   if (repairedInput === input.input) return undefined

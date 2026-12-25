@@ -1,5 +1,5 @@
 import { Effect } from "effect"
-import { tool, jsonSchema, type Tool as AITool } from "ai"
+import { tool, type Tool as AITool } from "ai"
 import z from "zod"
 import { MessageV2 } from "./message-v2"
 import type { SessionID } from "./schema"
@@ -8,6 +8,7 @@ import type { Provider } from "../provider"
 import { LLM } from "./llm"
 import { ToolRegistry } from "../tool"
 import { ProviderTransform } from "../provider"
+import { ToolCompat } from "../util"
 import type { PromptConfig } from "./session"
 
 /**
@@ -104,7 +105,7 @@ export const buildLLMRequestPrefix = Effect.fn("Session.buildLLMRequestPrefix")(
     const schema = ProviderTransform.schema(input.model, z.toJSONSchema(item.parameters))
     tools[item.id] = tool({
       description: item.description,
-      inputSchema: jsonSchema(schema),
+      inputSchema: ToolCompat.toolJsonSchema(schema),
     })
   }
 

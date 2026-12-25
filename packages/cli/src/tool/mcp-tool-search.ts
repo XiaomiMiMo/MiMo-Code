@@ -3,6 +3,7 @@ import type { JSONObject } from "@ai-sdk/provider"
 import { Effect } from "effect"
 import z from "zod"
 import { Token } from "../util"
+import { isPlainRecord } from "../util/record"
 import * as Tool from "./tool"
 
 export const MCP_TOOL_SEARCH_ID = "mcp_tool_search"
@@ -633,7 +634,7 @@ export const McpToolUseParameters = z.object({
  * problem, or undefined when the call may proceed.
  */
 export function checkMcpToolArguments(entry: McpToolSearchEntry, args: unknown) {
-  if (!args || typeof args !== "object" || Array.isArray(args)) {
+  if (!isPlainRecord(args)) {
     return `arguments for "${entry.name}" must be an object`
   }
   const required = Array.isArray(entry.parameters.required)

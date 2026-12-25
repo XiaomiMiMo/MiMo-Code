@@ -7,7 +7,7 @@ import { readFile } from "fs/promises"
 import { Slug } from "@mimo-ai/shared/util/slug"
 import { Glob } from "@mimo-ai/shared/util/glob"
 import { Global } from "../global"
-import { Log, Filesystem } from "../util"
+import { Log, Filesystem, ToolCompat } from "../util"
 import { Database, eq, and, inArray } from "../storage"
 import { ProjectTable } from "../project/project.sql"
 import { ProjectID } from "../project/schema"
@@ -38,13 +38,12 @@ function resolveProject(cwd: string): { id: ProjectID; worktree: string; vcs: st
 function parseArguments(raw: unknown): Record<string, unknown> {
   if (typeof raw === "string") {
     try {
-      return JSON.parse(raw) as Record<string, unknown>
+      return ToolCompat.coerceToolInputRecord(JSON.parse(raw))
     } catch {
       return { raw }
     }
   }
-  if (raw && typeof raw === "object") return raw as Record<string, unknown>
-  return {}
+  return ToolCompat.coerceToolInputRecord(raw)
 }
 
 export function parse(text: string, sessionId: SessionID) {

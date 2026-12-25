@@ -1,9 +1,10 @@
 import { createHash } from "node:crypto"
 import type { Tool as AITool } from "ai"
-import { jsonSchema, tool } from "ai"
+import { tool } from "ai"
 import { asSchema } from "@ai-sdk/provider-utils"
 import { Effect } from "effect"
 import { and, Database, eq } from "@/storage"
+import { ToolCompat } from "@/util"
 import type { Permission } from "@/permission"
 import type { MessageID, SessionID } from "./schema"
 import { SessionPrefixSnapshotTable, type SessionPrefixToolSnapshot } from "./session.sql"
@@ -84,7 +85,7 @@ export function restoreTools(items: SessionPrefixToolSnapshot[]) {
       item.name,
       tool({
         description: item.description,
-        inputSchema: jsonSchema(item.input_schema),
+        inputSchema: ToolCompat.toolJsonSchema(item.input_schema),
       }),
     ]),
   )
