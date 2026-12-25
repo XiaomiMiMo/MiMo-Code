@@ -25,6 +25,7 @@ import { mediaToolKind } from "@/tool/media-kind"
 import { Database, and, eq, inArray } from "@/storage"
 import { InboxTable } from "@/inbox/inbox.sql"
 import { isBoundaryUser } from "./tail-digest"
+import { AttachmentBlob } from "./attachment-blob"
 
 const log = Log.create({ service: "session.compaction" })
 
@@ -172,7 +173,8 @@ export function shrinkLargeToolResults(messages: MessageV2.WithParts[]) {
       info: message.info,
       parts: message.parts.map((part) => {
         if (part.type !== "tool" || part.state.status !== "completed") return part
-        const tokens = Token.estimate(part.state.output)
+        const blobBytes = AttachmentBlob.blobByteSize(part.state.output)
+        const tokens = blobBytes !== undefined ? Math.round(blobBytes / 4) : Token.estimate(part.state.output)
         if (tokens <= COMPACTION_TOOL_RESULT_LIMIT) return part
         return {
           ...part,

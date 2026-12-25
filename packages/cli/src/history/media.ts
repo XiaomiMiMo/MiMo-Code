@@ -119,7 +119,11 @@ export function detail(data: Data, collect = true) {
     data.type === "text" || data.type === "reasoning"
       ? clean(data.text ?? "")
       : data.type === "tool"
-        ? `tool: ${clean(data.tool ?? "")}\ninput: ${json(data.state?.input ?? {})}\noutput: ${json(data.state?.output ?? "")}\nerror: ${clean(data.state?.error ?? "")}`
+        ? `tool: ${clean(data.tool ?? "")}\ninput: ${json(data.state?.input ?? {})}\noutput: ${json(
+            typeof data.state?.output === "string" && AttachmentBlob.isBlobUrl(data.state.output)
+              ? (AttachmentBlob.readText(data.state.output) ?? AttachmentBlob.MISSING_TOOL_OUTPUT_TEXT)
+              : (data.state?.output ?? ""),
+          )}\nerror: ${clean(data.state?.error ?? "")}`
         : data.type === "file"
           ? json({
               type: data.type,

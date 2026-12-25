@@ -11,6 +11,15 @@ const ttl = 5 * 60 * 1000
 function object(value: unknown): value is Record<string, unknown> {
   return typeof value === "object" && value !== null && !Array.isArray(value)
 }
+
+function deepFreeze<T>(value: T): T {
+  if (typeof value !== "object" || value === null || Object.isFrozen(value)) return value
+  Object.freeze(value)
+  for (const key of Object.keys(value)) {
+    deepFreeze((value as Record<string, unknown>)[key])
+  }
+  return value
+}
 /** Same-source field overlay: missing fields inherit, arrays and false/zero replace. */
 function merge(base: unknown, overlay: unknown): unknown {
   if (!object(base) || !object(overlay)) return structuredClone(overlay)
@@ -53,9 +62,10 @@ export function createCatalog(options: {
   lock?: (run: () => Promise<void>) => Promise<void>
   onError?: (error: unknown) => void
 }) {
-  let current: Catalog | undefined
-  let loading: Promise<Catalog> | undefined
-  let generation = 0
+  let current: Readonly<Catalog> | undefined
+  let loading: Promise<Readonly<Catalog>> | undefined
+  let resetGeneration = 0
+  let contentGeneration = 0
   let flight: Promise<void> | undefined
   let flightForce = false
   let queuedForce = false
@@ -86,19 +96,23 @@ export function createCatalog(options: {
     if (!authoritative) return structuredClone(await snapshot)
     return overlayEntities(await snapshot, authoritative)
   }
-  async function load() {
+  async function load(): Promise<Readonly<Catalog>> {
     if (current) return current
     if (loading) return loading
-    const gen = generation
+    const gen = resetGeneration
     const promise = (async () => {
       const explicit = await readExplicit()
       let next: Catalog
       if (explicit === "invalid") next = {}
       else if (explicit) next = structuredClone(explicit)
       else next = await compose(await readCache(options.cache))
+      const frozen = deepFreeze(next)
       // Discard settle after reset(); a newer load owns `current`.
-      if (gen === generation) current = next
-      return next
+      if (gen === resetGeneration) {
+        current = frozen
+        contentGeneration++
+      }
+      return frozen
     })()
     loading = promise
     try {
@@ -138,16 +152,17 @@ export function createCatalog(options: {
     await publish(next)
   }
   async function publish(cached?: Catalog) {
-    const gen = generation
+    const gen = resetGeneration
     let next: Catalog
     const explicit = await readExplicit()
     if (explicit === "invalid") next = {}
     else if (explicit) next = structuredClone(explicit)
     else next = await compose(cached ?? (await readCache(options.cache)))
     // reset() during await must not let this settle write back.
-    if (gen !== generation) return
+    if (gen !== resetGeneration) return
     if (isDeepStrictEqual(current, next)) return
-    current = next
+    current = deepFreeze(next)
+    contentGeneration++
     for (const listener of listeners) {
       try {
         listener()
@@ -197,12 +212,22 @@ export function createCatalog(options: {
   return {
     /** Local-only read. Each caller owns its copy (providers mutate shared entries). */
     async get(): Promise<Catalog> {
-      return structuredClone(await load())
+      return structuredClone(await load()) as Catalog
+    },
+    /** Local-only zero-copy read of the deeply frozen process-shared catalog with its monotonic generation. */
+    async getReadonly(): Promise<{ catalog: Readonly<Catalog>; generation: number }> {
+      if (current) return { catalog: current, generation: contentGeneration }
+      const loaded = await load()
+      return { catalog: loaded, generation: current === loaded ? contentGeneration : -1 }
+    },
+    generation() {
+      return contentGeneration
     },
     refresh,
     // Preserve the lifecycle owner and subscriptions when legacy callers reset local data.
     reset() {
-      generation++
+      resetGeneration++
+      contentGeneration++
       current = undefined
       loading = undefined
     },

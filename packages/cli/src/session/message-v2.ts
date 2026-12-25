@@ -1075,16 +1075,26 @@ export async function hydrateMedia(input: WithParts[], stripMedia?: boolean): Pr
   const output = input.map((message) => ({ ...message, parts: [...message.parts] }))
   const pending = output.flatMap((message) =>
     message.parts.flatMap((part, index) => {
-      if (part.type === "tool" && (stripMedia || (part.state.status === "completed" && part.state.time.compacted))) return []
+      if (part.type === "tool") {
+        if (part.state.status === "completed" && part.state.time.compacted) return []
+        if (stripMedia) {
+          if (part.state.status !== "completed" || !AttachmentBlob.isBlobUrl(part.state.output)) return []
+          return [{ parts: message.parts, index, media: false }]
+        }
+        return [{ parts: message.parts, index, media: true }]
+      }
       if (part.type === "file" && stripMedia && isMedia(part.mime)) return []
-      return [{ parts: message.parts, index }]
+      return [{ parts: message.parts, index, media: true }]
     }),
   )
   let next = 0
   const worker = async () => {
     while (next < pending.length) {
       const item = pending[next++]!
-      item.parts[item.index] = await AttachmentBlob.hydrateFilesAsync(item.parts[item.index]!)
+      item.parts[item.index] = await AttachmentBlob.hydrateFilesAsync(item.parts[item.index]!, undefined, {
+        media: item.media,
+        toolOutput: true,
+      })
     }
   }
   await Promise.all(Array.from({ length: Math.min(HYDRATE_CONCURRENCY, pending.length) }, worker))
@@ -1335,7 +1345,11 @@ export const toModelMessagesEffect = Effect.fnUntraced(function* (
         if (part.type === "tool") {
           toolNames.add(part.tool)
           if (part.state.status === "completed") {
-            const outputText = part.state.time.compacted ? "[Old tool result content cleared]" : part.state.output
+            const outputText = part.state.time.compacted
+              ? "[Old tool result content cleared]"
+              : AttachmentBlob.isBlobUrl(part.state.output)
+                ? AttachmentBlob.MISSING_TOOL_OUTPUT_TEXT
+                : part.state.output
             const attachments = part.state.time.compacted || options?.stripMedia ? [] : (part.state.attachments ?? [])
             const finalAttachments = routeAttachments({
               tool: part.tool,

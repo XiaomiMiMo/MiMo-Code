@@ -191,11 +191,11 @@ export default [
       }
     }
     // Single writer of part rows and of the published event: once the update is
-    // known to land, inline base64 tool-result media leave as a blob reference
-    // (user file parts stay inline, see AttachmentBlob.externalizePart), so neither
-    // the row nor any subscriber carries the bytes (session/attachment-blob.ts).
-    // Writing the blob here replaces writing the same bytes into the row as
-    // base64, so the write lock is held no longer than before.
+    // known to land, inline base64 media and large completed tool outputs leave
+    // as blob references (see AttachmentBlob.externalizePart), so neither the
+    // row nor any subscriber carries the full bytes (session/attachment-blob.ts).
+    // Writing the blob here replaces writing the same bytes into the row, so
+    // the write lock is held no longer than before.
     rest = AttachmentBlob.externalizePart(rest)
     data.part = { ...rest, id, messageID, sessionID }
 

@@ -44,6 +44,10 @@ const catalog = lazy(() => {
 export function get() {
   return catalog().get()
 }
+/** Local-only zero-copy read of the deeply frozen catalog and its generation. */
+export function getReadonly() {
+  return catalog().getReadonly()
+}
 /** Backward-compatible local data entry point. */
 export const Data = Object.assign(get, { reset: () => catalog().reset() })
 /**

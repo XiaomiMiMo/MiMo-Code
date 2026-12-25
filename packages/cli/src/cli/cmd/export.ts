@@ -199,13 +199,14 @@ export function captureExportData(sessionID: SessionID) {
     if (!row) throw new NotFoundError({ message: `Session not found: ${sessionID}` })
     return {
       info: Session.fromRow(row),
-      // Exports are portable: engine-stored media (session/attachment-blob.ts) go
-      // out inline as they were stored before, not as paths on this machine.
+      // Exports are portable: engine-stored media and large tool outputs
+      // (session/attachment-blob.ts) go out inline as they were stored before,
+      // not as paths or blob references on this machine.
       messages: Array.from(MessageV2.stream(sessionID, { agentID: "*" }))
         .reverse()
         .map((message) => ({
           ...message,
-          parts: message.parts.map((part) => AttachmentBlob.mapFiles(part, AttachmentBlob.hydrate)),
+          parts: message.parts.map((part) => AttachmentBlob.hydratePart(part)),
         })),
       queue: QueueSync.capture(sessionID, tx),
     }

@@ -12,6 +12,7 @@ import { Instance } from "../../src/project/instance"
 import type { Provider } from "../../src/provider"
 import { ModelID, ProviderID } from "../../src/provider/schema"
 import { Session as SessionNs } from "../../src/session"
+import { SessionPrompt } from "../../src/session/prompt"
 import { MessageV2 } from "../../src/session/message-v2"
 import { AttachmentBlob } from "../../src/session/attachment-blob"
 import { migrateBatch, SCAN_WINDOW } from "../../src/session/attachment-blob-migration"
@@ -94,12 +95,59 @@ describe("AttachmentBlob store", () => {
     expect(AttachmentBlob.hydrate(stored, root).url).toBe(PNG_URL)
   })
 
-  test("portable events carry stored media inline", () => {
+  test("portable events carry stored media and externalized tool output inline", () => {
     const stored = AttachmentBlob.externalize({ mime: "image/png", url: PNG_URL })
     const event = { sessionID: "ses_example", part: { type: "file", mime: "image/png", url: stored.url } }
     expect(AttachmentBlob.portableEvent(event).part.url).toBe(PNG_URL)
+
+    const largeOutput = "line-content\n".repeat(3500)
+    const toolPart = AttachmentBlob.externalizePart({
+      type: "tool",
+      state: { status: "completed", output: largeOutput, metadata: { output: largeOutput } },
+    })
+    expect(AttachmentBlob.isBlobUrl(toolPart.state.output)).toBe(true)
+    const portableTool = AttachmentBlob.portableEvent({ sessionID: "ses_example", part: toolPart })
+    expect(portableTool.part.state.output).toBe(largeOutput)
+
     const other = { sessionID: "ses_example", info: { id: "msg_example" } }
     expect(AttachmentBlob.portableEvent(other)).toBe(other)
+  })
+
+  test("externalizePart externalizes user files and large completed tool outputs with bounded previews", () => {
+    const root = tmpRoot()
+    const userFile = { type: "file", mime: "image/png", url: PNG_URL, filename: "clip.png" }
+    const movedFile = AttachmentBlob.externalizePart(userFile, root)
+    expect(AttachmentBlob.isBlobUrl(movedFile.url)).toBe(true)
+    expect(AttachmentBlob.externalizePart(movedFile, root)).toBe(movedFile)
+
+    const smallTool = { type: "tool", state: { status: "completed", output: "small output", metadata: {} } }
+    expect(AttachmentBlob.externalizePart(smallTool, root)).toBe(smallTool)
+
+    const largeOutput = "A".repeat(AttachmentBlob.TOOL_OUTPUT_EXTERNALIZE_BYTES + 1234)
+    const largeTool = {
+      type: "tool",
+      state: {
+        status: "completed",
+        output: largeOutput,
+        metadata: { exit: 0, output: largeOutput },
+      },
+    }
+    const movedTool = AttachmentBlob.externalizePart(largeTool, root)
+    expect(AttachmentBlob.isBlobUrl(movedTool.state.output)).toBe(true)
+    expect(movedTool.state.metadata).toMatchObject({
+      exit: 0,
+      outputPreview: largeOutput.slice(0, AttachmentBlob.TOOL_OUTPUT_PREVIEW_CHARS),
+      output: largeOutput.slice(0, AttachmentBlob.TOOL_OUTPUT_PREVIEW_CHARS),
+    })
+    expect((movedTool.state.metadata as Record<string, unknown>).outputPreview).toHaveLength(
+      AttachmentBlob.TOOL_OUTPUT_PREVIEW_CHARS,
+    )
+    expect((movedTool.state.metadata as Record<string, unknown>).output).toHaveLength(
+      AttachmentBlob.TOOL_OUTPUT_PREVIEW_CHARS,
+    )
+    // Idempotent on already externalized tool output.
+    expect(AttachmentBlob.externalizePart(movedTool, root)).toBe(movedTool)
+    expect(AttachmentBlob.hydratePart(movedTool, root).state.output).toBe(largeOutput)
   })
 
   test("leaves non-inline URLs untouched and never treats a file:// URL as stored media", () => {
@@ -193,7 +241,7 @@ describe("stored media stay off machine-specific surfaces", () => {
   })
 })
 
-const it = testEffect(Layer.mergeAll(SessionNs.defaultLayer, CrossSpawnSpawner.defaultLayer))
+const it = testEffect(Layer.mergeAll(SessionNs.defaultLayer, SessionPrompt.defaultLayer, CrossSpawnSpawner.defaultLayer))
 
 const ref = { providerID: ProviderID.make("test"), modelID: ModelID.make("test-model") }
 
@@ -295,9 +343,9 @@ function storedFile(id: string) {
   return z.object({ mime: z.string(), url: z.string() }).parse(storedData(id))
 }
 
-describe("tool-result media leave part rows; user attachments stay inline", () => {
+describe("media and large tool outputs leave part rows", () => {
   it.live(
-    "tool attachments are stored as references and rebuilt only for the model request; user files stay inline",
+    "user files and tool attachments are stored as references and rebuilt only for the model request",
     provideTmpdirInstance(() =>
       Effect.gen(function* () {
         const sessions = yield* SessionNs.Service
@@ -305,8 +353,8 @@ describe("tool-result media leave part rows; user attachments stay inline", () =
 
         const fileRow = JSON.stringify(storedData(userFile.id))
         const toolRow = JSON.stringify(storedData(tool.id))
-        // User files stay inline so an engine rolled back to a version without the store can still send them.
-        expect(fileRow).toContain(";base64,")
+        expect(fileRow).not.toContain(";base64,")
+        expect(fileRow).toContain("mimo-blob://")
         expect(toolRow).not.toContain(";base64,")
         expect(toolRow).toContain("mimo-blob://")
 
@@ -315,6 +363,156 @@ describe("tool-result media leave part rows; user attachments stay inline", () =
         const body = JSON.stringify(rendered)
         const encoded = PNG.toString("base64")
         expect(body.split(encoded).length - 1).toBe(2)
+      }),
+    ),
+  )
+
+  it.live(
+    "createUserMessage externalizes file: media, inline data: media, and resubmitted mimo-blob:// at source",
+    provideTmpdirInstance((dir) =>
+      Effect.gen(function* () {
+        const sessions = yield* SessionNs.Service
+        const promptSvc = yield* SessionPrompt.Service
+        const info = yield* sessions.create({})
+
+        const filePath = path.join(dir, "sample.png")
+        fs.writeFileSync(filePath, PNG)
+
+        const fromFile = yield* promptSvc.prompt({
+          sessionID: info.id,
+          noReply: true,
+          model: ref,
+          parts: [
+            { type: "text", text: "from disk" },
+            { type: "file", mime: "image/png", filename: "sample.png", url: pathToFileURL(filePath).href },
+          ],
+        })
+        const filePart = fromFile.parts.find((p): p is MessageV2.FilePart => p.type === "file")
+        expect(filePart).toBeDefined()
+        expect(AttachmentBlob.isBlobUrl(filePart!.url)).toBe(true)
+
+        const fromData = yield* promptSvc.prompt({
+          sessionID: info.id,
+          noReply: true,
+          model: ref,
+          parts: [
+            { type: "text", text: "from clipboard" },
+            { type: "file", mime: "image/png", filename: "paste.png", url: PNG_URL },
+          ],
+        })
+        const dataPart = fromData.parts.find((p): p is MessageV2.FilePart => p.type === "file")
+        expect(dataPart).toBeDefined()
+        expect(dataPart!.url).toBe(filePart!.url)
+
+        const resubmitted = yield* promptSvc.prompt({
+          sessionID: info.id,
+          noReply: true,
+          model: ref,
+          parts: [
+            { type: "text", text: "resubmit" },
+            { type: "file", mime: "image/png", filename: "paste.png", url: dataPart!.url },
+          ],
+        })
+        const resubmittedPart = resubmitted.parts.find((p): p is MessageV2.FilePart => p.type === "file")
+        expect(resubmittedPart).toBeDefined()
+        expect(resubmittedPart!.url).toBe(filePart!.url)
+      }),
+    ),
+  )
+
+  it.live(
+    "large completed tool outputs externalize, hydrate even under stripMedia, skip when compacted, and fall back when missing",
+    provideTmpdirInstance(() =>
+      Effect.gen(function* () {
+        const sessions = yield* SessionNs.Service
+        const { info } = yield* seed
+        const largeOutput = "tool-line-data\n".repeat(3000)
+        expect(Buffer.byteLength(largeOutput, "utf8")).toBeGreaterThan(AttachmentBlob.TOOL_OUTPUT_EXTERNALIZE_BYTES)
+
+        const msgsBefore = yield* sessions.messages({ sessionID: info.id })
+        const assistant = msgsBefore.find((m) => m.info.role === "assistant")!
+        const bigTool = yield* sessions.updatePart({
+          id: PartID.ascending(),
+          messageID: assistant.info.id,
+          sessionID: info.id,
+          type: "tool",
+          callID: "call-big-output",
+          tool: "bash",
+          state: {
+            status: "completed",
+            input: { command: "cat huge.log" },
+            output: largeOutput,
+            title: "cat huge.log",
+            metadata: { output: largeOutput },
+            attachments: [
+              {
+                id: PartID.ascending(),
+                sessionID: info.id,
+                messageID: assistant.info.id,
+                type: "file",
+                mime: "image/png",
+                url: PNG_URL,
+              },
+            ],
+            time: { start: 10, end: 20 },
+          },
+        })
+
+        const storedTool = storedData(bigTool.id) as { state: { output: string; metadata: Record<string, unknown> } }
+        expect(AttachmentBlob.isBlobUrl(storedTool.state.output)).toBe(true)
+        expect(storedTool.state.metadata.outputPreview).toBe(
+          largeOutput.slice(0, AttachmentBlob.TOOL_OUTPUT_PREVIEW_CHARS),
+        )
+        expect(storedTool.state.metadata.output).toBe(
+          largeOutput.slice(0, AttachmentBlob.TOOL_OUTPUT_PREVIEW_CHARS),
+        )
+
+        // stripMedia: true still hydrates tool text output while stripping media attachments.
+        const loaded = yield* sessions.messages({ sessionID: info.id })
+        const hydratedStripped = yield* Effect.promise(() => MessageV2.hydrateMedia(loaded, true))
+        const hydratedTool = hydratedStripped
+          .flatMap((m) => m.parts)
+          .find((p): p is MessageV2.ToolPart => p.type === "tool" && p.id === bigTool.id)!
+        expect(hydratedTool.state.status).toBe("completed")
+        if (hydratedTool.state.status === "completed") {
+          expect(hydratedTool.state.output).toBe(largeOutput)
+          expect(AttachmentBlob.isBlobUrl(hydratedTool.state.attachments![0]!.url)).toBe(true)
+        }
+
+        // Export hydrates externalized tool output.
+        const exported = JSON.stringify(captureExportData(info.id).messages)
+        expect(exported).toContain("tool-line-data")
+        expect(exported).not.toContain(storedTool.state.output)
+
+        // Missing tool output blob falls back cleanly instead of leaking mimo-blob:// to the LLM.
+        const missingRef = `mimo-blob://${"f".repeat(64)}`
+        const mutatedMissing = JSON.parse(JSON.stringify(storedData(bigTool.id)))
+        mutatedMissing.state.output = missingRef
+        Database.use((db) =>
+          db.update(PartTable).set({ data: mutatedMissing }).where(eq(PartTable.id, bigTool.id as PartID)).run(),
+        )
+        const withMissing = yield* sessions.messages({ sessionID: info.id })
+        const renderedMissing = yield* Effect.promise(() => MessageV2.toModelMessages(withMissing, model))
+        const missingBody = JSON.stringify(renderedMissing)
+        expect(missingBody).toContain(AttachmentBlob.MISSING_TOOL_OUTPUT_TEXT)
+        expect(missingBody).not.toContain(missingRef)
+
+        // Compacted tool output is NOT hydrated by hydrateMedia.
+        const compacted = JSON.parse(JSON.stringify(storedTool))
+        compacted.state.time.compacted = 30
+        Database.use((db) =>
+          db.update(PartTable).set({ data: compacted }).where(eq(PartTable.id, bigTool.id as PartID)).run(),
+        )
+        const withCompacted = yield* sessions.messages({ sessionID: info.id })
+        const hydratedCompacted = yield* Effect.promise(() => MessageV2.hydrateMedia(withCompacted))
+        const compactedPart = hydratedCompacted
+          .flatMap((m) => m.parts)
+          .find((p): p is MessageV2.ToolPart => p.type === "tool" && p.id === bigTool.id)!
+        if (compactedPart.state.status === "completed") {
+          expect(AttachmentBlob.isBlobUrl(compactedPart.state.output)).toBe(true)
+        }
+        const renderedCompacted = yield* Effect.promise(() => MessageV2.toModelMessages(withCompacted, model))
+        expect(JSON.stringify(renderedCompacted)).toContain("[Old tool result content cleared]")
       }),
     ),
   )
@@ -429,20 +627,58 @@ describe("tool-result media leave part rows; user attachments stay inline", () =
         const legacy = (id: string) => {
           const data = storedData(id)
           if (!data) throw new Error("row missing")
-          const inline = AttachmentBlob.mapFiles(data, (file) => AttachmentBlob.hydrate(file))
+          const inline = AttachmentBlob.hydratePart(data)
           Database.use((db) => db.update(PartTable).set({ data: inline }).where(eq(PartTable.id, id as PartID)).run())
         }
+        legacy(userFile.id)
         legacy(tool.id)
+        expect(JSON.stringify(storedData(userFile.id))).toContain(";base64,")
         expect(JSON.stringify(storedData(tool.id))).toContain(";base64,")
+
+        // Also seed a legacy large completed tool output without any base64 marker.
+        const largeLegacyId = PartID.ascending()
+        const largeLegacyOutput = "legacy-large-output\n".repeat(2500)
+        Database.use((db) => {
+          const owner = db
+            .select({ message_id: PartTable.message_id, session_id: PartTable.session_id })
+            .from(PartTable)
+            .where(eq(PartTable.id, tool.id))
+            .get()!
+          db.insert(PartTable)
+            .values({
+              id: largeLegacyId,
+              message_id: owner.message_id,
+              session_id: owner.session_id,
+              time_created: 0,
+              data: {
+                type: "tool",
+                callID: "call-legacy-big",
+                tool: "bash",
+                state: {
+                  status: "completed",
+                  input: {},
+                  output: largeLegacyOutput,
+                  title: "legacy",
+                  metadata: {},
+                  time: { start: 1, end: 2 },
+                },
+              } as never,
+            })
+            .run()
+        })
 
         Database.use((db) => db.insert(AttachmentBlobMigrationTable).values({ version: 1 }).onConflictDoUpdate({ target: AttachmentBlobMigrationTable.version, set: { cursor: 0 } }).run())
 
         while (migrateBatch(Database.Client(), { budgetMs: 1000 })) {}
-        expect(JSON.stringify(storedData(userFile.id))).toContain(";base64,")
+        expect(JSON.stringify(storedData(userFile.id))).not.toContain(";base64,")
+        expect(JSON.stringify(storedData(userFile.id))).toContain("mimo-blob://")
         expect(JSON.stringify(storedData(tool.id))).not.toContain(";base64,")
         expect(AttachmentBlob.mapFiles(storedData(tool.id)!, (file) => AttachmentBlob.hydrate(file))).toEqual(
           AttachmentBlob.mapFiles(storedData(tool.id)!, (file) => ({ ...file, url: PNG_URL })),
         )
+        const migratedLarge = storedData(largeLegacyId) as { state: { output: string } }
+        expect(AttachmentBlob.isBlobUrl(migratedLarge.state.output)).toBe(true)
+        expect(AttachmentBlob.hydratePart(migratedLarge).state.output).toBe(largeLegacyOutput)
         // Done is recorded in this database, not in a file shared by every database.
         expect(Database.use((db) => db.select().from(AttachmentBlobMigrationTable).all())).toEqual([])
         expect(migrateBatch(Database.Client(), { budgetMs: 1000 })).toBe(false)

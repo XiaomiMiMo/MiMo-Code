@@ -23,12 +23,52 @@ export interface InstanceContext {
   project: Project.Info
 }
 
+type GateState = {
+  requests: number
+  executions: number
+  pending: boolean
+  closing?: Promise<void>
+  failed?: boolean
+  requested: number
+  applied: number
+  lastUsedTick: number
+  lastUsedAt: number
+}
+
+export interface InstanceEvictionConfig {
+  max: number
+  minIdleMs: number
+  idleTtlMs: number
+  sweepIntervalMs?: number
+}
+
+const DEFAULT_MAX_INSTANCES = 24
+const DEFAULT_MIN_IDLE_MS = 60_000
+const DEFAULT_IDLE_TTL_MS = 10 * 60_000
+
+function parseNonNegativeInt(raw: string | undefined, fallback: number, min = 0) {
+  if (!raw) return fallback
+  const value = Number.parseInt(raw, 10)
+  return Number.isFinite(value) && value >= min ? value : fallback
+}
+
+function defaultEvictionConfig(): InstanceEvictionConfig {
+  return {
+    max: parseNonNegativeInt(process.env.MIMOCODE_INSTANCE_MAX, DEFAULT_MAX_INSTANCES, 1),
+    minIdleMs: parseNonNegativeInt(process.env.MIMOCODE_INSTANCE_MIN_IDLE_MS, DEFAULT_MIN_IDLE_MS, 0),
+    idleTtlMs: parseNonNegativeInt(process.env.MIMOCODE_INSTANCE_IDLE_TTL_MS, DEFAULT_IDLE_TTL_MS, 0),
+  }
+}
+
 const context = LocalContext.create<InstanceContext>("instance")
 const cache = new Map<string, Promise<InstanceContext>>()
-const gates = new Map<string, { requests: number; executions: number; pending: boolean; closing?: Promise<void>; failed?: boolean; requested: number; applied: number }>()
+const gates = new Map<string, GateState>()
 let revision = 0
+let useTick = 0
 let updating: Promise<void> | undefined
 let quiescing = false
+let evictionConfig: InstanceEvictionConfig = defaultEvictionConfig()
+let sweepTimer: ReturnType<typeof setInterval> | undefined
 const drainWaiters = new Set<() => void>()
 const project = makeRuntime(Project.Service, Project.defaultLayer)
 const DIRECTORY_DISPOSE_TIMEOUT = 2_000
@@ -37,13 +77,119 @@ function notifyDrain() {
   for (const wake of [...drainWaiters]) wake()
 }
 
+function touchGate(state: GateState) {
+  state.lastUsedTick = ++useTick
+  state.lastUsedAt = Date.now()
+}
+
 function gate(directory: string) {
   let value = gates.get(directory)
   if (!value) {
-    value = { requests: 0, executions: 0, pending: false, requested: revision, applied: revision }
+    value = {
+      requests: 0,
+      executions: 0,
+      pending: false,
+      requested: revision,
+      applied: revision,
+      lastUsedTick: ++useTick,
+      lastUsedAt: Date.now(),
+    }
     gates.set(directory, value)
   }
   return value
+}
+
+function cleanupGate(directory: string, state: GateState) {
+  if (
+    gates.get(directory) === state &&
+    state.requests === 0 &&
+    state.executions === 0 &&
+    !state.pending &&
+    !state.closing &&
+    !state.failed &&
+    state.applied >= state.requested &&
+    !cache.has(directory)
+  ) {
+    gates.delete(directory)
+  }
+  if (cache.size === 0) stopSweepTimer()
+}
+
+function isEvictable(directory: string, now: number, requiredIdleMs: number) {
+  if (!cache.has(directory)) return false
+  const state = gates.get(directory)
+  if (!state) return true
+  return (
+    state.requests === 0 &&
+    state.executions === 0 &&
+    !state.closing &&
+    !state.pending &&
+    !state.failed &&
+    now - state.lastUsedAt >= requiredIdleMs
+  )
+}
+
+function evictDirectory(directory: string) {
+  const state = gates.get(directory)
+  return requestDispose(directory, state ? state.requested : revision)
+}
+
+function evictOverflow(excludeDirectory?: string) {
+  if (quiescing || updating) return
+  let activeCount = 0
+  for (const dir of cache.keys()) {
+    if (!gates.get(dir)?.closing) activeCount++
+  }
+  if (activeCount <= evictionConfig.max) return
+
+  const now = Date.now()
+  const candidates: Array<{ directory: string; lastUsedTick: number }> = []
+  for (const dir of cache.keys()) {
+    if (dir === excludeDirectory) continue
+    if (!isEvictable(dir, now, evictionConfig.minIdleMs)) continue
+    candidates.push({ directory: dir, lastUsedTick: gates.get(dir)?.lastUsedTick ?? 0 })
+  }
+  candidates.sort((a, b) => a.lastUsedTick - b.lastUsedTick)
+
+  for (const candidate of candidates) {
+    if (activeCount <= evictionConfig.max) break
+    evictDirectory(candidate.directory)
+    activeCount--
+  }
+}
+
+function sweepIdle() {
+  if (quiescing || updating) return
+  if (cache.size === 0) {
+    stopSweepTimer()
+    return
+  }
+  const now = Date.now()
+  const ttl = Math.max(evictionConfig.minIdleMs, evictionConfig.idleTtlMs)
+  for (const dir of [...cache.keys()]) {
+    if (isEvictable(dir, now, ttl)) {
+      evictDirectory(dir)
+    }
+  }
+  evictOverflow()
+  if (cache.size === 0) stopSweepTimer()
+}
+
+function stopSweepTimer() {
+  if (sweepTimer !== undefined) {
+    clearInterval(sweepTimer)
+    sweepTimer = undefined
+  }
+}
+
+function ensureSweepTimer() {
+  if (sweepTimer !== undefined || cache.size === 0) return
+  const intervalMs =
+    evictionConfig.sweepIntervalMs !== undefined
+      ? Math.max(1, evictionConfig.sweepIntervalMs)
+      : Math.max(10, Math.min(evictionConfig.idleTtlMs || 60_000, 60_000))
+  sweepTimer = setInterval(sweepIdle, intervalMs)
+  sweepTimer.unref()
 }
 
 function schedule(directory: string) {
@@ -53,6 +199,7 @@ function schedule(directory: string) {
   const current = cache.get(directory)
   if (!current) {
     state.applied = state.requested
+    cleanupGate(directory, state)
     return
   }
   const generation = state.requested
@@ -63,6 +210,7 @@ function schedule(directory: string) {
       state.applied = generation
       state.closing = undefined
       schedule(directory)
+      cleanupGate(directory, state)
       notifyDrain()
     },
     (error) => {
@@ -135,19 +283,28 @@ function boot(input: { directory: string; init?: () => Promise<any>; worktree?: 
 function track(directory: string, next: Promise<InstanceContext>) {
   const task = next.catch((error) => {
     if (cache.get(directory) === task) cache.delete(directory)
+    const state = gates.get(directory)
+    if (state) cleanupGate(directory, state)
     throw error
   })
   cache.set(directory, task)
+  touchGate(gate(directory))
+  ensureSweepTimer()
   return task
 }
 
 function enter(directory: string) {
-  gate(directory).requests++
+  const state = gate(directory)
+  state.requests++
+  touchGate(state)
 }
 
 function leave(directory: string) {
-  gate(directory).requests--
+  const state = gate(directory)
+  state.requests--
+  touchGate(state)
   schedule(directory)
+  evictOverflow()
   notifyDrain()
 }
 
@@ -185,8 +342,9 @@ export const Instance = {
     for (;;) {
       if (quiescing) throw new InstanceBusyError(directory)
       if (updating) { await updating.catch(() => undefined); continue }
-      if (gate(directory).failed) throw new InstanceBusyError(directory)
-      const closing = gate(directory).closing
+      const existingGate = gates.get(directory)
+      if (existingGate?.failed) throw new InstanceBusyError(directory)
+      const closing = existingGate?.closing
       if (closing) {
         if (input.expected) throw new InstanceBusyError(directory)
         await closing
@@ -201,6 +359,7 @@ export const Instance = {
       if (!existing) {
         Log.Default.info("creating instance", { directory })
         existing = track(directory, boot({ directory, init: input.init }))
+        evictOverflow(directory)
       }
       const ctx = await existing
       if (input.expected && ctx !== input.expected) throw new InstanceBusyError(directory)
@@ -226,12 +385,15 @@ export const Instance = {
     const state = gate(directory)
     if (quiescing || state.closing || updating) throw new InstanceBusyError(directory)
     state.executions++
+    touchGate(state)
     let released = false
     return () => {
       if (released) return
       released = true
       state.executions--
+      touchGate(state)
       schedule(directory)
+      evictOverflow()
       notifyDrain()
     }
   },
@@ -245,11 +407,31 @@ export const Instance = {
         applied: pending ? Math.min(...states.map((state) => state.applied)) : revision,
       }
     }
-    const state = gate(AppFileSystem.resolve(input))
+    const state = gates.get(AppFileSystem.resolve(input))
+    if (!state) {
+      return {
+        state: "applied" as const,
+        requested: revision,
+        applied: revision,
+      }
+    }
     return {
       state: state.pending || state.closing || state.applied < state.requested ? "pending" as const : "applied" as const,
       requested: state.requested,
       applied: state.applied,
+    }
+  },
+  configureEviction(opts?: Partial<InstanceEvictionConfig>) {
+    evictionConfig = opts ? { ...defaultEvictionConfig(), ...opts } : defaultEvictionConfig()
+    if (sweepTimer !== undefined) {
+      stopSweepTimer()
+      ensureSweepTimer()
+    }
+  },
+  stats() {
+    return {
+      cached: cache.size,
+      gates: gates.size,
     }
   },
 
@@ -344,6 +526,7 @@ export const Instance = {
     await Instance.disposeDirectory(Instance.directory)
   },
   async disposeAll() {
+    stopSweepTimer()
     while (updating) await updating.catch(() => undefined)
     const generation = ++revision
     const directories = new Set([...cache.keys(), ...gates.keys()])
@@ -359,6 +542,7 @@ export const Instance = {
    * all cached instances. Rejects (and lifts admission block) on timeout or disposal failure.
    */
   async quiesce(opts?: { timeoutMs?: number }): Promise<void> {
+    stopSweepTimer()
     const timeoutMs = opts?.timeoutMs ?? 15_000
     quiescing = true
     try {
@@ -384,7 +568,11 @@ export const Instance = {
       const directories = [...new Set([...cache.keys(), ...gates.keys()])]
       for (const directory of directories) {
         const current = cache.get(directory)
-        if (!current) continue
+        if (!current) {
+          const stale = gates.get(directory)
+          if (stale) cleanupGate(directory, stale)
+          continue
+        }
         const state = gate(directory)
         const closing = disposeCached(directory, current)
         state.closing = closing
@@ -396,6 +584,7 @@ export const Instance = {
           state.applied = state.requested
         } finally {
           state.closing = undefined
+          cleanupGate(directory, state)
         }
       }
       if ([...gates.values()].some((state) => state.requests > 0 || state.executions > 0)) {

@@ -48,9 +48,9 @@ export function storeImportedSession(
     if (existing) {
       const current = Array.from(MessageV2.stream(info.id, { agentID: "*" })).map((message) => ({
         info: { ...message.info, agentID: message.info.agentID ?? "main" },
-        // Exports carry stored media inline (captureExportData); compare in that form.
+        // Exports carry stored media and large tool outputs inline (captureExportData); compare in that form.
         parts: message.parts
-          .map((part) => AttachmentBlob.mapFiles(part, AttachmentBlob.hydrate))
+          .map((part) => AttachmentBlob.hydratePart(part))
           .sort((a, b) => a.id.localeCompare(b.id)),
       })).sort((a, b) => a.info.id.localeCompare(b.info.id))
       const currentQueue = QueueSync.capture(info.id, tx)

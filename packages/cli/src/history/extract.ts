@@ -129,7 +129,12 @@ function extractRaw(part: MessageV2.Part, messageRole: "user" | "assistant", opt
         return { kind: "tool_error", body: finalizeToolBody(part.tool, errorText, composed), tool_name: part.tool }
       }
       if (state.status === "completed") {
-        const outputText = typeof state.output === "string" ? state.output : boundedJson(state.output ?? "")
+        const rawOutput = typeof state.output === "string" ? state.output : boundedJson(state.output ?? "")
+        const outputText = AttachmentBlob.isBlobUrl(rawOutput)
+          ? (typeof state.metadata?.outputPreview === "string"
+              ? state.metadata.outputPreview
+              : AttachmentBlob.readText(rawOutput) ?? "")
+          : rawOutput
         const composed = `${part.tool} ${inputPart} ${previewOutputForIndex(outputText)} ${attachments}`.trim()
         return { kind: "tool_output", body: finalizeToolBody(part.tool, outputText, composed), tool_name: part.tool }
       }

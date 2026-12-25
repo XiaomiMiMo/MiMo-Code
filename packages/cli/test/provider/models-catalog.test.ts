@@ -420,3 +420,45 @@ test("validator rejects invalid/empty catalog but accepts forward-compatible met
     expect(() => validateCatalog(input)).toThrow()
   expect(validateCatalog({ native: { ...baseline.native, future: "ok" } }).native.name).toBe("Native")
 })
+
+test("getReadonly returns deeply frozen shared reference and increments generation on change", () =>
+  fixture(async (cache) => {
+    let nextName = "V1"
+    const catalog = createCatalog({
+      cache,
+      snapshot: async () => baseline,
+      fetch: async () => Response.json({ native: { ...baseline.native, name: nextName } }),
+    })
+
+    const first = await catalog.getReadonly()
+    const second = await catalog.getReadonly()
+    expect(first.catalog).toBe(second.catalog)
+    expect(first.generation).toBe(second.generation)
+    expect(Object.isFrozen(first.catalog)).toBe(true)
+    expect(Object.isFrozen(first.catalog.native)).toBe(true)
+    expect(Object.isFrozen(first.catalog.native.models)).toBe(true)
+    expect(Object.isFrozen(first.catalog.native.models.m)).toBe(true)
+    expect(() => {
+      ;(first.catalog.native as { name: string }).name = "illegal"
+    }).toThrow()
+
+    // Refreshing with a changed catalog publishes a new frozen reference and bumps generation.
+    await catalog.refresh(true)
+    const afterV1 = await catalog.getReadonly()
+    expect(afterV1.catalog).not.toBe(first.catalog)
+    expect(afterV1.generation).toBeGreaterThan(first.generation)
+    expect(afterV1.catalog.native.name).toBe("V1")
+
+    // Refreshing with identical content preserves object identity and generation.
+    await catalog.refresh(true)
+    const afterSame = await catalog.getReadonly()
+    expect(afterSame.catalog).toBe(afterV1.catalog)
+    expect(afterSame.generation).toBe(afterV1.generation)
+
+    // Resetting bumps generation and loads a new frozen reference.
+    nextName = "V2"
+    catalog.reset()
+    const afterReset = await catalog.getReadonly()
+    expect(afterReset.generation).toBeGreaterThan(afterSame.generation)
+    expect(afterReset.catalog).not.toBe(afterSame.catalog)
+  }))

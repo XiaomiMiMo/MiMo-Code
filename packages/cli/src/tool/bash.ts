@@ -965,7 +965,7 @@ export const BashTool = Tool.define(
                 return {
                   title: params.description,
                   metadata: {
-                    output: interactiveResult.output || "(interactive command completed)",
+                    output: interactiveResult.output ? preview(interactiveResult.output) : "(interactive command completed)",
                     exit: interactiveResult.exitCode,
                     description: params.description,
                     truncated: false,
