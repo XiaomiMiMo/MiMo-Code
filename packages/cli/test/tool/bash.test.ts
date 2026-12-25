@@ -1473,6 +1473,28 @@ describe("tool.bash abort", () => {
     const shell = Bun.which(label)
     if (!shell || process.platform === "win32") continue
     test(
+      `head preserves errexit in subshells and functions [${label}]`,
+      withShell({ label, shell }, async () => {
+        await Instance.provide({
+          directory: projectRoot,
+          fn: async () => {
+            const tool = await initBash()
+            for (const command of [
+              "set -e; (false; echo unexpected) | head -1; echo continued",
+              "(set -e; false; echo unexpected) | head -1",
+              "set -e; f() { false; echo unexpected; }; f | head -1; echo continued",
+              "f() { set -e; false; echo unexpected; }; f | head -1",
+            ]) {
+              const result = await Effect.runPromise(tool.execute({ command }, ctx))
+              expect(result.output).not.toContain("unexpected")
+              expect(result.output).not.toContain("continued")
+              expect(result.metadata.exit).toBe(1)
+            }
+          },
+        })
+      }),
+    )
+    test(
       `pipefail preserves failures and expected pipeline exits [${label}]`,
       withShell({ label, shell }, async () => {
         await Instance.provide({

@@ -408,7 +408,8 @@ function pipelineCommand(command: string, name: string, root: Node) {
   ) return command
 
   // Filter expected statuses in the producing stage, before the shell evaluates
-  // && / ||. Masking the whole pipeline would also hide unrelated failures.
+  // && / ||. Inspect $? after the stage. Putting it on the left of || disables
+  // errexit inside functions and subshells, even when they set -e themselves.
   const edits: { at: number; text: string }[] = []
   const seen = new Set<number>()
   function stages(node: Node | null): Node[] {
@@ -434,7 +435,7 @@ function pipelineCommand(command: string, name: string, root: Node) {
       if (tool === "head") beforeHead = true
       if (!codes.length) continue
       edits.push({ at: stage.startIndex, text: "{ " })
-      edits.push({ at: stage.endIndex, text: ` || case $? in ${codes.join("|")}) : ;; *) exit $? ;; esac; }` })
+      edits.push({ at: stage.endIndex, text: `; case $? in 0|${codes.join("|")}) : ;; *) exit $? ;; esac; }` })
     }
   }
   for (const edit of edits.sort((a, b) => b.at - a.at)) {
