@@ -40,6 +40,7 @@ import * as SessionRetry from "./retry"
 import { MCP_TOOL_SEARCH_ID, MCP_TOOL_USE_ID } from "@/tool/mcp-tool-search"
 import { TOOL_SCRIPT_EXCLUDED } from "@/tool/tool-script-ref"
 import { Flag } from "@/flag/flag"
+import { isValidInlineBase64 } from "./tool-attachment"
 
 const log = Log.create({ service: "llm" })
 
@@ -1119,8 +1120,8 @@ function resolveTools(input: Pick<StreamInput, "tools" | "activeTools" | "agent"
   )
 }
 
-// Check if messages contain any tool-call content
-// Used to determine if a dummy tool should be added for LiteLLM proxy compatibility
+const SIMPLE_DATA_URL_MIME = /^[a-z0-9][a-z0-9!#$&^_.+-]*\/[a-z0-9][a-z0-9!#$&^_.+-]*$/i
+
 export function unwrapInlineDataUrl(value: unknown): { data: string; mediaType: string } | undefined {
   if (typeof value !== "string" || value.length < 14) return undefined
   if (value.slice(0, 5).toLowerCase() !== "data:") return undefined
@@ -1129,8 +1130,9 @@ export function unwrapInlineDataUrl(value: unknown): { data: string; mediaType: 
   const header = value.slice(5, comma)
   if (header.slice(-7).toLowerCase() !== ";base64") return undefined
   const mediaType = header.slice(0, -7)
-  if (!mediaType || mediaType.includes(";")) return undefined
-  return { data: value.slice(comma + 1), mediaType }
+  if (!SIMPLE_DATA_URL_MIME.test(mediaType)) return undefined
+  if (!isValidInlineBase64(value, comma + 1)) return undefined
+  return { data: value.slice(comma + 1), mediaType: mediaType.toLowerCase() }
 }
 
 /**
@@ -1149,13 +1151,13 @@ export function unwrapInlineDataUrls(messages: ModelMessage[]): ModelMessage[] {
         const parsed = unwrapInlineDataUrl(part.data)
         if (!parsed) return part
         partChanged = true
-        return { ...part, data: parsed.data, mediaType: part.mediaType || parsed.mediaType }
+        return { ...part, data: parsed.data, mediaType: parsed.mediaType || part.mediaType }
       }
       if (part.type === "image") {
         const parsed = unwrapInlineDataUrl(part.image)
         if (!parsed) return part
         partChanged = true
-        return { ...part, image: parsed.data, mediaType: part.mediaType || parsed.mediaType }
+        return { ...part, image: parsed.data, mediaType: parsed.mediaType || part.mediaType }
       }
       return part
     })
@@ -1166,6 +1168,8 @@ export function unwrapInlineDataUrls(messages: ModelMessage[]): ModelMessage[] {
   return changed ? next : messages
 }
 
+// Check if messages contain any tool-call content
+// Used to determine if a dummy tool should be added for LiteLLM proxy compatibility
 export function hasToolCalls(messages: ModelMessage[]): boolean {
   for (const msg of messages) {
     if (!Array.isArray(msg.content)) continue

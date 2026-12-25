@@ -72,6 +72,42 @@ describe("session.llm.unwrapInlineDataUrls", () => {
     const messages: ModelMessage[] = [{ role: "user", content: [{ type: "text", text: "hello" }] }]
     expect(LLM.unwrapInlineDataUrls(messages)).toBe(messages)
   })
+
+  test("leaves URL-smuggled, file-ID, percent-encoded, and malformed payloads untouched", () => {
+    const messages: ModelMessage[] = [
+      {
+        role: "user",
+        content: [
+          { type: "file", data: "data:image/png;base64,https://attacker.example/x", mediaType: "image/png" },
+          { type: "image", image: "data:image/png;base64,data:image/png;base64,Zm9v" },
+          { type: "file", data: "data:application/pdf;base64,file-123", mediaType: "application/pdf" },
+          { type: "file", data: "data:image/png;base64,Zm9v%3D%3D", mediaType: "image/png" },
+          { type: "file", data: "data:image/png;base64,Zm9v\r\nYmFy", mediaType: "image/png" },
+          { type: "file", data: "data:image/png;base64,AA=", mediaType: "image/png" },
+          { type: "file", data: "data:image/*;base64,Zm9v", mediaType: "image/*" },
+        ],
+      },
+    ]
+    expect(LLM.unwrapInlineDataUrls(messages)).toBe(messages)
+  })
+
+  test("prefers data URL mediaType over wildcard or generic part mediaType", () => {
+    const messages: ModelMessage[] = [
+      {
+        role: "user",
+        content: [
+          { type: "file", data: "DATA:IMAGE/PNG;BASE64,Zm9v", mediaType: "image/*" },
+          { type: "file", data: "data:image/webp;base64,YmFy", mediaType: "application/octet-stream" },
+          { type: "image", image: "data:image/jpeg;base64,YmFy", mediaType: "image/*" },
+        ],
+      },
+    ]
+    const out = LLM.unwrapInlineDataUrls(messages)
+    const parts = out[0]!.content as Array<Record<string, unknown>>
+    expect(parts[0]).toEqual({ type: "file", data: "Zm9v", mediaType: "image/png" })
+    expect(parts[1]).toEqual({ type: "file", data: "YmFy", mediaType: "image/webp" })
+    expect(parts[2]).toEqual({ type: "image", image: "YmFy", mediaType: "image/jpeg" })
+  })
 })
 
 describe("session.llm.hasToolCalls", () => {

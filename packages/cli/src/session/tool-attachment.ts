@@ -37,15 +37,63 @@ const OPENAI_CHAT_PACKAGES = new Set(["@ai-sdk/openai-compatible"])
 const ANTHROPIC_PACKAGES = new Set(["@ai-sdk/anthropic", "@ai-sdk/google-vertex/anthropic"])
 const GOOGLE_PACKAGES = new Set(["@ai-sdk/google", "@ai-sdk/google-vertex"])
 
+const BASE64_TABLE = new Uint8Array(128)
+for (let c = 65; c <= 90; c++) BASE64_TABLE[c] = 1 // A-Z
+for (let c = 97; c <= 122; c++) BASE64_TABLE[c] = 1 // a-z
+for (let c = 48; c <= 57; c++) BASE64_TABLE[c] = 1 // 0-9
+BASE64_TABLE[43] = 1 // +
+BASE64_TABLE[47] = 1 // /
+
+const inlineStartCache = new WeakMap<ToolAttachment, { url: string; mime: string; start: number }>()
+
+export function isValidInlineBase64(value: string, start: number): boolean {
+  const len = value.length - start
+  if (len <= 0 || (len & 3) === 1) return false
+  let end = value.length
+  let pad = 0
+  while (pad < 2 && end > start && value.charCodeAt(end - 1) === 61) {
+    end--
+    pad++
+  }
+  if (end <= start) return false
+  if (pad > 0 && (len & 3) !== 0) return false
+  for (let i = start; i < end; i++) {
+    const code = value.charCodeAt(i)
+    if (code >= 128 || BASE64_TABLE[code] === 0) return false
+  }
+  return true
+}
+
+function inlineBase64Start(attachment: ToolAttachment): number {
+  const cached = inlineStartCache.get(attachment)
+  if (cached && cached.url === attachment.url && cached.mime === attachment.mime) {
+    return cached.start
+  }
+  let start = -1
+  const url = attachment.url
+  if (url.length >= 14 && url.slice(0, 5).toLowerCase() === "data:") {
+    const comma = url.indexOf(",")
+    if (comma >= 13 && comma <= 256) {
+      const header = url.slice(5, comma)
+      if (header.slice(-7).toLowerCase() === ";base64") {
+        const mime = header.slice(0, -7)
+        if (mime && !mime.includes(";") && mime.toLowerCase() === attachment.mime.toLowerCase()) {
+          if (isValidInlineBase64(url, comma + 1)) {
+            start = comma + 1
+          }
+        }
+      }
+    }
+  }
+  inlineStartCache.set(attachment, { url: attachment.url, mime: attachment.mime, start })
+  return start
+}
+
 function isGemini3(model: Provider.Model) {
   // Keep this aligned with @ai-sdk/google's functionResponse.parts gate.
   // Prefixed or case-variant IDs must use synthetic attachments; routing them
   // as native would make the provider serialize binary parts as legacy JSON.
   return model.api.id.startsWith("gemini-3")
-}
-
-function isInlineAttachment(attachment: ToolAttachment) {
-  return inlineToolAttachment(attachment) !== undefined
 }
 
 function isRemoteURL(url: string) {
@@ -61,30 +109,27 @@ function modelAcceptsMime(model: Provider.Model, mime: string) {
   return false
 }
 
-function providerAcceptsSynthetic(model: Provider.Model, attachment: ToolAttachment) {
+function providerAcceptsSynthetic(model: Provider.Model, attachment: ToolAttachment, isInline: () => boolean) {
   const npm = model.api.npm
   const mime = attachment.mime
 
-  if (SAFE_IMAGE_MIMES.has(mime)) return isInlineAttachment(attachment) || isRemoteURL(attachment.url)
-  if (mime === "application/pdf") return isInlineAttachment(attachment)
+  if (SAFE_IMAGE_MIMES.has(mime)) return isRemoteURL(attachment.url) || isInline()
+  if (mime === "application/pdf") return isInline()
   if (mime.startsWith("audio/")) {
-    if (!isInlineAttachment(attachment)) return false
-    if (OPENAI_CHAT_PACKAGES.has(npm)) return OPENAI_AUDIO_MIMES.has(mime)
-    return GOOGLE_PACKAGES.has(npm)
+    if (OPENAI_CHAT_PACKAGES.has(npm)) return OPENAI_AUDIO_MIMES.has(mime) && isInline()
+    return GOOGLE_PACKAGES.has(npm) && isInline()
   }
   // The patched openai-compatible chat adapter serializes inline video as a
   // `video_url` data URL (patches/@ai-sdk%2Fopenai-compatible@2.0.41.patch),
   // narrowed here to the formats the MiMo video API accepts.
   if (mime.startsWith("video/")) {
-    if (!isInlineAttachment(attachment)) return false
-    if (OPENAI_CHAT_PACKAGES.has(npm)) return OPENAI_VIDEO_MIMES.has(mime)
-    return GOOGLE_PACKAGES.has(npm)
+    if (OPENAI_CHAT_PACKAGES.has(npm)) return OPENAI_VIDEO_MIMES.has(mime) && isInline()
+    return GOOGLE_PACKAGES.has(npm) && isInline()
   }
   if (mime.startsWith("text/")) {
-    if (!isInlineAttachment(attachment)) return false
-    if (OPENAI_CHAT_PACKAGES.has(npm) || GOOGLE_PACKAGES.has(npm)) return true
-    if (npm === "@ai-sdk/amazon-bedrock") return BEDROCK_TEXT_MIMES.has(mime)
-    return ANTHROPIC_PACKAGES.has(npm) && mime === "text/plain"
+    if (OPENAI_CHAT_PACKAGES.has(npm) || GOOGLE_PACKAGES.has(npm)) return isInline()
+    if (npm === "@ai-sdk/amazon-bedrock") return BEDROCK_TEXT_MIMES.has(mime) && isInline()
+    return ANTHROPIC_PACKAGES.has(npm) && mime === "text/plain" && isInline()
   }
   return false
 }
@@ -96,22 +141,27 @@ export function supportsResponsesToolContent(model: Provider.Model, languageProv
   )
 }
 
-function providerAcceptsNative(model: Provider.Model, attachment: ToolAttachment, languageProvider?: string) {
-  if (!isInlineAttachment(attachment)) return false
+function providerAcceptsNative(
+  model: Provider.Model,
+  attachment: ToolAttachment,
+  isInline: () => boolean,
+  languageProvider?: string,
+) {
   const npm = model.api.npm
   const mime = attachment.mime
 
   // Inspect the resolved adapter: the same SDK can serve Chat or Responses.
   if (supportsResponsesToolContent(model, languageProvider)) {
-    return SAFE_IMAGE_MIMES.has(mime) || mime === "application/pdf"
+    return (SAFE_IMAGE_MIMES.has(mime) || mime === "application/pdf") && isInline()
   }
 
   if (ANTHROPIC_PACKAGES.has(npm) || npm === "@ai-sdk/amazon-bedrock") {
-    return SAFE_IMAGE_MIMES.has(mime) || mime === "application/pdf"
+    return (SAFE_IMAGE_MIMES.has(mime) || mime === "application/pdf") && isInline()
   }
   if (GOOGLE_PACKAGES.has(npm) && isGemini3(model)) {
     return (
-      SAFE_IMAGE_MIMES.has(mime) || mime === "application/pdf" || mime.startsWith("audio/") || mime.startsWith("video/")
+      (SAFE_IMAGE_MIMES.has(mime) || mime === "application/pdf" || mime.startsWith("audio/") || mime.startsWith("video/")) &&
+      isInline()
     )
   }
   return false
@@ -124,62 +174,20 @@ export function routeToolAttachment(input: {
   languageProvider?: string
 }): ToolAttachmentRoute {
   if (!modelAcceptsMime(input.model, input.attachment.mime)) return "placeholder"
-  if (input.allowNative && providerAcceptsNative(input.model, input.attachment, input.languageProvider)) return "native"
-  if (providerAcceptsSynthetic(input.model, input.attachment)) return "synthetic"
+  let inline: boolean | undefined
+  const isInline = () => (inline ??= inlineBase64Start(input.attachment) !== -1)
+  if (input.allowNative && providerAcceptsNative(input.model, input.attachment, isInline, input.languageProvider)) {
+    return "native"
+  }
+  if (providerAcceptsSynthetic(input.model, input.attachment, isInline)) return "synthetic"
   return "placeholder"
 }
 
-function isBase64CharCode(code: number): boolean {
-  return (
-    (code >= 65 && code <= 90) || // A-Z
-    (code >= 97 && code <= 122) || // a-z
-    (code >= 48 && code <= 57) || // 0-9
-    code === 43 || // +
-    code === 47 // /
-  )
-}
-
-function isValidInlineBase64Payload(url: string, start: number): boolean {
-  const len = url.length - start
-  if (len <= 0) return false
-  let end = url.length
-  let pad = 0
-  while (pad < 2 && end > start && url.charCodeAt(end - 1) === 61) {
-    end--
-    pad++
-  }
-  if (end <= start) return false
-  // Full scan for small payloads; O(1) head/tail check for large media to avoid
-  // multi-tens-of-ms main-thread regex stalls on multi-MB base64 attachments.
-  if (end - start <= 4096) {
-    for (let i = start; i < end; i++) {
-      if (!isBase64CharCode(url.charCodeAt(i))) return false
-    }
-    return true
-  }
-  const sample = 256
-  for (let i = start; i < start + sample; i++) {
-    if (!isBase64CharCode(url.charCodeAt(i))) return false
-  }
-  for (let i = end - sample; i < end; i++) {
-    if (!isBase64CharCode(url.charCodeAt(i))) return false
-  }
-  return true
-}
-
 export function inlineToolAttachment(attachment: ToolAttachment) {
-  const url = attachment.url
-  if (url.length < 14 || url.slice(0, 5).toLowerCase() !== "data:") return undefined
-  const comma = url.indexOf(",")
-  if (comma < 13 || comma > 256) return undefined
-  const header = url.slice(5, comma)
-  if (header.slice(-7).toLowerCase() !== ";base64") return undefined
-  const mime = header.slice(0, -7)
-  if (!mime || mime.includes(";")) return undefined
-  if (mime.toLowerCase() !== attachment.mime.toLowerCase()) return undefined
-  if (!isValidInlineBase64Payload(url, comma + 1)) return undefined
+  const start = inlineBase64Start(attachment)
+  if (start === -1) return undefined
   return {
-    data: url.slice(comma + 1),
+    data: attachment.url.slice(start),
     mediaType: attachment.mime,
   }
 }

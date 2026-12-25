@@ -18,6 +18,10 @@ describe("tokenizeForNgram", () => {
   test("handles mixed CJK and English", () => {
     expect(tokenizeForNgram("hello 你好 world")).toEqual(["hello", "你", "好", "world"])
   })
+
+  test("treats U+3000 ideographic space as whitespace rather than CJK token", () => {
+    expect(tokenizeForNgram("hello\u3000world\u3000你好")).toEqual(["hello", "world", "你", "好"])
+  })
 })
 
 describe("detectRepeatedNgram (legacy)", () => {
@@ -202,6 +206,23 @@ describe("TextNgramMonitor", () => {
       expect(monitor.append(`w${i} `)).toBe(false)
     }
     const phrase = "repeat this exact phrase "
+    for (let i = 0; i < 19; i++) {
+      expect(monitor.append(phrase)).toBe(false)
+    }
+    expect(monitor.append(phrase)).toBe(true)
+  })
+
+  test("streams long unbroken tokens in linear time without quadratic pending rescan", () => {
+    const monitor = new TextNgramMonitor(4, 20, 500)
+    const start = performance.now()
+    for (let i = 0; i < 4000; i++) {
+      expect(monitor.append("0123456789abcdef")).toBe(false)
+    }
+    const elapsedMs = performance.now() - start
+    expect(elapsedMs).toBeLessThan(1000)
+    // Delimiter flushes the pending blob and subsequent repetition still triggers.
+    expect(monitor.append(" ")).toBe(false)
+    const phrase = "alpha beta gamma delta "
     for (let i = 0; i < 19; i++) {
       expect(monitor.append(phrase)).toBe(false)
     }

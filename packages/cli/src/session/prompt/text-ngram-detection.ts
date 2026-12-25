@@ -29,7 +29,7 @@ function isCjkCode(code: number): boolean {
   )
 }
 
-function scanChunkTokens(chunk: string, out: string[], keepTrailingWord: boolean): string {
+function scanChunkTokens(chunk: string, out: string[], keepTrailingWord: boolean, carry: string = ""): string {
   const lower = chunk.toLowerCase()
   const len = lower.length
   let wordStart = -1
@@ -38,15 +38,25 @@ function scanChunkTokens(chunk: string, out: string[], keepTrailingWord: boolean
     const code = lower.charCodeAt(i)
     if (isWhitespaceCode(code)) {
       if (wordStart !== -1) {
-        out.push(lower.slice(wordStart, i))
+        const part = lower.slice(wordStart, i)
+        out.push(carry ? carry + part : part)
+        carry = ""
         wordStart = -1
+      } else if (carry) {
+        out.push(carry)
+        carry = ""
       }
       continue
     }
     if (isCjkCode(code)) {
       if (wordStart !== -1) {
-        out.push(lower.slice(wordStart, i))
+        const part = lower.slice(wordStart, i)
+        out.push(carry ? carry + part : part)
+        carry = ""
         wordStart = -1
+      } else if (carry) {
+        out.push(carry)
+        carry = ""
       }
       out.push(lower[i]!)
       continue
@@ -56,8 +66,14 @@ function scanChunkTokens(chunk: string, out: string[], keepTrailingWord: boolean
 
   if (wordStart !== -1) {
     const tail = lower.slice(wordStart)
-    if (keepTrailingWord) return tail
-    out.push(tail)
+    const next = carry ? carry + tail : tail
+    if (keepTrailingWord) return next
+    out.push(next)
+    return ""
+  }
+  if (carry) {
+    if (keepTrailingWord) return carry
+    out.push(carry)
   }
   return ""
 }
@@ -118,12 +134,11 @@ export class TextNgramMonitor {
     private readonly minDistinct: number = 3,
   ) {}
 
+  // First-trigger detector: callers latch/abort on `true` or call `reset()`.
   append(text: string): boolean {
     if (!text) return false
-    const hadPending = this.pending.length > 0
     const beforeLen = this.tokens.length
-    const chunk = hadPending ? this.pending + text : text
-    this.pending = scanChunkTokens(chunk, this.tokens, true)
+    this.pending = scanChunkTokens(text, this.tokens, true, this.pending)
     const addedFinalized = this.tokens.length - beforeLen
     const hasPending = this.pending.length > 0
 
