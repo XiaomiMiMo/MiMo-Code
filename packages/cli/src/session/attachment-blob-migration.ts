@@ -5,24 +5,26 @@ import { AttachmentBlob } from "./attachment-blob"
 import { Log } from "../util"
 
 /**
- * Background move of inline base64 tool-result media in existing `part` rows
- * into the blob store (session/attachment-blob.ts; user file parts stay inline). New rows are externalized by the
- * PartUpdated projector; this only catches rows written before it existed.
+ * Background move of inline base64 media (user file parts and tool-result
+ * attachments) and large completed tool outputs in existing `part` rows into
+ * the blob store (session/attachment-blob.ts). New rows are externalized by
+ * `createUserMessage` and the PartUpdated projector; this catches rows written
+ * before externalization existed.
  *
  * Progress lives in the database it migrates (`attachment_blob_migration`: the
  * row exists while work remains, `cursor` is the last part rowid fully handled),
  * so every database file — and a restored copy of one — tracks its own state.
  *
- * Rows are scanned in bounded rowid windows so a long stretch without media
- * cannot block past the time budget. Blobs are written before touching the
- * database (they are immutable and content-addressed), and the row is then
+ * Rows are scanned in bounded rowid windows so a long stretch without eligible
+ * payloads cannot block past the time budget. Blobs are written before touching
+ * the database (they are immutable and content-addressed), and the row is then
  * swapped with a compare-and-set on its exact previous content: a concurrent
  * update is never clobbered, and no SQLite lock is held during decoding or
  * file I/O. The cursor advances only past rows whose rewrite committed.
  */
 const log = Log.create({ service: "attachment-blob.migration" })
 
-const VERSION = 1
+export const VERSION = 2
 /** Part rowids examined per scan step. */
 export const SCAN_WINDOW = 128
 
@@ -63,7 +65,13 @@ export function migrateBatch(db: Client, input: { budgetMs: number; root?: strin
       const hits = db
         .select({ rowid })
         .from(PartTable)
-        .where(and(gt(rowid, cursor), lte(rowid, end), sql`instr(${PartTable.data}, ';base64,') > 0`))
+        .where(
+          and(
+            gt(rowid, cursor),
+            lte(rowid, end),
+            sql`(instr(${PartTable.data}, ';base64,') > 0 OR length(CAST(${PartTable.data} AS BLOB)) >= ${AttachmentBlob.TOOL_OUTPUT_EXTERNALIZE_BYTES})`,
+          ),
+        )
         .orderBy(asc(rowid))
         .all()
       for (const hit of hits) {

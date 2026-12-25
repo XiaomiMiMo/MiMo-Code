@@ -80,11 +80,20 @@ LIMIT 10;
 
 **Find tool calls by tool name:**
 
+> **Note on externalized tool outputs:** Completed tool `$.state.output` payloads `>= 32 KiB` may be stored as a `mimo-blob://<sha256>` reference in SQLite, with a bounded preview (up to 4,000 chars) in `$.state.metadata.outputPreview`. Prefer `CASE WHEN json_extract(p.data, '$.state.output') LIKE 'mimo-blob://%' THEN json_extract(p.data, '$.state.metadata.outputPreview') ELSE json_extract(p.data, '$.state.output') END` when inspecting or matching completed tool outputs directly in SQL (or use `history get part_id` for the full hydrated payload).
+
 ```sql
 SELECT m.session_id, m.id, m.agent_id,
        json_extract(p.data, '$.tool') as tool,
        json_extract(p.data, '$.state.status') as status,
-       substr(COALESCE(json_extract(p.data, '$.state.output'), json_extract(p.data, '$.state.error')), 1, 300) as result_preview
+       substr(COALESCE(
+         CASE
+           WHEN json_extract(p.data, '$.state.output') LIKE 'mimo-blob://%'
+             THEN json_extract(p.data, '$.state.metadata.outputPreview')
+           ELSE json_extract(p.data, '$.state.output')
+         END,
+         json_extract(p.data, '$.state.error')
+       ), 1, 300) as result_preview
 FROM message m
 JOIN part p ON p.message_id = m.id AND p.session_id = m.session_id
 WHERE json_extract(m.data, '$.role') = 'assistant'
@@ -112,17 +121,26 @@ ORDER BY m.time_created, p.time_created;
 **Find repeated stdout errors (completed bash calls, last 7 days):**
 
 ```sql
-SELECT substr(json_extract(p.data, '$.state.output'), 1, 200) as error_output,
+WITH bash_outputs AS (
+  SELECT m.session_id,
+         CASE
+           WHEN json_extract(p.data, '$.state.output') LIKE 'mimo-blob://%'
+             THEN json_extract(p.data, '$.state.metadata.outputPreview')
+           ELSE json_extract(p.data, '$.state.output')
+         END as output_text
+  FROM part p
+  JOIN message m ON m.id = p.message_id AND m.session_id = p.session_id
+  WHERE json_extract(p.data, '$.type') = 'tool'
+    AND json_extract(p.data, '$.tool') = 'bash'
+    AND json_extract(p.data, '$.state.status') = 'completed'
+    AND m.time_created > (strftime('%s', 'now') - 7*86400) * 1000
+)
+SELECT substr(output_text, 1, 200) as error_output,
        COUNT(*) as occurrences,
-       GROUP_CONCAT(DISTINCT m.session_id) as sessions
-FROM part p
-JOIN message m ON m.id = p.message_id AND m.session_id = p.session_id
-WHERE json_extract(p.data, '$.type') = 'tool'
-  AND json_extract(p.data, '$.tool') = 'bash'
-  AND json_extract(p.data, '$.state.status') = 'completed'
-  AND json_extract(p.data, '$.state.output') LIKE '%error%'
-  AND m.time_created > (strftime('%s', 'now') - 7*86400) * 1000
-GROUP BY substr(json_extract(p.data, '$.state.output'), 1, 200)
+       GROUP_CONCAT(DISTINCT session_id) as sessions
+FROM bash_outputs
+WHERE output_text LIKE '%error%'
+GROUP BY substr(output_text, 1, 200)
 HAVING occurrences > 1
 ORDER BY occurrences DESC
 LIMIT 10;

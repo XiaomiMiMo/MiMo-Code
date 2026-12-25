@@ -39,6 +39,7 @@ import {
   type RecoverCandidate,
 } from "./recover-flow"
 import { verifySessionRenderable, type SessionActorInput } from "@/session/visibility"
+import { AttachmentBlob } from "@/session/attachment-blob"
 import type { Tool } from "@/tool"
 import type { ReadTool } from "@/tool/read"
 import type { WriteTool } from "@/tool/write"
@@ -2194,7 +2195,9 @@ function ToolPart(props: { last: boolean; part: ToolPart; message: AssistantMess
       return dispatched()?.input ?? props.part.state.input ?? {}
     },
     get output() {
-      return props.part.state.status === "completed" ? props.part.state.output : undefined
+      return props.part.state.status === "completed"
+        ? AttachmentBlob.resolveDisplayOutput(props.part.state.output, props.part.state.metadata)
+        : undefined
     },
     get permission() {
       const permissions = sync.data.permission[props.message.sessionID] ?? []
@@ -2393,7 +2396,7 @@ function ExecSubtoolRow(props: {
           time: state.time,
         } : state.status === "completed" ? {
           title: state.title ?? props.part.tool,
-          output: state.output ?? "",
+          output: AttachmentBlob.resolveDisplayOutput(state.output ?? "", state.metadata),
           metadata: state.metadata ?? {},
           time: { start: state.time.start, end: state.time.end ?? state.time.start },
           ...(state.attachments ? { attachments: state.attachments } : {}),
@@ -3122,7 +3125,14 @@ function Bash(props: ToolProps<typeof BashTool>) {
   const ctx = use()
   const sync = useSync()
   const isRunning = createMemo(() => props.part.state.status === "running")
-  const output = createMemo(() => stripAnsi(props.metadata.output?.trim() ?? ""))
+  const output = createMemo(() =>
+    stripAnsi(
+      (typeof props.metadata.output === "string"
+        ? AttachmentBlob.resolveDisplayOutput(props.metadata.output, props.metadata)
+        : ""
+      ).trim(),
+    ),
+  )
   const [expanded, setExpanded] = createSignal(false)
   const columns = createMemo(() => Collapse.columns(ctx.width))
   const overflow = createMemo(() => Collapse.rows(output(), columns()) > TOOL_BLOCK_COLLAPSE_MAX_ROWS)

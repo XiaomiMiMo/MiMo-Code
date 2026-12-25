@@ -105,6 +105,7 @@ type Data = {
   state?: {
     input?: unknown
     output?: unknown
+    metadata?: Record<string, unknown>
     error?: string
     attachments?: { mime: string; url: string; filename?: string }[]
   }
@@ -119,7 +120,11 @@ export function detail(data: Data, collect = true) {
     data.type === "text" || data.type === "reasoning"
       ? clean(data.text ?? "")
       : data.type === "tool"
-        ? `tool: ${clean(data.tool ?? "")}\ninput: ${json(data.state?.input ?? {})}\noutput: ${json(data.state?.output ?? "")}\nerror: ${clean(data.state?.error ?? "")}`
+        ? `tool: ${clean(data.tool ?? "")}\ninput: ${json(data.state?.input ?? {})}\noutput: ${json(
+            typeof data.state?.output === "string"
+              ? AttachmentBlob.resolveDisplayOutput(data.state.output, data.state.metadata)
+              : (data.state?.output ?? ""),
+          )}\nerror: ${clean(data.state?.error ?? "")}`
         : data.type === "file"
           ? json({
               type: data.type,

@@ -3126,7 +3126,7 @@ NOTE: At any point in time through this workflow you should feel free to ask the
                     synthetic: true,
                     text: decodeDataUrl(part.url),
                   },
-                  { ...part, messageID: info.id, sessionID: input.sessionID },
+                  AttachmentBlob.externalize({ ...part, messageID: info.id, sessionID: input.sessionID }),
                 ]
               }
               // Inline payloads (clipboard pastes) are classified on the base64
@@ -3137,7 +3137,9 @@ NOTE: At any point in time through this workflow you should feel free to ask the
               const inline = part.url.slice(part.url.indexOf(",") + 1)
               const inlineSize = base64ByteSize(inline)
               if (isAudioAttachment(part.mime) || isVideoAttachment(part.mime)) {
-                if (inline.length <= MAX_MEDIA_BASE64_BYTES) break
+                if (inline.length <= MAX_MEDIA_BASE64_BYTES) {
+                  return [AttachmentBlob.externalize({ ...part, messageID: info.id, sessionID: input.sessionID })]
+                }
                 return [
                   {
                     messageID: info.id,
@@ -3153,7 +3155,9 @@ NOTE: At any point in time through this workflow you should feel free to ask the
                 ]
               }
               const verdict = classifyAttachment(part.mime, inlineSize)
-              if (verdict === "fits") break
+              if (verdict === "fits") {
+                return [AttachmentBlob.externalize({ ...part, messageID: info.id, sessionID: input.sessionID })]
+              }
               const fitted = verdict === "shrink" ? shrinkAttachment(part.mime, Buffer.from(inline, "base64")) : undefined
               if (!fitted) {
                 return [
@@ -3177,7 +3181,7 @@ NOTE: At any point in time through this workflow you should feel free to ask the
                   messageID: info.id,
                   sessionID: input.sessionID,
                   mime: fitted.mime,
-                  url: `data:${fitted.mime};base64,${fitted.base64}`,
+                  url: AttachmentBlob.put(Buffer.from(fitted.base64, "base64")),
                 },
               ]
             case "file:": {
@@ -3302,13 +3306,15 @@ NOTE: At any point in time through this workflow you should feel free to ask the
                   return pieces
                 }
                 pieces.push(
-                  ...exit.value.attachments.map((a) => ({
-                    ...a,
-                    synthetic: true,
-                    filename: a.filename ?? part.filename,
-                    messageID: info.id,
-                    sessionID: input.sessionID,
-                  })),
+                  ...exit.value.attachments.map((a) =>
+                    AttachmentBlob.externalize({
+                      ...a,
+                      synthetic: true,
+                      filename: a.filename ?? part.filename,
+                      messageID: info.id,
+                      sessionID: input.sessionID,
+                    }),
+                  ),
                 )
                 return pieces
               }
@@ -3362,13 +3368,15 @@ NOTE: At any point in time through this workflow you should feel free to ask the
                   })
                   if (result.attachments?.length) {
                     pieces.push(
-                      ...result.attachments.map((a) => ({
-                        ...a,
-                        synthetic: true,
-                        filename: a.filename ?? part.filename,
-                        messageID: info.id,
-                        sessionID: input.sessionID,
-                      })),
+                      ...result.attachments.map((a) =>
+                        AttachmentBlob.externalize({
+                          ...a,
+                          synthetic: true,
+                          filename: a.filename ?? part.filename,
+                          messageID: info.id,
+                          sessionID: input.sessionID,
+                        }),
+                      ),
                     )
                   } else {
                     pieces.push({ ...part, messageID: info.id, sessionID: input.sessionID })
@@ -3473,15 +3481,16 @@ NOTE: At any point in time through this workflow you should feel free to ask the
                 ]
               }
               const verdict = media ? "fits" : classifyAttachment(part.mime, size)
-              const fitted =
+              const rawBytes =
                 verdict === "reject"
                   ? undefined
+                  : Buffer.from(yield* fsys.readFile(filepath).pipe(Effect.catch(Effect.die)))
+              const fitted =
+                !rawBytes
+                  ? undefined
                   : verdict === "shrink"
-                    ? shrinkAttachment(part.mime, Buffer.from(yield* fsys.readFile(filepath).pipe(Effect.catch(Effect.die))))
-                    : {
-                        mime: part.mime,
-                        base64: Buffer.from(yield* fsys.readFile(filepath).pipe(Effect.catch(Effect.die))).toString("base64"),
-                      }
+                    ? shrinkAttachment(part.mime, rawBytes)
+                    : { mime: part.mime, bytes: rawBytes }
               if (!fitted) {
                 return [
                   ...(call ? [call] : []),
@@ -3499,6 +3508,9 @@ NOTE: At any point in time through this workflow you should feel free to ask the
                   },
                 ]
               }
+              const blobUrl = AttachmentBlob.put(
+                "bytes" in fitted ? fitted.bytes : Buffer.from(fitted.base64, "base64"),
+              )
               return [
                 ...(call ? [call] : []),
                 {
@@ -3506,10 +3518,10 @@ NOTE: At any point in time through this workflow you should feel free to ask the
                   messageID: info.id,
                   sessionID: input.sessionID,
                   type: "file",
-                  url: `data:${fitted.mime};base64,${fitted.base64}`,
+                  url: blobUrl,
                   mime: fitted.mime,
                   filename: part.filename!,
-                  // Inlining replaces the file URL. Preserve its actual location for
+                  // Externalizing replaces the file URL. Preserve its actual location for
                   // later image tools; clipboard attachments have no typed text span.
                   source:
                     userImage && (!part.source || part.source.type === "file")
@@ -3803,8 +3815,15 @@ NOTE: At any point in time through this workflow you should feel free to ask the
       }),
     )
 
+    type ReceiptPromptMeta = {
+      sessionID: SessionID
+      agentID?: string
+      source?: PromptInput["source"]
+      task_id?: string
+      titleLocale?: string
+    }
     const receiptResults = new Map<string, Deferred.Deferred<MessageV2.WithParts>>()
-    const receiptPrompts = new Map<string, PromptInput>()
+    const receiptPrompts = new Map<string, ReceiptPromptMeta>()
     const receiptLeases = new Map<string, Deferred.Deferred<void>>()
     const laneRuns = new Map<SessionID, Map<string, Deferred.Deferred<void>>>()
     const settleCancelledReceipts = (sessionID: SessionID) => Effect.gen(function* () {
@@ -3901,7 +3920,13 @@ NOTE: At any point in time through this workflow you should feel free to ask the
           promptReceiptId = receipt.id
           promptReceiptEpoch = receipt.epoch
           if (!receiptResults.has(receipt.id)) receiptResults.set(receipt.id, yield* Deferred.make<MessageV2.WithParts>())
-          receiptPrompts.set(receipt.id, input)
+          receiptPrompts.set(receipt.id, {
+            sessionID: input.sessionID,
+            agentID: input.agentID,
+            source: input.source,
+            task_id: input.task_id,
+            titleLocale: input.titleLocale,
+          })
           yield* executionGuard.pipe(Effect.onExit((exit) => Exit.isFailure(exit)
             ? cancelAcceptedPrompt(input.sessionID, receipt.id).pipe(Effect.andThen(settleCancelledReceipts(input.sessionID)))
             : Effect.void))
@@ -3924,22 +3949,33 @@ NOTE: At any point in time through this workflow you should feel free to ask the
       },
     )
 
-    const executePrompt = (input: PromptInput, prepared: { message: MessageV2.WithParts; receiptId?: string; receiptEpoch?: number; executionGuard: Effect.Effect<void> }) =>
+    const executePrompt = (
+      meta: ReceiptPromptMeta & { noReply?: boolean },
+      prepared: { message: MessageV2.WithParts; receiptId?: string; receiptEpoch?: number; executionGuard: Effect.Effect<void> },
+    ) =>
       Effect.gen(function* () {
-        if (input.noReply === true || prepared.message.parts.length === 0) return prepared.message
+        if (meta.noReply === true || prepared.message.parts.length === 0) return prepared.message
         if (prepared.receiptId) {
           const result = receiptResults.get(prepared.receiptId)!
           const guard = Effect.gen(function* () {
             yield* prepared.executionGuard
             const controller = inboxControllerRef.current
-            if (controller && (yield* controller.getEpoch(input.sessionID)) !== prepared.receiptEpoch)
+            if (controller && (yield* controller.getEpoch(meta.sessionID)) !== prepared.receiptEpoch)
               yield* Effect.interrupt
           })
-          yield* laneKick({ sessionID: input.sessionID, agentID: input.agentID ?? "main" }, guard, input).pipe(
+          const promptMeta: ReceiptPromptMeta = {
+            sessionID: meta.sessionID,
+            agentID: meta.agentID,
+            source: meta.source,
+            task_id: meta.task_id,
+            titleLocale: meta.titleLocale,
+          }
+          yield* laneKick({ sessionID: meta.sessionID, agentID: meta.agentID ?? "main" }, guard, promptMeta).pipe(
             Effect.catchCause((cause) => Cause.hasInterruptsOnly(cause)
-              ? cancelAcceptedPrompt(input.sessionID, prepared.receiptId!)
+              ? cancelAcceptedPrompt(meta.sessionID, prepared.receiptId!)
               : elog.warn("prompt lane execution failed", { error: Cause.squash(cause) })),
-            Effect.ensuring(settleCancelledReceipts(input.sessionID)),
+            Effect.ensuring(settleCancelledReceipts(meta.sessionID)),
+            InstanceState.withoutRequestContext,
             Effect.forkIn(scope),
           )
           return yield* Deferred.await(result).pipe(
@@ -3950,37 +3986,65 @@ NOTE: At any point in time through this workflow you should feel free to ask the
             Effect.ensuring(Effect.sync(() => {
               receiptResults.delete(prepared.receiptId!)
               receiptLeases.delete(prepared.receiptId!)
+              try {
+                const row = Database.use((db) =>
+                  db.select({ state: InboxTable.state }).from(InboxTable).where(eq(InboxTable.id, prepared.receiptId!)).get(),
+                )
+                if (!row || (row.state !== "accepted" && row.state !== "claimed")) {
+                  receiptPrompts.delete(prepared.receiptId!)
+                }
+              } catch {
+                // DB may be suspended/closed during shutdown; drop the in-memory copy cleanly.
+                receiptPrompts.delete(prepared.receiptId!)
+              }
             })),
           )
         }
         return yield* loop({
-          sessionID: input.sessionID,
-          agentID: input.agentID ?? "main",
-          task_id: input.task_id,
-          titleLocale: input.titleLocale,
+          sessionID: meta.sessionID,
+          agentID: meta.agentID ?? "main",
+          task_id: meta.task_id,
+          titleLocale: meta.titleLocale,
           // Trusted user-facing protocol: client, TUI, HTTP, or command omitting source → user.
           // Internal callers must pass explicit non-user source (spawn/hook).
-          source: input.source ?? "user",
+          source: meta.source ?? "user",
         })
       })
 
     const prompt: Interface["prompt"] = Effect.fn("SessionPrompt.prompt")(function* (input) {
+      const meta: ReceiptPromptMeta & { noReply?: boolean } = {
+        sessionID: input.sessionID,
+        agentID: input.agentID,
+        source: input.source,
+        task_id: input.task_id,
+        titleLocale: input.titleLocale,
+        noReply: input.noReply,
+      }
       const prepared = yield* preparePrompt(input)
-      return yield* executePrompt(input, prepared)
+      return yield* executePrompt(meta, prepared)
     })
 
     const promptAsync: Interface["promptAsync"] = Effect.fn("SessionPrompt.promptAsync")(function* (input) {
+      const meta: ReceiptPromptMeta & { noReply?: boolean } = {
+        sessionID: input.sessionID,
+        agentID: input.agentID,
+        source: input.source,
+        task_id: input.task_id,
+        titleLocale: input.titleLocale,
+        noReply: input.noReply,
+      }
       const prepared = yield* preparePrompt(input)
-      if (input.noReply !== true && prepared.message.parts.length > 0) {
-        yield* executePrompt(input, prepared).pipe(
+      if (meta.noReply !== true && prepared.message.parts.length > 0) {
+        yield* executePrompt(meta, prepared).pipe(
           Effect.catchCause((cause) => {
             if (Cause.hasInterruptsOnly(cause)) return Effect.void
             const error = Cause.squash(cause)
             return bus.publish(Session.Event.Error, {
-              sessionID: input.sessionID,
+              sessionID: meta.sessionID,
               error: new NamedError.Unknown({ message: error instanceof Error ? error.message : String(error) }).toObject(),
             })
           }),
+          InstanceState.withoutRequestContext,
           Effect.forkIn(scope),
         )
       }
@@ -7818,7 +7882,7 @@ NOTE: At any point in time through this workflow you should feel free to ask the
       const execution = yield* state.sessionExecutionSnapshot(lane.sessionID, lane.agentID)
       return Effect.suspend(() => execution.isCancelled() ? Effect.interrupt : Effect.void)
     })
-    const laneKick: (lane: Lane, guard?: Effect.Effect<void>, requestedPrompt?: PromptInput) => Effect.Effect<void> = (lane, guard, requestedPrompt) =>
+    const laneKick: (lane: Lane, guard?: Effect.Effect<void>, requestedPrompt?: ReceiptPromptMeta) => Effect.Effect<void> = (lane, guard, requestedPrompt) =>
       Effect.gen(function* () {
         guard ??= yield* laneGuard(lane)
         yield* guard

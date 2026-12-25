@@ -111,6 +111,52 @@ describe("CLI session transport", () => {
     expect(yield* Effect.sync(() => captureExportData(session.id))).toEqual(data)
   })))
 
+  it.live("sessions with >32 KiB completed tool outputs (with and without metadata.output) export and re-import with isDeepStrictEqual", provideTmpdirInstance(() => Effect.gen(function* () {
+    const { sessions, session } = yield* fixture()
+    const main = (yield* Effect.sync(() => captureExportData(session.id))).messages[0].info
+    const largeBashOutput = "bash-stdout-line\n".repeat(2600)
+    const distinctMetaOutput = "bash-meta-preview-line\n".repeat(1200)
+    const largeReadOutput = "read-file-line\n".repeat(2600)
+    const answer = yield* sessions.updateMessage({
+      id: MessageID.ascending(), sessionID: session.id, agentID: "main", role: "assistant",
+      parentID: main.id, time: { created: Date.now(), completed: Date.now() },
+      modelID: ModelID.make("test"), providerID: ProviderID.make("test"), mode: "build", agent: "build",
+      path: { cwd: "/tmp/example", root: "/tmp/example" }, cost: 0,
+      tokens: { input: 1, output: 1, reasoning: 0, cache: { read: 0, write: 0 } }, finish: "tool-calls",
+    })
+    yield* sessions.updatePart({
+      id: PartID.ascending(), sessionID: session.id, messageID: answer.id, type: "tool", callID: "call-big-bash", tool: "bash",
+      state: {
+        status: "completed", input: { command: "cat log.txt" }, output: largeBashOutput, title: "cat log.txt",
+        metadata: { exit: 0, output: distinctMetaOutput }, time: { start: 1, end: 2 },
+      },
+    })
+    yield* sessions.updatePart({
+      id: PartID.ascending(), sessionID: session.id, messageID: answer.id, type: "tool", callID: "call-big-read", tool: "read",
+      state: {
+        status: "completed", input: { file_path: "/tmp/example/big.txt" }, output: largeReadOutput, title: "big.txt",
+        metadata: { truncated: false }, time: { start: 3, end: 4 },
+      },
+    })
+
+    const storedRows = () => JSON.stringify(Database.use((db) => db.select({ data: PartTable.data }).from(PartTable).where(eq(PartTable.session_id, session.id)).all()))
+    expect(storedRows()).toContain("mimo-blob://")
+
+    const data = yield* Effect.sync(() => captureExportData(session.id))
+    expect(JSON.stringify(data.messages)).not.toContain("mimo-blob://")
+    // Re-importing into the same DB checks strict isDeepStrictEqual against hydrated rows.
+    yield* Effect.sync(() => storeImportedSession(data.info, data.messages, data.queue))
+    expect(yield* Effect.sync(() => captureExportData(session.id))).toEqual(data)
+
+    // Fresh import externalizes again and re-exports identically.
+    yield* sessions.remove(session.id)
+    yield* Effect.sync(() => storeImportedSession(data.info, data.messages, data.queue))
+    expect(storedRows()).toContain("mimo-blob://")
+    expect(yield* Effect.sync(() => captureExportData(session.id))).toEqual(data)
+    // Repeating import after fresh import also passes isDeepStrictEqual.
+    yield* Effect.sync(() => storeImportedSession(data.info, data.messages, data.queue))
+  })))
+
   it.live("rejects divergent transcript and metadata without changing existing data", provideTmpdirInstance(() => Effect.gen(function* () {
     const { session } = yield* fixture()
     const before = yield* Effect.sync(() => captureExportData(session.id))

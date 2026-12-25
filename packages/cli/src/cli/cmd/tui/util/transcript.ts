@@ -1,4 +1,5 @@
 import type { AssistantMessage, Part, Provider, UserMessage } from "@mimo-ai/sdk/v2"
+import { AttachmentBlob } from "@/session/attachment-blob"
 import { Locale } from "@/util"
 import * as Model from "./model"
 
@@ -110,7 +111,8 @@ export function formatPart(part: Part, options: TranscriptOptions): string {
       result += `\n**Input:**\n\`\`\`json\n${JSON.stringify(part.state.input, null, 2)}\n\`\`\`\n`
     }
     if (options.toolDetails && part.state.status === "completed" && part.state.output) {
-      result += `\n**Output:**\n\`\`\`\n${part.state.output}\n\`\`\`\n`
+      const output = AttachmentBlob.resolveDisplayOutput(part.state.output, part.state.metadata)
+      result += `\n**Output:**\n\`\`\`\n${output}\n\`\`\`\n`
     }
     if (options.toolDetails && part.state.status === "error" && part.state.error) {
       result += `\n**Error:**\n\`\`\`\n${part.state.error}\n\`\`\`\n`

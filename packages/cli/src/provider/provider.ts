@@ -21,6 +21,7 @@ import { iife } from "@/util/iife"
 import { Global } from "../global"
 import path from "path"
 import { pathToFileURL } from "url"
+import { isDeepStrictEqual } from "node:util"
 import { Effect, Layer, Context, Schema, Types } from "effect"
 import { EffectBridge } from "@/effect"
 import { InstanceState } from "@/effect"
@@ -265,13 +266,28 @@ const BUNDLED_PROVIDERS: Record<string, () => Promise<(opts: any) => BundledSDK>
 type CustomModelLoader = (sdk: any, modelID: string, options?: Record<string, any>) => Promise<any>
 type CustomVarsLoader = (options: Record<string, any>) => Record<string, string>
 type CustomDiscoverModels = () => Promise<Record<string, Model>>
-type CustomLoader = (provider: Info) => Effect.Effect<{
+export type CustomLoader = (provider: Info) => Effect.Effect<{
   autoload: boolean
   getModel?: CustomModelLoader
   vars?: CustomVarsLoader
   options?: Record<string, any>
   discoverModels?: CustomDiscoverModels
+  models?: Record<string, Model>
 }>
+
+/**
+ * Invoke a custom provider loader against a cloned copy of a single provider's
+ * catalog entry so strict-mode mutations inside custom loaders never throw
+ * `TypeError` against the shared frozen catalog and never leak across instances.
+ */
+export function invokeCustomLoader(loader: CustomLoader, data: Info) {
+  return Effect.gen(function* () {
+    const mutable = structuredClone(data)
+    const result = yield* loader(mutable)
+    const mutated = !isDeepStrictEqual(mutable, data)
+    return { result, data: mutated ? mutable : data, mutated }
+  })
+}
 
 type CustomDep = {
   auth: (id: string) => Effect.Effect<Auth.Info | undefined>
@@ -310,13 +326,21 @@ function custom(dep: CustomDep): Record<string, CustomLoader> {
       // subscription/key, hide the remaining (paid) models too — they can't be
       // used unauthenticated. So: authenticated -> subscription models only,
       // unauthenticated -> nothing.
+      const models: Record<string, Model> = {}
+      let filtered = false
       for (const [key, value] of Object.entries(input.models)) {
-        if (!ok || value.cost.input === 0) delete input.models[key]
+        if (!ok || value.cost.input === 0) {
+          filtered = true
+        } else {
+          models[key] = value
+        }
       }
 
+      const nextModels = filtered ? models : input.models
       return {
-        autoload: Object.keys(input.models).length > 0,
+        autoload: Object.keys(nextModels).length > 0,
         options: {},
+        ...(filtered ? { models } : {}),
       }
     }),
     openai: () =>
@@ -1263,6 +1287,42 @@ export function fromModelsDevProvider(provider: ModelsDev.Provider): Info {
   }
 }
 
+function deepFreeze<T>(value: T): T {
+  if (typeof value !== "object" || value === null || Object.isFrozen(value)) return value
+  Object.freeze(value)
+  for (const key of Object.keys(value)) {
+    deepFreeze((value as Record<string, unknown>)[key])
+  }
+  return value
+}
+
+let baseCatalogCache:
+  | {
+      generation: number
+      modelsDev: Readonly<Record<string, ModelsDev.Provider>>
+      providers: Readonly<Record<string, Info>>
+    }
+  | undefined
+
+function getBaseDatabase(
+  modelsDev: Readonly<Record<string, ModelsDev.Provider>>,
+  generation: number,
+): Readonly<Record<string, Info>> {
+  if (
+    generation >= 0 &&
+    baseCatalogCache &&
+    baseCatalogCache.generation === generation &&
+    baseCatalogCache.modelsDev === modelsDev
+  ) {
+    return baseCatalogCache.providers
+  }
+  const providers = deepFreeze(mapValues(modelsDev, fromModelsDevProvider))
+  if (generation >= 0 && (!baseCatalogCache || generation >= baseCatalogCache.generation)) {
+    baseCatalogCache = { generation, modelsDev, providers }
+  }
+  return providers
+}
+
 const layer: Layer.Layer<
   Service,
   never,
@@ -1280,8 +1340,11 @@ const layer: Layer.Layer<
       Effect.gen(function* () {
         using _ = log.time("state")
         const bridge = yield* EffectBridge.make()
-        const modelsDev = yield* Effect.promise(() => ModelsDev.get())
-        const database = mapValues(modelsDev, fromModelsDevProvider)
+        const { catalog: modelsDev, generation: catalogGeneration } = yield* Effect.promise(() =>
+          ModelsDev.getReadonly(),
+        )
+        const baseDatabase = getBaseDatabase(modelsDev, catalogGeneration)
+        const database: Record<string, Info> = { ...baseDatabase }
 
         const providers: Record<ProviderID, Info> = {} as Record<ProviderID, Info>
         const languages = new Map<string, LanguageModelV3>()
@@ -1334,16 +1397,19 @@ const layer: Layer.Layer<
         // extend database from config
         for (const [providerID, provider] of configProviders) {
           const existing = database[providerID]
+          const configModelEntries = Object.entries(provider.models ?? {})
+          const parsedModels: Record<string, Model> =
+            configModelEntries.length > 0 ? { ...(existing?.models ?? {}) } : (existing?.models ?? {})
           const parsed: Info = {
             id: ProviderID.make(providerID),
             name: provider.name ?? existing?.name ?? providerID,
             env: provider.env ?? existing?.env ?? [],
             options: mergeDeep(existing?.options ?? {}, provider.options ?? {}),
             source: "config",
-            models: existing?.models ?? {},
+            models: parsedModels,
           }
 
-          for (const [modelID, model] of Object.entries(provider.models ?? {})) {
+          for (const [modelID, model] of configModelEntries) {
             const existingModel = parsed.models[model.id ?? modelID]
             const apiID = model.id ?? existingModel?.api.id ?? modelID
             const apiNpm =
@@ -1484,12 +1550,18 @@ const layer: Layer.Layer<
             continue
           }
 
+          // Auth loaders (e.g. codex) may mutate model costs in place; clone only this provider before calling them.
+          const mutableCatalog = structuredClone(catalog)
           const options = yield* Effect.promise(() =>
             plugin.auth!.loader!(
               () => bridge.promise(auth.get(providerID).pipe(Effect.orDie)) as any,
-              catalog,
+              mutableCatalog,
             ),
           )
+          database[plugin.auth.provider] = mutableCatalog
+          if (providers[providerID]) {
+            providers[providerID] = { ...providers[providerID], models: mutableCatalog.models }
+          }
           const opts = options ?? {}
           const patch: Partial<Info> = providers[providerID] ? { options: opts } : { source: "custom", options: opts }
           mergeProvider(providerID, patch)
@@ -1503,7 +1575,18 @@ const layer: Layer.Layer<
             log.error("Provider does not exist in model list " + providerID)
             continue
           }
-          const result = yield* fn(data)
+          const { result, data: nextData, mutated } = yield* invokeCustomLoader(fn, data)
+          if (result?.models) {
+            database[providerID] = { ...nextData, models: result.models }
+            if (providers[providerID]) {
+              providers[providerID] = { ...providers[providerID], models: result.models }
+            }
+          } else if (mutated) {
+            database[providerID] = nextData
+            if (providers[providerID]) {
+              providers[providerID] = { ...providers[providerID], models: nextData.models }
+            }
+          }
           if (result && (result.autoload || providers[providerID])) {
             if (result.getModel) modelLoaders[providerID] = result.getModel
             if (result.vars) varsLoaders[providerID] = result.vars
@@ -1529,9 +1612,16 @@ const layer: Layer.Layer<
           yield* Effect.promise(async () => {
             try {
               const discovered = await discoveryLoaders[gitlab]()
+              const additions: Record<string, Model> = {}
               for (const [modelID, model] of Object.entries(discovered)) {
                 if (!providers[gitlab].models[modelID]) {
-                  providers[gitlab].models[modelID] = model
+                  additions[modelID] = model
+                }
+              }
+              if (Object.keys(additions).length > 0) {
+                providers[gitlab] = {
+                  ...providers[gitlab],
+                  models: { ...providers[gitlab].models, ...additions },
                 }
               }
             } catch (e) {
@@ -1552,8 +1642,9 @@ const layer: Layer.Layer<
           if (!provider) continue
           const pluginAuth = yield* auth.get(providerID).pipe(Effect.orDie)
 
-          provider.models = yield* Effect.promise(async () => {
-            const next = await models(provider, { auth: pluginAuth })
+          const nextModels = yield* Effect.promise(async () => {
+            const hookInput = structuredClone(provider)
+            const next = await models(hookInput, { auth: pluginAuth })
             return Object.fromEntries(
               Object.entries(next).map(([id, model]) => [
                 id,
@@ -1565,6 +1656,7 @@ const layer: Layer.Layer<
               ]),
             )
           })
+          providers[providerID] = { ...provider, models: nextModels }
         }
 
         for (const [id, provider] of Object.entries(providers)) {
@@ -1583,26 +1675,55 @@ const layer: Layer.Layer<
           const implicitWhitelist =
             configProvider?.only_configured_models && configModelKeys.length > 0 ? configModelKeys : undefined
 
-          for (const [modelID, model] of Object.entries(provider.models)) {
-            model.api.id = model.api.id ?? model.id ?? modelID
-            if (
-              modelID === "gpt-5-chat-latest" ||
-              (providerID === ProviderID.openrouter && modelID === "openai/gpt-5-chat")
-            )
-              delete provider.models[modelID]
-            if (model.status === "alpha" && !Flag.MIMOCODE_ENABLE_EXPERIMENTAL_MODELS) delete provider.models[modelID]
-            if (model.status === "deprecated") delete provider.models[modelID]
-            if (
-              (configProvider?.blacklist && configProvider.blacklist.includes(modelID)) ||
-              (configProvider?.whitelist && !configProvider.whitelist.includes(modelID)) ||
-              (implicitWhitelist && !implicitWhitelist.includes(modelID))
-            )
-              delete provider.models[modelID]
-
-            model.variants = ProviderTransform.configuredVariants(model, configProvider?.models?.[modelID]?.variants)
+          const baseModels = baseDatabase[providerID]?.models
+          let models = provider.models
+          let modelsCloned = false
+          const ensureMutableModels = () => {
+            if (!modelsCloned) {
+              models = { ...models }
+              modelsCloned = true
+            }
+            return models
           }
 
-          if (Object.keys(provider.models).length === 0) {
+          for (const [modelID, model] of Object.entries(provider.models)) {
+            const drop =
+              modelID === "gpt-5-chat-latest" ||
+              (providerID === ProviderID.openrouter && modelID === "openai/gpt-5-chat") ||
+              (model.status === "alpha" && !Flag.MIMOCODE_ENABLE_EXPERIMENTAL_MODELS) ||
+              model.status === "deprecated" ||
+              Boolean(configProvider?.blacklist && configProvider.blacklist.includes(modelID)) ||
+              Boolean(configProvider?.whitelist && !configProvider.whitelist.includes(modelID)) ||
+              Boolean(implicitWhitelist && !implicitWhitelist.includes(modelID))
+
+            if (drop) {
+              delete ensureMutableModels()[modelID]
+              continue
+            }
+
+            const configVariants = configProvider?.models?.[modelID]?.variants
+            const needsApiId = model.api.id == null
+            if (baseModels?.[modelID] === model && !configVariants && !needsApiId) {
+              continue
+            }
+
+            let nextModel = model
+            if (needsApiId) {
+              nextModel = {
+                ...nextModel,
+                api: { ...nextModel.api, id: nextModel.id ?? modelID },
+              }
+            }
+            const nextVariants = ProviderTransform.configuredVariants(nextModel, configVariants)
+            nextModel = { ...nextModel, variants: nextVariants }
+            ensureMutableModels()[modelID] = nextModel
+          }
+
+          if (modelsCloned) {
+            providers[providerID] = { ...provider, models }
+          }
+
+          if (Object.keys(models).length === 0) {
             delete providers[providerID]
             continue
           }

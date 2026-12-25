@@ -4,12 +4,13 @@ import path from "node:path"
 import { Global } from "../global"
 
 /**
- * Content-addressed store for tool-result media that used to sit inline in
- * `part.data` as `data:<mime>;base64,…` (see `externalizePart` for why user file
- * parts stay inline). A stored attachment carries the logical reference
- * `mimo-blob://<sha256>` instead, so reading history never parses the bytes;
- * they are read back and base64-encoded only when a provider request is built
- * (`hydrate` / `hydrateAsync`).
+ * Content-addressed store for inline media (`data:<mime>;base64,…` on user file
+ * parts and tool-result attachments) and large completed tool text outputs
+ * (`>= TOOL_OUTPUT_EXTERNALIZE_BYTES`). Stored entries carry the logical
+ * reference `mimo-blob://<sha256>` instead, so reading history never parses
+ * multi-MB payloads; they are read back only when a provider request or
+ * portable export is built (`hydrate` / `hydrateAsync` / `hydrateFilesAsync` /
+ * `hydratePart`).
  *
  * The reference names content, not a place: it resolves against the current
  * data root, so a moved or restored data directory keeps working, no host path
@@ -21,6 +22,9 @@ import { Global } from "../global"
 export const ROOT = path.join(Global.Path.data, "attachments")
 
 export const SCHEME = "mimo-blob:"
+export const TOOL_OUTPUT_EXTERNALIZE_BYTES = 32 * 1024
+export const TOOL_OUTPUT_PREVIEW_CHARS = 4000
+export const MISSING_TOOL_OUTPUT_TEXT = "[Tool output is no longer available]"
 const REFERENCE = /^mimo-blob:\/\/([0-9a-f]{64})$/i
 const DATA_URL = /^data:([^;,]+);base64,/i
 const BASE64 = /^[a-z0-9+/]+={0,2}$/i
@@ -177,9 +181,76 @@ export async function hydrateAsync<T extends { mime: string; url: string }>(file
   }
 }
 
+/** Read verified UTF-8 text for a `mimo-blob://` reference, or undefined if missing/corrupt. */
+export function readText(url: string, root = ROOT): string | undefined {
+  const sha = referenceOf(url)
+  if (!sha) return undefined
+  const target = blobPath(sha, root)
+  try {
+    const stat = fs.statSync(target)
+    return verifiedBytes(sha, fs.readFileSync(target), stat, target)?.toString("utf8")
+  } catch {
+    return undefined
+  }
+}
+
+/** `readText` without blocking the event loop on the read. */
+export async function readTextAsync(url: string, root = ROOT): Promise<string | undefined> {
+  const sha = referenceOf(url)
+  if (!sha) return undefined
+  const target = blobPath(sha, root)
+  try {
+    const stat = await fs.promises.stat(target)
+    return verifiedBytes(sha, await fs.promises.readFile(target), stat, target)?.toString("utf8")
+  } catch {
+    return undefined
+  }
+}
+
+/** Byte size of a stored blob via stat without reading its payload, or undefined if absent. */
+export function blobByteSize(url: string, root = ROOT): number | undefined {
+  const sha = referenceOf(url)
+  if (!sha) return undefined
+  try {
+    return fs.statSync(blobPath(sha, root)).size
+  } catch {
+    return undefined
+  }
+}
+
+/**
+ * Resolve a completed tool output string for display or text inspection.
+ * When `output` is a `mimo-blob://` reference, reads the stored UTF-8 text and
+ * falls back to `metadata.outputPreview` and then `MISSING_TOOL_OUTPUT_TEXT`
+ * so raw blob URIs never leak to user-facing or text-matching consumers.
+ */
+export function resolveDisplayOutput(
+  output: string | undefined,
+  metadata?: Record<string, unknown>,
+  root = ROOT,
+): string {
+  if (typeof output !== "string") return ""
+  if (!isBlobUrl(output)) return output
+  const text = readText(output, root)
+  if (text !== undefined) return text
+  if (typeof metadata?.outputPreview === "string") return metadata.outputPreview
+  return MISSING_TOOL_OUTPUT_TEXT
+}
+
 type Media = { mime: string; url: string }
 type MediaFn = <F extends Media>(file: F) => F
-type PartShape = { type?: unknown; mime?: unknown; url?: unknown; state?: { status?: unknown; attachments?: unknown } }
+type PartShape = {
+  type?: unknown
+  mime?: unknown
+  url?: unknown
+  state?: {
+    status?: unknown
+    attachments?: unknown
+    output?: unknown
+    metadata?: unknown
+    time?: { compacted?: unknown }
+  }
+}
 
 function isMedia(value: unknown): value is Media {
   if (!value || typeof value !== "object") return false
@@ -215,45 +286,169 @@ export function mapFiles<P extends object>(part: P, fn: MediaFn): P {
 }
 
 /**
- * Move a part's inline tool-result media into the store. Only tool attachments
- * leave the row: they carry nearly all inline bytes (screenshots, read_image /
- * read_video results), and an engine without this store degrades them to the
- * placeholder it already uses for any attachment it cannot inline. User file
- * parts stay inline, so rolling back never hands an older engine a reference
- * it would send to the provider SDK as a URL.
+ * Move a part's inline media (user `file` parts and finished tool `attachments`)
+ * and large completed tool `state.output` strings (`>= TOOL_OUTPUT_EXTERNALIZE_BYTES`)
+ * into the content-addressed blob store.
  */
 export function externalizePart<P extends object>(part: P, root = ROOT): P {
-  const value: PartShape = part
-  if (value.type !== "tool") return part
   let changed = false
-  const next = mapFiles(part, (file) => {
+  let next: P = mapFiles(part, (file) => {
     const moved = externalize(file, root)
     if (moved !== file) changed = true
     return moved
   })
+  const nextValue: PartShape = next
+  const state = nextValue.state
+  if (
+    nextValue.type === "tool" &&
+    state?.status === "completed" &&
+    typeof state.output === "string" &&
+    !isBlobUrl(state.output) &&
+    Buffer.byteLength(state.output, "utf8") >= TOOL_OUTPUT_EXTERNALIZE_BYTES
+  ) {
+    const originalOutput = state.output
+    const blobUrl = put(Buffer.from(originalOutput, "utf8"), root)
+    const rawMeta =
+      state.metadata && typeof state.metadata === "object" && !Array.isArray(state.metadata)
+        ? (state.metadata as Record<string, unknown>)
+        : {}
+    const nextMeta: Record<string, unknown> = {
+      ...rawMeta,
+      outputPreview:
+        typeof rawMeta.outputPreview === "string"
+          ? rawMeta.outputPreview
+          : originalOutput.slice(0, TOOL_OUTPUT_PREVIEW_CHARS),
+    }
+    if (
+      typeof nextMeta.output === "string" &&
+      !isBlobUrl(nextMeta.output) &&
+      nextMeta.output.length > TOOL_OUTPUT_PREVIEW_CHARS
+    ) {
+      nextMeta.output = put(Buffer.from(nextMeta.output, "utf8"), root)
+    }
+    next = {
+      ...next,
+      state: {
+        ...state,
+        output: blobUrl,
+        metadata: nextMeta,
+      },
+    }
+    changed = true
+  }
   // Unchanged parts keep their identity, so callers can tell "nothing to move" cheaply.
   return changed ? next : part
 }
 
-/** `mapFiles(part, hydrate)` with every stored reference read concurrently and off the event loop. */
-export async function hydrateFilesAsync<P extends object>(part: P, root = ROOT): Promise<P> {
-  const files = filesOf(part).filter((file) => isBlobUrl(file.url))
-  if (files.length === 0) return part
-  const loaded = new Map<Media, Media>(await Promise.all(files.map(async (file) => [file, await hydrateAsync(file, root)] as const)))
-  return mapFiles(part, (file) => {
-    const next = loaded.get(file)
-    return next ? { ...file, url: next.url } : file
-  })
+/** Synchronously hydrate stored media files and externalized completed tool `state.output`. */
+export function hydratePart<P extends object>(part: P, root = ROOT): P {
+  let next = mapFiles(part, (file) => hydrate(file, root))
+  const value: PartShape = next
+  const state = value.state
+  if (value.type === "tool" && state?.status === "completed") {
+    let nextOutput = state.output
+    let outputHydrated = false
+    if (typeof state.output === "string" && isBlobUrl(state.output)) {
+      const text = readText(state.output, root)
+      if (text !== undefined) {
+        nextOutput = text
+        outputHydrated = true
+      }
+    }
+    const rawMeta =
+      state.metadata && typeof state.metadata === "object" && !Array.isArray(state.metadata)
+        ? (state.metadata as Record<string, unknown>)
+        : undefined
+    let nextMeta = rawMeta
+    if (rawMeta) {
+      let metaChanged = false
+      const copy = { ...rawMeta }
+      if (typeof copy.output === "string" && isBlobUrl(copy.output)) {
+        const metaText = readText(copy.output, root)
+        if (metaText !== undefined) {
+          copy.output = metaText
+          metaChanged = true
+        }
+      }
+      if (
+        outputHydrated &&
+        typeof nextOutput === "string" &&
+        typeof copy.outputPreview === "string" &&
+        copy.outputPreview === nextOutput.slice(0, TOOL_OUTPUT_PREVIEW_CHARS)
+      ) {
+        delete copy.outputPreview
+        metaChanged = true
+      }
+      if (metaChanged) nextMeta = copy
+    }
+    if (outputHydrated || nextMeta !== rawMeta) {
+      next = {
+        ...next,
+        state: {
+          ...state,
+          output: nextOutput,
+          ...(nextMeta !== undefined ? { metadata: nextMeta } : {}),
+        },
+      }
+    }
+  }
+  return next
+}
+
+/**
+ * Concurrently hydrate a part's stored media files and non-compacted completed
+ * tool `state.output` off the event loop. Missing/corrupt blobs stay as
+ * `mimo-blob://` references so callers detect and fall back cleanly.
+ */
+export async function hydrateFilesAsync<P extends object>(
+  part: P,
+  root = ROOT,
+  options?: { media?: boolean; toolOutput?: boolean },
+): Promise<P> {
+  const hydrateMediaFiles = options?.media ?? true
+  const hydrateToolOutput = options?.toolOutput ?? true
+  const files = hydrateMediaFiles ? filesOf(part).filter((file) => isBlobUrl(file.url)) : []
+  const value: PartShape = part
+  const state = value.state
+  const outputRef =
+    hydrateToolOutput &&
+    value.type === "tool" &&
+    state?.status === "completed" &&
+    !state.time?.compacted &&
+    typeof state.output === "string" &&
+    isBlobUrl(state.output)
+      ? state.output
+      : undefined
+  if (files.length === 0 && !outputRef) return part
+
+  const [loadedEntries, hydratedOutput] = await Promise.all([
+    Promise.all(files.map(async (file) => [file, await hydrateAsync(file, root)] as const)),
+    outputRef ? readTextAsync(outputRef, root) : Promise.resolve(undefined),
+  ])
+
+  let next = part
+  if (loadedEntries.length > 0) {
+    const loaded = new Map<Media, Media>(loadedEntries)
+    next = mapFiles(next, (file) => {
+      const moved = loaded.get(file)
+      return moved ? { ...file, url: moved.url } : file
+    })
+  }
+  if (hydratedOutput !== undefined) {
+    const nextValue: PartShape = next
+    next = { ...next, state: { ...nextValue.state, output: hydratedOutput } }
+  }
+  return next
 }
 
 /**
  * Event payloads leaving this machine (sync export, workspace transfer) or compared against
- * incoming ones (restore) carry stored media inline, as they did before media left part rows.
+ * incoming ones (restore) carry stored media and externalized tool output inline.
  */
 export function portableEvent<D>(data: D): D {
   const value: { part?: unknown } | null = data && typeof data === "object" ? data : null
   if (!value?.part || typeof value.part !== "object") return data
-  return { ...data, part: mapFiles(value.part, hydrate) }
+  return { ...data, part: hydratePart(value.part) }
 }
 
 export * as AttachmentBlob from "./attachment-blob"

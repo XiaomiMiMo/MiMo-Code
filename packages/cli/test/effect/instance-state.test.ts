@@ -1,5 +1,5 @@
 import { afterEach, expect, test } from "bun:test"
-import { Deferred, Duration, Effect, Exit, Fiber, Layer, ManagedRuntime, Context, ScopedCache } from "effect"
+import { Deferred, Duration, Effect, Exit, Fiber, Layer, ManagedRuntime, Context, References, ScopedCache, Tracer } from "effect"
 import { InstanceState } from "../../src/effect"
 import { InstanceRef } from "../../src/effect/instance-ref"
 import { Instance } from "../../src/project/instance"
@@ -874,6 +874,53 @@ test("InstanceState survives deferred resume outside ALS when InstanceRef is set
     if (Exit.isSuccess(exit)) {
       expect(exit.value).toBe(tmp.path)
     }
+  } finally {
+    await rt.dispose()
+  }
+})
+
+test("InstanceState.make detaches caller request ParentSpan and CurrentStackFrame during initialization", async () => {
+  await using tmp = await tmpdir()
+
+  let observedParentSpan: unknown = "unset"
+  let observedStackFrame: unknown = "unset"
+
+  class TracedService extends Context.Service<TracedService, { get: () => Effect.Effect<string> }>()("TracedService") {
+    static readonly layer = Layer.effect(
+      TracedService,
+      Effect.gen(function* () {
+        const state = yield* InstanceState.make((ctx) =>
+          Effect.gen(function* () {
+            const currentContext = yield* Effect.context<never>()
+            observedParentSpan = currentContext.mapUnsafe.get(Tracer.ParentSpan.key)
+            observedStackFrame = currentContext.mapUnsafe.get(References.CurrentStackFrame.key)
+            return ctx.directory
+          }),
+        )
+        return TracedService.of({
+          get: Effect.fn("TracedService.get")(function* () {
+            return yield* InstanceState.get(state)
+          }),
+        })
+      }),
+    )
+  }
+
+  const rt = ManagedRuntime.make(TracedService.layer)
+  try {
+    const out = await Instance.provide({
+      directory: tmp.path,
+      fn: () =>
+        rt.runPromise(
+          TracedService.use((svc) => svc.get()).pipe(
+            Effect.withSpan("CallerRequest.span"),
+            Effect.provideService(InstanceRef, Instance.current),
+          ),
+        ),
+    })
+    expect(out).toBe(tmp.path)
+    expect(observedParentSpan).toBeUndefined()
+    expect(observedStackFrame).toBeUndefined()
   } finally {
     await rt.dispose()
   }

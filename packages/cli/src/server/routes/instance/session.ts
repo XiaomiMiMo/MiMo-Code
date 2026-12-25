@@ -34,7 +34,7 @@ import { errors } from "../../error"
 import { lazy } from "@/util/lazy"
 import { Bus } from "@/bus"
 import { NamedError } from "@mimo-ai/shared/util/error"
-import { jsonRequest, runRequest } from "./trace"
+import { jsonRequest, requestAttributes, runRequest, runRequestWithAttributes } from "./trace"
 import { RateLimitMiddleware } from "../../rate-limit"
 import { NotFoundError } from "@/storage"
 
@@ -1260,26 +1260,30 @@ export const SessionRoutes = lazy(() =>
           }, 202)
         }
 
+        let pendingInput: SessionPrompt.PromptInput | undefined = { ...body, sessionID }
+        const requestAttrs = requestAttributes(c)
         c.status(200)
         c.header("Content-Type", "application/json")
         return stream(c, async (stream) => {
-          const body = c.req.valid("json")
           // Disconnect only detaches this stream. Admitted work lives in the
           // Controller/Runner scope — do NOT session.cancel (turn-queue spec).
-          const signal = c.req.raw.signal
           const heartbeat = setInterval(() => {
             void stream.write(" ")
           }, promptHeartbeatIntervalMs())
           try {
-            const msg = await runRequest(
+            const msg = await runRequestWithAttributes(
               "SessionRoutes.prompt",
-              c,
-              SessionPrompt.Service.use((svc) => svc.prompt({ ...body, sessionID })),
+              requestAttrs,
+              SessionPrompt.Service.use((svc) => {
+                const input = pendingInput!
+                pendingInput = undefined
+                return svc.prompt(input)
+              }),
             )
             void stream.write(JSON.stringify(msg))
           } finally {
+            pendingInput = undefined
             clearInterval(heartbeat)
-            void signal
           }
         })
       },

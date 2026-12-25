@@ -25,6 +25,7 @@ import { mediaToolKind } from "@/tool/media-kind"
 import { Database, and, eq, inArray } from "@/storage"
 import { InboxTable } from "@/inbox/inbox.sql"
 import { isBoundaryUser } from "./tail-digest"
+import { AttachmentBlob } from "./attachment-blob"
 
 const log = Log.create({ service: "session.compaction" })
 
@@ -81,10 +82,11 @@ function xmlText(value: string) {
 function readLabel(part: MessageV2.ToolPart) {
   if (part.state.status !== "completed") return "read"
   const offset = number(part.state.input.offset) ?? 1
-  const range = part.state.output.match(/Showing lines (\d+)-(\d+)/)
-  const contentEnd = Array.from(part.state.output.matchAll(/(?:^|\n)(\d+):/g)).at(-1)?.[1]
+  const output = AttachmentBlob.resolveDisplayOutput(part.state.output, part.state.metadata)
+  const range = output.match(/Showing lines (\d+)-(\d+)/)
+  const contentEnd = Array.from(output.matchAll(/(?:^|\n)(\d+):/g)).at(-1)?.[1]
   const end = range?.[2] ?? contentEnd
-  if (offset === 1 && part.state.metadata.truncated !== true && (part.state.output.includes("(End of file") || !end))
+  if (offset === 1 && part.state.metadata.truncated !== true && (output.includes("(End of file") || !end))
     return "read: full"
   return end ? `read: lines ${offset}-${end}` : `read: from line ${offset}`
 }
@@ -172,7 +174,8 @@ export function shrinkLargeToolResults(messages: MessageV2.WithParts[]) {
       info: message.info,
       parts: message.parts.map((part) => {
         if (part.type !== "tool" || part.state.status !== "completed") return part
-        const tokens = Token.estimate(part.state.output)
+        const blobBytes = AttachmentBlob.blobByteSize(part.state.output)
+        const tokens = blobBytes !== undefined ? Math.round(blobBytes / 4) : Token.estimate(part.state.output)
         if (tokens <= COMPACTION_TOOL_RESULT_LIMIT) return part
         return {
           ...part,

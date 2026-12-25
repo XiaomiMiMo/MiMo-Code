@@ -420,3 +420,110 @@ test("validator rejects invalid/empty catalog but accepts forward-compatible met
     expect(() => validateCatalog(input)).toThrow()
   expect(validateCatalog({ native: { ...baseline.native, future: "ok" } }).native.name).toBe("Native")
 })
+
+test("getReadonly returns deeply frozen shared reference and increments generation on change", () =>
+  fixture(async (cache) => {
+    let nextName = "V1"
+    const catalog = createCatalog({
+      cache,
+      snapshot: async () => baseline,
+      fetch: async () => Response.json({ native: { ...baseline.native, name: nextName } }),
+    })
+
+    const first = await catalog.getReadonly()
+    const second = await catalog.getReadonly()
+    expect(first.catalog).toBe(second.catalog)
+    expect(first.generation).toBe(second.generation)
+    expect(Object.isFrozen(first.catalog)).toBe(true)
+    expect(Object.isFrozen(first.catalog.native)).toBe(true)
+    expect(Object.isFrozen(first.catalog.native.models)).toBe(true)
+    expect(Object.isFrozen(first.catalog.native.models.m)).toBe(true)
+    expect(() => {
+      ;(first.catalog.native as { name: string }).name = "illegal"
+    }).toThrow()
+
+    // Refreshing with a changed catalog publishes a new frozen reference and bumps generation.
+    await catalog.refresh(true)
+    const afterV1 = await catalog.getReadonly()
+    expect(afterV1.catalog).not.toBe(first.catalog)
+    expect(afterV1.generation).toBeGreaterThan(first.generation)
+    expect(afterV1.catalog.native.name).toBe("V1")
+
+    // Refreshing with identical content preserves object identity and generation.
+    await catalog.refresh(true)
+    const afterSame = await catalog.getReadonly()
+    expect(afterSame.catalog).toBe(afterV1.catalog)
+    expect(afterSame.generation).toBe(afterV1.generation)
+
+    // Resetting bumps generation and loads a new frozen reference.
+    nextName = "V2"
+    catalog.reset()
+    const afterReset = await catalog.getReadonly()
+    expect(afterReset.generation).toBeGreaterThan(afterSame.generation)
+    expect(afterReset.catalog).not.toBe(afterSame.catalog)
+  }))
+
+test("[M2] stale concurrent load after reset never overwrites a newer publish", () =>
+  fixture(async (cache) => {
+    const fetchStarted = Promise.withResolvers<void>()
+    const releaseFetch = Promise.withResolvers<void>()
+    const loadReadStarted = Promise.withResolvers<void>()
+    const releaseLoadRead = Promise.withResolvers<void>()
+    let pauseNextRead = false
+    let fetchCount = 0
+
+    const catalog = createCatalog({
+      cache,
+      snapshot: async () => baseline,
+      readFile: async (file, encoding) => {
+        const raw = await readFile(file, encoding)
+        if (pauseNextRead) {
+          pauseNextRead = false
+          loadReadStarted.resolve()
+          await releaseLoadRead.promise
+        }
+        return raw
+      },
+      fetch: async () => {
+        fetchCount++
+        if (fetchCount === 1) {
+          return Response.json({ native: { ...baseline.native, name: "V1-Disk" } })
+        }
+        fetchStarted.resolve()
+        await releaseFetch.promise
+        return Response.json({ native: { ...baseline.native, name: "V2-Fresh" } })
+      },
+    })
+
+    // Seed disk cache and memory with V1.
+    await catalog.refresh(true)
+    const initial = await catalog.getReadonly()
+    expect(initial.catalog.native.name).toBe("V1-Disk")
+
+    // Start refresh #2 (V2) and pause inside fetch() AFTER update()'s await load() has already completed.
+    const refreshV2 = catalog.refresh(true)
+    await fetchStarted.promise
+
+    // Reset catalog (resetGeneration=1, current=undefined) and start a concurrent load2 that reads V1 from disk,
+    // then pauses BEFORE settling `current`.
+    catalog.reset()
+    pauseNextRead = true
+    const staleLoad = catalog.getReadonly()
+    await loadReadStarted.promise
+
+    // Now let refresh #2 write V2 to disk and call publish(V2) under the SAME resetGeneration=1.
+    releaseFetch.resolve()
+    await refreshV2
+    const afterPublish = await catalog.getReadonly()
+    expect(afterPublish.catalog.native.name).toBe("V2-Fresh")
+
+    // Finally let stale load2 (holding V1 in memory, gen === resetGeneration) settle.
+    // Because `current` is already populated with V2, load2 MUST NOT overwrite `current` or bump generation.
+    releaseLoadRead.resolve()
+    const loadResult = await staleLoad
+    const afterStaleSettle = await catalog.getReadonly()
+    expect(afterStaleSettle.catalog.native.name).toBe("V2-Fresh")
+    expect(afterStaleSettle.catalog).toBe(afterPublish.catalog)
+    expect(afterStaleSettle.generation).toBe(afterPublish.generation)
+    expect(loadResult.catalog.native.name).toBe("V2-Fresh")
+  }))
