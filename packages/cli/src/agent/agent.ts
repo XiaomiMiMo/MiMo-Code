@@ -252,6 +252,7 @@ export const layer = Layer.effect(
                 list: "allow",
                 bash: "allow",
                 exec: "allow",
+                actor: "allow",
                 webfetch: "allow",
                 websearch: "allow",
                 codesearch: "allow",

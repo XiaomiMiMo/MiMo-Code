@@ -78,7 +78,6 @@ describe("tool.edit", () => {
     expect(schema.properties?.replace_all).toEqual({
       type: "boolean",
       default: false,
-      description: "Replace all occurrences of old_string (default false)",
     })
     const input = { file_path: "/tmp/example", old_string: "before", new_string: "after" }
     expect(edit.parameters.safeParse(input).success).toBe(true)

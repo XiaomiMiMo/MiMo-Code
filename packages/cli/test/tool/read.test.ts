@@ -334,9 +334,12 @@ describe("tool.read truncation", () => {
       const dir = yield* tmpdirScoped()
       const tool = yield* provideInstance(dir)(init())
       const schema = z.toJSONSchema(tool.parameters)
+      expect(tool.description).toContain("absolute path")
+      expect(tool.description).toContain("relevant range")
+      expect(JSON.stringify(schema)).not.toContain('"description"')
       expect(schema.required).toEqual(["file_path"])
       expect(schema.properties).toMatchObject({
-        file_path: { type: "string", description: "The absolute path to the file to read" },
+        file_path: { type: "string" },
         offset: { type: "integer", minimum: 0, maximum: Number.MAX_SAFE_INTEGER },
         limit: { type: "integer", exclusiveMinimum: 0, maximum: Number.MAX_SAFE_INTEGER },
       })

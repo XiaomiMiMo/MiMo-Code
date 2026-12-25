@@ -55,13 +55,10 @@ function lock(filePath: string) {
 }
 
 const Parameters = z.strictObject({
-  file_path: z.string().describe("The absolute path to the file to modify"),
-  old_string: z.string().describe("The text to replace"),
-  new_string: z.string().describe("The text to replace it with (must be different from old_string)"),
-  replace_all: z.boolean().optional().meta({
-    description: "Replace all occurrences of old_string (default false)",
-    default: false,
-  }),
+  file_path: z.string(),
+  old_string: z.string(),
+  new_string: z.string(),
+  replace_all: z.boolean().optional().meta({ default: false }),
 })
 
 export const EditTool = Tool.define(

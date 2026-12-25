@@ -33,7 +33,56 @@ beforeAll(() => {
   prevSpawnRef = spawnRef.current
 })
 
-describe("Actor tool fromExec guard", () => {
+describe("Actor tool subagent messaging", () => {
+  it.live("routes text both ways in one session and rejects invalid destinations and nested delegation", () =>
+    provideTmpdirInstance(() =>
+      Effect.gen(function* () {
+        const { chat, assistant } = yield* seed()
+        const other = yield* (yield* Session.Service).create()
+        const registry = yield* ActorRegistry.Service
+        const def = yield* (yield* ActorTool).init()
+        const agents = ["general", "explore"]
+        for (const agent of agents) {
+          yield* registry.register({
+            sessionID: chat.id, actorID: agent + "-1", agent, mode: "subagent", parentActorID: "main",
+            description: agent, contextMode: "none", background: true, lifecycle: "ephemeral",
+          })
+        }
+        for (const [index, agent] of agents.entries()) {
+          const actorID = agent + "-1"
+          const receiver = agents[1 - index] + "-1"
+          const ctx = {
+            sessionID: chat.id, messageID: assistant.id, agent, actorID,
+            abort: new AbortController().signal, messages: [], metadata: () => Effect.void,
+            ask: () => Effect.void, extra: { fromExec: index === 1 },
+          }
+          const send = { action: "send" as const, to_actor_id: receiver, content: "test message" }
+          const result = yield* def.execute({ operation: send }, ctx)
+          const message = MessageV2.get({ sessionID: chat.id, messageID: result.metadata.inputMessageID })
+          expect(message.info).toMatchObject({
+            agentID: receiver, provenance: { source: "agent", senderActorID: actorID, senderSessionID: chat.id },
+          })
+          expect(message.parts[0]).toMatchObject({ text: expect.stringContaining("test message") })
+          for (const operation of [
+            { ...send, to_session_id: other.id, to_actor_id: "main" },
+            { ...send, type: "actor_notification" },
+            { ...send, to_actor_id: actorID },
+          ]) {
+            expect((yield* Effect.exit(def.execute({ operation }, ctx)))._tag).toBe("Failure")
+          }
+          for (const action of ["spawn", "run"] as const) {
+            const operation = { action, description: "nested", prompt: "nested", subagent_type: "general" }
+            const exit = yield* Effect.exit(def.execute({ operation }, {
+              ...ctx, mentionedAgents: ["general"], extra: { ...ctx.extra, bypassAgentCheck: true },
+            }))
+            expect(exit._tag).toBe("Failure")
+            if (exit._tag === "Failure") expect(String(exit.cause)).toContain("Subagents can only use actor send")
+          }
+        }
+      }).pipe(Effect.provide(Inbox.defaultLayer)),
+    ),
+  )
+
   it.live("subagent calling spawn via exec receives RecoverableError", () =>
     provideTmpdirInstance(() =>
       Effect.gen(function* () {
@@ -345,22 +394,30 @@ describe("tool.actor", () => {
           const agent = yield* Agent.Service
           const build = yield* agent.get("build")
           const registry = yield* ToolRegistry.Service
-          const description =
-            (yield* registry.tools({ ...ref, agent: build })).find((tool) => tool.id === ActorTool.id)?.description ?? ""
-
-          expect(description).toContain("- alpha: Alpha agent")
-          expect(description).not.toContain("- zebra: Zebra agent")
+          const check = Effect.fnUntraced(function* (mentionedAgents: string[]) {
+            const tools = yield* registry.tools({ ...ref, agent: build, mentionedAgents })
+            const actor = tools.find((tool) => tool.id === ActorTool.id)
+            if (!actor) throw new Error("missing actor")
+            for (const [name, allowed] of [["alpha", true], ["mixed", false], ["zebra", mentionedAgents.includes("zebra")]] as const) {
+              expect(actor.description.includes(`- ${name}:`)).toBe(allowed)
+              for (const action of ["spawn", "run"]) {
+                const operation = { action, subagent_type: name, description: "inspect", prompt: "inspect" }
+                expect(actor.parameters.safeParse({ operation }).success).toBe(allowed)
+              }
+            }
+          })
+          yield* check([])
+          yield* check(["zebra"])
         }),
       {
         config: {
           experimental: { enable_actor_tool: true },
           permission: {
-            task: {
-              "*": "allow",
-              zebra: "deny",
-            },
+            task: { alpha: "deny" },
+            actor: { "*": "allow", zebra: "deny" },
           },
           agent: {
+            mixed: { mode: "all", description: "Mixed agent" },
             zebra: {
               description: "Zebra agent",
               mode: "subagent",

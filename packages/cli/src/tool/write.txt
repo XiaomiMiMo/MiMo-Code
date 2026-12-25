@@ -1,3 +1,1 @@
-Writes a file to the local filesystem, overwriting if one exists.
-
-When to use: creating a new file, or fully replacing an existing file. For partial changes, use Edit instead.
+Create or overwrite a file at an absolute path. Use Edit for partial changes.

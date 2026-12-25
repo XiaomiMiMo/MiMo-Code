@@ -44,7 +44,7 @@ describe("ToolRegistry.tools: toolset selection", () => {
           expect(select(yield* dispatch(codex))).toEqual([...expected])
           expect(select(yield* dispatch())).toEqual([...expected])
           expect((yield* reg.named()).actor.id).toBe("actor")
-          expect(select(yield* dispatch({ ...codex, explicitActor: true }))).toContain("actor")
+          expect(select(yield* dispatch({ ...codex, mentionedAgents: ["general"] }))).toContain("actor")
           expect(select(yield* dispatch(codex))).toEqual([...expected])
         }),
         { config: { experimental } },

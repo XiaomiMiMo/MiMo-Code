@@ -19,7 +19,7 @@ export type ToolSelection = {
   agent: Agent.Info
   harness?: HarnessMode
   /** The current user message explicitly names an agent. */
-  explicitActor?: boolean
+  mentionedAgents?: readonly string[]
 }
 
 export const toolScriptRegistry: {

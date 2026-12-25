@@ -1,4 +1,2 @@
-Performs exact string replacement in a file.
-
-- `old_string` must match the file exactly, including indentation, and be unique — the edit fails otherwise. Strip the Read line prefix (line number + tab) before matching.
-- `replace_all: true` replaces every occurrence instead.
+Replace exact text in a file at an absolute path. Match indentation and omit Read's line numbers and tabs.
+`old_string` must be unique unless `replace_all` is true. `new_string` must differ from `old_string`.

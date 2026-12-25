@@ -1,50 +1,23 @@
 Launch a new actor (subagent) to handle complex, multi-step tasks autonomously.
 
-Use `spawn` by default. It returns an `actor_id` immediately. Launch independent tasks
-in parallel in the background and continue other work. Use `explore` for broad read-only
-searches and `general` for independent reviews or implementation. Handle trivial lookups
-locally and answer directly when you already have the information.
+Use `spawn` by default. It returns an `actor_id` immediately. Launch independent work in parallel in the background and continue your own work.
+Handle trivial lookups locally. The exception is `run`, which blocks for a tiny delegated lookup needed for your next decision.
 
-The only exception is `run`, which blocks for an inline result. Use it only for a tiny
-lookup needed for your very next decision. If unsure, use `spawn`.
-
-Wrap each action in an `operation` object. Always use IDs returned by previous calls,
-except for the fixed destination `main`.
-
-Subagents report via their final response. If Actor is available to a subagent,
-its only allowed action is `send` with `to_actor_id: "main"`.
+Wrap each action in an `operation` object. Always use IDs returned by previous calls, except for the fixed destination `main`.
+Subagents report via their final response. When Actor is available, subagents can only use `send` to reach `main` or another subagent in the same session. Share IDs for direct coordination.
 
 ## Briefing
 
-- The subagent hasn't seen this conversation. Give it one self-contained goal, relevant
-  findings, constraints, and the output you need. For investigations, ask the question
-  and let it choose the steps. Avoid duplicating its work locally.
-- For tracked work, pass only a `task_id` returned by the Task tool this session.
-  Omit it for ad-hoc work. Invalid IDs trigger a notice and work proceeds untracked.
-  Use the returned findings. The runtime records progress automatically for writable
-  agents when memory writes are enabled.
-- Leave `model` unset unless the user or active skill/workflow explicitly requires an
-  override. The actor uses its configured model or inherits the parent's provider and
-  model. If a requested model's provider is unclear, ask the user which provider to use
-  before launch. The same model can be billed differently across providers.
-  Use `models` to list options. A configured or listed model can still fail when called.
+- Subagents haven't seen this conversation. Give one self-contained goal, relevant findings, constraints and expected output. Let them choose investigative steps and avoid duplicating their work.
+- Only pass a `task_id` from this session's Task tool for tracked work. Invalid IDs leave work untracked. The runtime records progress automatically for writable agents when memory writes are enabled.
+- Leave `model` unset unless the user or active skill/workflow requires an override. Actors use their configured model or inherit the parent's. If a requested model's provider is unclear, ask the user which provider to use before launch. Providers can be billed differently. A configured or listed model can still fail when called.
 
 ## Results and follow-up
 
-- Prefer completion notifications. The main turn automatically waits for active subagents
-  before finishing. Use `wait` with an `actor_id` only when you need that result and
-  have no independent work left.
-- User input or timeout ends the wait without cancelling work. Handle user input first.
-  Automatic waits have a fixed 10-minute window. Progress doesn't extend it. After a
-  timeout, inspect active IDs and available results before waiting again. An interrupted
-  or timed-out `run` delivers its eventual result by notification.
-- Use `status` for a non-blocking snapshot. `idle` means inactive. `stopped` means
-  no live execution or recorded outcome. Silence alone doesn't imply failure.
-- Even with `executionState: "completed"`, the task may be partial, blocked, or failed.
-  Verify the result and any `reportedStatus` before marking work done.
-- Use `send` for follow-ups or to resume stopped or failed work with the actor's history.
-  Check for delivery errors. A queued message wakes the actor and results arrive later.
-  Spawn a replacement only if recovery fails or you need a fresh start.
+- Prefer notifications. The main turn waits automatically before finishing. Use `wait` only for required results when no independent work remains.
+- User input or timeout interrupts waiting, not execution. Handle user input first. Interrupted `run` results arrive by notification. Automatic waits last 10 minutes regardless of progress. Check active IDs and results before waiting again.
+- `status` is non-blocking. `idle` means inactive. `stopped` means no live execution or recorded outcome. Silence alone doesn't imply failure.
+- Even with `executionState: "completed"`, work may be partial, blocked, or failed. Verify the result and any `reportedStatus` before marking work done.
+- Use `send` to follow up or resume stopped or failed work with its history. Check delivery errors. Queued messages wake the actor. Replace it only if recovery fails or you need a fresh start.
 - Use `cancel` to stop work and `status` to confirm exit.
-- For persistent peers, use `send` and `status`. A successful peer turn won't resolve
-  `wait`, which times out after 10 minutes by default.
+- For persistent peers, use `send` and `status`. A successful peer turn won't resolve `wait`, which times out after 10 minutes by default. `timeout_ms` also applies to `run`.

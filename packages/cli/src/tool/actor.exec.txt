@@ -1,2 +1,3 @@
 - Use `tools.actor(...)` to `spawn` independent work. Prefer `explore` for broad read-only searches. Give a self-contained brief, pass `task_id` only for tracked work, and avoid duplicate investigation.
+- Share actor IDs for direct coordination. Subagents can only send text to main or another subagent in the same session.
 - Completion notifications can wake an idle session. Continue independent work and `wait` only for required results when nothing else remains. Verify the result and any `reportedStatus` before marking work done.

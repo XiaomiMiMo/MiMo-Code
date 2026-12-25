@@ -22,17 +22,9 @@ const MAX_BYTES_LABEL = `${MAX_BYTES / 1024} KB`
 const SAMPLE_BYTES = 4096
 
 const parameters = z.object({
-  file_path: z.string().describe("The absolute path to the file to read"),
-  offset: z
-    .int()
-    .nonnegative()
-    .describe("The line number to start reading from. Only provide if the file is too large to read at once")
-    .optional(),
-  limit: z
-    .int()
-    .positive()
-    .describe("The number of lines to read. Only provide if the file is too large to read at once.")
-    .optional(),
+  file_path: z.string(),
+  offset: z.int().nonnegative().optional(),
+  limit: z.int().positive().optional(),
 })
 
 export const ReadTool = Tool.define(

@@ -9,8 +9,8 @@ import { renderSkillContent } from "./skill-content"
 import DESCRIPTION from "./skill.txt"
 
 const Parameters = z.object({
-  skill: z.string().describe("The name of a skill from the available-skills list. Do not guess names."),
-  args: z.string().optional().describe("Optional arguments for the skill"),
+  skill: z.string(),
+  args: z.string().optional(),
 })
 
 export const SkillTool = Tool.define(

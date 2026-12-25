@@ -13,7 +13,7 @@ import { ReadTool } from "./read"
 import { ReadAudioTool, ReadImageTool, ReadVideoTool, supportsMedia } from "./read-media"
 import { mediaToolKind, type MediaKind } from "./media-kind"
 import { ViewImageTool } from "./view-image"
-import { ActorTool } from "./actor"
+import { ActorTool, actorControls, actorParameters, spawnableAgent, subagentMessaging } from "./actor"
 import { TaskTool } from "./task"
 import { CronTool } from "./cron"
 import { WorkflowTool } from "./workflow"
@@ -53,7 +53,7 @@ import { Instruction } from "../session/instruction"
 import { AppFileSystem } from "@mimo-ai/shared/filesystem"
 import { Bus } from "../bus"
 import { Agent } from "../agent/agent"
-import { hasActorTool } from "@/agent/config"
+import { sendOnlyActor } from "@/agent/config"
 import { Skill } from "../skill"
 import { Permission } from "@/permission"
 import { ActorRegistry } from "@/actor/registry"
@@ -314,32 +314,40 @@ export const layer = Layer.effect(
       return renderWorkflowCatalog()
     })
 
-    const describeToolScript = Effect.fn("ToolRegistry.describeToolScript")(function* (defs: Tool.Def[]) {
+    const describeToolScript = Effect.fn("ToolRegistry.describeToolScript")(function* (defs: Tool.Def[], sendOnly: boolean) {
       const ids = new Set(defs.map((def) => def.id))
       return [
         ids.has(TaskTool.id) && TASK_EXEC.trim(),
-        ids.has(ActorTool.id) && ACTOR_EXEC.trim(),
+        !sendOnly && ids.has(ActorTool.id) && ACTOR_EXEC.trim(),
         renderToolScriptDeclarations(defs),
       ]
         .filter(Boolean)
         .join("\n")
     })
 
-    const describeTask = Effect.fn("ToolRegistry.describeTask")(function* (agent: Agent.Info) {
-      const items = (yield* agents.list()).filter(
-        (item) => item.mode !== "primary" && !item.hidden,
-      )
-      const filtered = items.filter(
-        (item) => Permission.evaluate("task", item.name, agent.permission).action !== "deny",
-      )
-      const list = filtered.toSorted((a, b) => a.name.localeCompare(b.name))
-      const description = list
-        .map(
-          (item) =>
-            `- ${item.name}: ${item.description ?? "This subagent should only be called manually by the user."}`,
+    const describeActor = Effect.fn("ToolRegistry.describeActor")(function* (input: ToolSelection, tool: Tool.Def) {
+      const enabled = (yield* config.get()).experimental?.enable_actor_tool !== false
+      const list = (yield* agents.list())
+        .filter(spawnableAgent)
+        .filter((item) =>
+          input.mentionedAgents?.includes(item.name) ||
+          (enabled && Permission.evaluate("actor", item.name, input.agent.permission).action !== "deny"),
         )
-        .join("\n")
-      return ["Available agent types and the tools they have access to:", description].join("\n")
+        .sort((a, b) => a.name.localeCompare(b.name))
+      if (!list.length) {
+        return {
+          description: "Manage existing actors by ID. Send messages to an actor or main. No new actors can be launched.",
+          parameters: actorControls,
+        }
+      }
+      return {
+        description: [
+          tool.description,
+          "Available agent types:",
+          ...list.map((item) => `- ${item.name}: ${item.description ?? "Only use when explicitly requested."}`),
+        ].join("\n"),
+        parameters: actorParameters(list.map((item) => item.name)),
+      }
     })
 
     // Keep named runtime dispatch (commands, workflows and system actors) independent
@@ -362,7 +370,7 @@ export const layer = Layer.effect(
         .getModel(input.providerID, input.modelID)
         .pipe(Effect.catchDefect(() => Effect.succeed(undefined)))
       const builtin = new Set((yield* InstanceState.get(state)).builtin)
-      let filtered = (yield* modelTools(input.explicitActor)).filter((tool) => {
+      let filtered = (yield* modelTools(Boolean(input.mentionedAgents?.length))).filter((tool) => {
         const mediaKind = builtin.has(tool) ? mediaToolKind(tool.id) : undefined
         if (mediaKind) return !useGPTTools && supportsMedia(model, mediaKind)
         if (tool.id === ToolScriptTool.id) return useGPTTools || Flag.MIMOCODE_ENABLE_EXEC_TOOL
@@ -396,24 +404,13 @@ export const layer = Layer.effect(
         )
       }
 
-      // No subagent may spawn further subagents. `actor` is the only tool that
-      // spawns/runs child agents, so mask it out for every `mode: "subagent"`
-      // agent — native (general/explore) AND user-config-defined, which default
-      // to `"*": "allow"` and would otherwise recurse. Gate on mode rather than
-      // agent name so a custom subagent cannot opt itself back in.
-      //
-      // SYSTEM_SPAWNED_AGENT_TYPES are exempt: they are spawned by the runtime,
-      // never by a model, so they pose no recursive-delegation risk. The
-      // exemption is also load-bearing for checkpoint-writer, a fork agent whose
-      // LLM-visible tool schema must stay byte-identical to its (primary) parent's
-      // captured ForkContext.tools or the prefix cache breaks — see ForkContext
-      // JSDoc in actor/spawn.ts. Its real tool authority is the actor.tools
-      // whitelist set in tryStartCheckpointWriter, which already omits `actor`.
-      if (!hasActorTool(input.agent)) {
-        filtered = filtered.filter((tool) => tool.id !== ActorTool.id)
+      // Project before rendering both direct tools and exec declarations.
+      const sendOnly = sendOnlyActor(input.agent)
+      if (sendOnly) {
+        filtered = filtered.map((tool) => tool.id === ActorTool.id ? { ...tool, ...subagentMessaging } : tool)
       }
 
-      return { filtered, useGPTTools }
+      return { filtered, useGPTTools, sendOnly }
     })
 
     // Late-bound ref (see tool-script-ref.ts): exec dispatches through the full
@@ -428,6 +425,7 @@ export const layer = Layer.effect(
       includeHidden: boolean,
     ) {
       const availableTools = yield* available(input)
+      const builtinActor = (yield* InstanceState.get(state)).actor
       const selected = availableTools.useGPTTools && !includeHidden
         ? availableTools.filtered.filter((tool) => GPT_TOP_LEVEL_TOOLS.has(tool.id))
         : availableTools.filtered
@@ -436,18 +434,16 @@ export const layer = Layer.effect(
         selected,
         Effect.fnUntraced(function* (tool: Tool.Def) {
           using _ = log.time(tool.id)
-          const output = {
-            description: tool.description,
-            parameters: tool.parameters,
-          }
+          const output = tool === builtinActor && !availableTools.useGPTTools
+            ? yield* describeActor(input, tool)
+            : { description: tool.description, parameters: tool.parameters }
           yield* plugin.trigger("tool.definition", { toolID: tool.id }, output)
           return {
             id: tool.id,
             description: [
               output.description,
-              tool.id === ActorTool.id ? yield* describeTask(input.agent) : undefined,
               tool.id === WorkflowTool.id ? yield* describeWorkflow() : undefined,
-              tool.id === ToolScriptTool.id ? yield* describeToolScript(availableTools.filtered) : undefined,
+              tool.id === ToolScriptTool.id ? yield* describeToolScript(availableTools.filtered, availableTools.sendOnly) : undefined,
             ]
               .filter(Boolean)
               .join("\n"),

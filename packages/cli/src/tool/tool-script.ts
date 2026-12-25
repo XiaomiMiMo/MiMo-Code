@@ -481,29 +481,9 @@ export const ToolScriptTool = Tool.define(
     return {
       description: DESCRIPTION,
       parameters: z.object({
-        code: z
-          .string()
-          .describe(
-            "The `code` field value is raw JavaScript or TypeScript source for the body of an async function, not JSON or a Markdown code block. The outer exec tool arguments must still be a JSON object containing this field. Call tools via the global `tools` object; inspect `ALL_TOOLS` when needed; `return` the final aggregated value.",
-          ),
-        max_tool_calls: z
-          .number()
-          .int()
-          .min(1)
-          .max(MAX_TOOL_CALLS_CEILING)
-          .optional()
-          .describe(
-            `Tool call budget for this execution (default ${MAX_TOOL_CALLS_DEFAULT}, max ${MAX_TOOL_CALLS_CEILING}). Raise it only when the work genuinely needs more calls.`,
-          ),
-        timeout: z
-          .number()
-          .int()
-          .min(1)
-          .max(ACTIVE_DEADLINE_MS_CEILING)
-          .optional()
-          .describe(
-            `Compute-time budget in milliseconds (default ${ACTIVE_DEADLINE_MS_DEFAULT}, max ${ACTIVE_DEADLINE_MS_CEILING}). Counts only active script compute — time parked on tool calls is not charged.`,
-          ),
+        code: z.string(),
+        max_tool_calls: z.number().int().min(1).max(MAX_TOOL_CALLS_CEILING).optional(),
+        timeout: z.number().int().min(1).max(ACTIVE_DEADLINE_MS_CEILING).optional(),
       }),
       execute: (params: { code: string; max_tool_calls?: number; timeout?: number }, ctx: Tool.Context) =>
         Effect.gen(function* () {
@@ -592,7 +572,7 @@ export const ToolScriptTool = Tool.define(
                     apiModelID: model.api?.id,
                     family: model.family,
                     agent: agentInfo,
-                    explicitActor: Boolean(ctx.mentionedAgents?.length),
+                    mentionedAgents: ctx.mentionedAgents,
                     harness,
                   }
                 : undefined,

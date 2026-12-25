@@ -11,13 +11,11 @@ const MAX_RESPONSE_SIZE = 5 * 1024 * 1024 // 5MB
 const DEFAULT_TIMEOUT = 30 * 1000 // 30 seconds
 const MAX_TIMEOUT = 120 * 1000 // 2 minutes
 
+const DEFAULT_FORMAT = "markdown"
 const parameters = z.object({
-  url: z.string().describe("The URL to fetch content from"),
-  format: z
-    .enum(["text", "markdown", "html"])
-    .default("markdown")
-    .describe("The format to return the content in (text, markdown, or html). Defaults to markdown."),
-  timeout: z.number().describe("Optional timeout in seconds (max 120)").optional(),
+  url: z.string(),
+  format: z.enum(["text", "markdown", "html"]).optional().meta({ default: DEFAULT_FORMAT }),
+  timeout: z.number().optional(),
 })
 
 export const WebFetchTool = Tool.define(
@@ -63,13 +61,14 @@ export const WebFetchTool = Tool.define(
     return {
       description: DESCRIPTION,
       parameters,
-      execute: (params: z.infer<typeof parameters>, ctx: Tool.Context) =>
+      execute: (params: z.input<typeof parameters>, ctx: Tool.Context) =>
         Effect.gen(function* () {
           if (!params.url.startsWith("http://") && !params.url.startsWith("https://")) {
             throw new Error("URL must start with http:// or https://")
           }
 
           yield* Effect.promise(() => assertSafeUrl(params.url))
+          const format = params.format ?? DEFAULT_FORMAT
 
           yield* ctx.ask({
             permission: "webfetch",
@@ -77,7 +76,7 @@ export const WebFetchTool = Tool.define(
             always: ["*"],
             metadata: {
               url: params.url,
-              format: params.format,
+              format,
               timeout: params.timeout,
             },
           })
@@ -86,7 +85,7 @@ export const WebFetchTool = Tool.define(
 
           // Build Accept header based on requested format with q parameters for fallbacks
           let acceptHeader = "*/*"
-          switch (params.format) {
+          switch (format) {
             case "markdown":
               acceptHeader = "text/markdown;q=1.0, text/x-markdown;q=0.9, text/plain;q=0.8, text/html;q=0.7, */*;q=0.1"
               break
@@ -150,7 +149,7 @@ export const WebFetchTool = Tool.define(
           const content = new TextDecoder().decode(body)
 
           // Handle content based on requested format and actual content type
-          switch (params.format) {
+          switch (format) {
             case "markdown":
               if (contentType.includes("text/html")) {
                 const markdown = convertHTMLToMarkdown(content)

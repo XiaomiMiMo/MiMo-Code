@@ -42,7 +42,7 @@ export function supportsMedia(model: Provider.Model | undefined, kind: MediaKind
 }
 
 const parameters = z.object({
-  file_path: z.string().describe("Path to the file"),
+  file_path: z.string(),
 })
 
 function define<ID extends string>(id: ID, kind: MediaKind) {

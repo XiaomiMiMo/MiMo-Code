@@ -1,12 +1,2 @@
-- Fetches content from a specified URL
-- Takes a URL and optional format as input
-- Fetches the URL content, converts to requested format (markdown by default)
-- Returns the content in the specified format
-- Use this tool when you need to retrieve and analyze web content
-
-Usage notes:
-  - IMPORTANT: if another tool is present that offers better web fetching capabilities, is more targeted to the task, or has fewer restrictions, prefer using that tool instead of this one.
-  - Use a complete HTTP or HTTPS URL. The request starts with the specified scheme.
-  - Format options: "markdown" (default), "text", or "html"
-  - This tool is read-only and does not modify any files
-  - Responses over 5 MiB are rejected. The timeout includes downloading the body.
+Fetch a complete HTTP or HTTPS URL using its specified scheme. Prefer a more targeted tool when available.
+Responses over 5 MiB are rejected. The timeout includes the download (seconds, default 30, max 120).

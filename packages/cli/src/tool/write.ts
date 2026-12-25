@@ -15,8 +15,8 @@ import { Instance } from "../project/instance"
 import { assertWriteAllowed, askEditUnlessMemory } from "./external-directory"
 
 const parameters = z.strictObject({
-  file_path: z.string().describe("The absolute path to the file to write (must be absolute, not relative)"),
-  content: z.string().describe("The content to write to the file"),
+  file_path: z.string(),
+  content: z.string(),
 })
 
 export const WriteTool = Tool.define(

@@ -1,4 +1,2 @@
-Reads a file from the local filesystem.
- - `file_path` must be an absolute path.
- - Reads up to 2000 lines by default.
- - When you already know which part of the file you need, only read that part. This can be important for larger files.
+Read a file or list a directory by absolute path. Read only the relevant range when known.
+`offset` starts at line or entry 1 (0 also means the beginning). `limit` defaults to 2000 lines or entries.

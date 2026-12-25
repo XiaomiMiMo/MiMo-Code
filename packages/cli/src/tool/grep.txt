@@ -1,8 +1,3 @@
-- Fast content search tool that works with any codebase size
-- Searches file contents using regular expressions
-- Supports full regex syntax (eg. "log.*Error", "function\s+\w+", etc.)
-- Filter files by pattern with the include parameter (eg. "*.js", "*.{ts,tsx}")
-- Returns file paths and line numbers with at least one match sorted by modification time
-- Use this tool when you need to find files containing specific patterns
-- If you need to identify/count the number of matches within files, use the Bash tool with `rg` (ripgrep) directly. Do NOT use the Grep tool.
-- When you are doing an open-ended search that may require multiple rounds of globbing and grepping, consider the Actor tool if available
+Search file contents by regex and return matching paths and line numbers sorted by modification time.
+Omit `path` to search the current directory. Filter files with an `include` glob such as "*.{ts,tsx}".
+Use Bash with `rg` to count matches. For open-ended searches requiring multiple rounds, consider Actor when available.

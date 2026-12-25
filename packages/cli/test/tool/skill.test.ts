@@ -38,11 +38,13 @@ describe("tool.skill", () => {
         const registry = yield* ToolRegistry.Service
         const tool = (yield* registry.all()).find((item) => item.id === "skill")
         if (!tool) throw new Error("Skill tool not found")
+        expect(tool.description).toContain("follow its instructions")
+        expect(tool.description).not.toContain("run in a subagent")
         const schema = z.toJSONSchema(tool.parameters)
         expect(schema.required).toEqual(["skill"])
         expect(schema.properties).toEqual({
-          skill: { type: "string", description: "The name of a skill from the available-skills list. Do not guess names." },
-          args: { type: "string", description: "Optional arguments for the skill" },
+          skill: { type: "string" },
+          args: { type: "string" },
         })
         expect(tool.parameters.safeParse({ skill: "tool-skill" }).success).toBe(true)
         expect(tool.parameters.safeParse({ name: "tool-skill" }).success).toBe(false)

@@ -8,49 +8,49 @@ import type { SessionID } from "../session/schema"
 
 const id = "cron"
 
-const sessionFlag = z.string().min(1).optional().describe("Session id to act on. Defaults to current session.")
+const sessionFlag = z.string().min(1).optional()
 const kindSchema = z.enum(["cron", "loop"])
 
 const scheduleOperation = z.strictObject({
   action: z.literal("schedule"),
-  cron: z.string().min(1).describe("5-field cron expression (minute hour dom month dow), evaluated in UTC."),
-  prompt: z.string().min(1).describe("Prompt to send to the agent when the job fires."),
-  one_shot: z.boolean().optional().describe("If true, run once and remove."),
-  durable: z.boolean().optional().describe("If true, persist across session restart."),
+  cron: z.string().min(1),
+  prompt: z.string().min(1),
+  one_shot: z.boolean().optional(),
+  durable: z.boolean().optional(),
   session_id: sessionFlag,
 })
 
 const loopOperation = z.strictObject({
   action: z.literal("loop"),
-  delay_seconds: z.number().int().min(1).max(86_400).describe("Delay before next fire; clamped to [60, 3600] by scheduler."),
-  prompt: z.string().min(1).describe("Loop body prompt; identifies the loop across turns."),
-  reason: z.string().min(1).optional().describe("Why this loop is being armed/extended."),
+  delay_seconds: z.number().int().min(1).max(86_400),
+  prompt: z.string().min(1),
+  reason: z.string().min(1).optional(),
   session_id: sessionFlag,
 })
 
 const listOperation = z.strictObject({
   action: z.literal("list"),
-  kind: kindSchema.optional().describe("Filter by job kind."),
-  durable_only: z.boolean().optional().describe("Only show durable jobs."),
+  kind: kindSchema.optional(),
+  durable_only: z.boolean().optional(),
   session_id: sessionFlag,
 })
 
 const getOperation = z.strictObject({
   action: z.literal("get"),
-  id: z.string().min(1).describe("Job id returned by schedule/list."),
+  id: z.string().min(1),
   session_id: sessionFlag,
 })
 
 const deleteOperation = z.strictObject({
   action: z.literal("delete"),
-  id: z.string().min(1).describe("Job id to cancel."),
+  id: z.string().min(1),
   session_id: sessionFlag,
 })
 
 const renameOperation = z.strictObject({
   action: z.literal("rename"),
-  id: z.string().min(1).describe("Job id whose prompt body to replace."),
-  prompt: z.string().min(1).describe("New prompt body."),
+  id: z.string().min(1),
+  prompt: z.string().min(1),
   session_id: sessionFlag,
 })
 

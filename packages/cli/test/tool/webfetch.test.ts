@@ -26,7 +26,7 @@ async function withFetch(fetch: (req: Request) => Response | Promise<Response>, 
   await fn(server.url)
 }
 
-function exec(args: { url: string; format: "text" | "markdown" | "html"; timeout?: number }) {
+function exec(args: { url: string; format?: "text" | "markdown" | "html"; timeout?: number }) {
   return WebFetchTool.pipe(
     Effect.flatMap((info) => info.init()),
     Effect.flatMap((tool) => tool.execute(args, ctx)),
@@ -36,6 +36,20 @@ function exec(args: { url: string; format: "text" | "markdown" | "html"; timeout
 }
 
 describe("tool.webfetch", () => {
+  test("omitting format converts HTML to Markdown", async () => {
+    await withFetch(
+      () => new Response("<p><strong>example</strong></p>", { headers: { "content-type": "text/html" } }),
+      async (url) => {
+        await Instance.provide({
+          directory: projectRoot,
+          fn: async () => {
+            expect((await exec({ url: url.href })).output).toBe("**example**")
+          },
+        })
+      },
+    )
+  })
+
   const maxBytes = 5 * 1024 * 1024
   for (const [name, size, timeout, error] of [
     ["times out while reading an unfinished body", 1024, 0.5, "Request timed out"],

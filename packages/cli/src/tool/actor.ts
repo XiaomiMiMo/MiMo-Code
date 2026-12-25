@@ -23,6 +23,17 @@ import { inboxServiceRef } from "@/inbox/inbox-ref"
 import { inboxControllerRef } from "@/inbox"
 import { Effect, Deferred } from "effect"
 
+export const subagentMessaging = {
+  description: 'Send a text message to another subagent in this session or to "main". Use an ID supplied by the parent or an inbox sender. Do not delegate work or reply just to acknowledge a message.',
+  parameters: z.strictObject({
+    operation: z.strictObject({
+      action: z.literal("send"),
+      to_actor_id: z.string().min(1),
+      content: z.string().min(1),
+    }),
+  }),
+}
+
 export interface ActorPromptOps {
   cancel(sessionID: SessionID): void
   resolvePromptParts(template: string): Effect.Effect<SessionPrompt.PromptInput["parts"]>
@@ -31,7 +42,53 @@ export interface ActorPromptOps {
 
 const id = "actor"
 
-const MODEL_PARAM_DESCRIPTION = "A full provider/model ID or a model group name."
+export function spawnableAgent(agent: Agent.Info) {
+  return agent.mode === "subagent" && !agent.hidden
+}
+
+const actor_id = z.string().min(1)
+const timeout_ms = z.number().int().positive().optional()
+const controls = [
+  z.strictObject({ action: z.literal("status"), actor_id }),
+  z.strictObject({ action: z.literal("wait"), actor_id, timeout_ms }),
+  z.strictObject({ action: z.literal("cancel"), actor_id }),
+  z.strictObject({
+    action: z.literal("send"),
+    to_session_id: z.string().min(1).optional().describe("Defaults to the current session."),
+    to_actor_id: z.string().min(1),
+    content: z.string().min(1),
+    type: z.string().optional().describe("Default text uses <inbox>. actor_notification passes pre-rendered content through."),
+  }),
+  z.strictObject({
+    action: z.literal("models").describe("List configured models."),
+    vision: z.boolean().optional().describe("Only models accepting image input."),
+    limit: z.number().int().positive().optional().describe("Default 50."),
+  }),
+] as const
+
+// Some providers stringify a union without an explicit object type.
+export const actorControls = z.strictObject({
+  operation: z.discriminatedUnion("action", controls).meta({ type: "object" }),
+})
+
+export function actorParameters(names: string[]) {
+  const launch = {
+    description: z.string().min(1).describe("3–5 word task title."),
+    prompt: z.string().min(1),
+    subagent_type: z.enum(names),
+    model: z.string().min(1).optional().describe("A full provider/model ID or a model group name."),
+    command: z.string().min(1).optional().describe("Command that triggered the task."),
+    task_id: z.string().min(1).optional(),
+    output_schema: z.record(z.string(), z.any()).optional().describe("JSON Schema for one StructuredOutput result."),
+  }
+  return z.strictObject({
+    operation: z.discriminatedUnion("action", [
+      z.strictObject({ action: z.literal("spawn"), ...launch }),
+      z.strictObject({ action: z.literal("run"), ...launch, timeout_ms }),
+      ...controls,
+    ]).meta({ type: "object" }),
+  })
+}
 
 export const ActorTool = Tool.define(
   id,
@@ -67,183 +124,39 @@ export const ActorTool = Tool.define(
     // (per-invocation), not at service-resolution time when ActorTool is
     // wired into ToolRegistry's layer.
     return Effect.fn("ActorTool.init")(function* () {
-      // F36a: build subagent_type as a dynamic z.enum from the agent registry,
-      // filtered to spawnable agents (mode === "subagent" && !hidden). Excludes
-      // hidden internals (title, summary, checkpoint-writer per F24) and
-      // includes both native registry agents (general/explore) and
-      // user-config-defined subagents. This gives the LLM a discoverable,
-      // validated list of agent types — replaces the prior bare z.string()
-      // that the model couldn't introspect (root cause of three harness runs
-      // with zero subagent spawns).
-      const allAgents = yield* agent.list()
-      const spawnable = allAgents.filter((a) => a.mode === "subagent" && !a.hidden)
-      const spawnableNames = spawnable.map((a) => a.name)
-      if (spawnableNames.length === 0) {
-        return yield* Effect.die(new Error("No spawnable subagent types"))
-      }
-      const subagentTypeEnum = z.enum(spawnableNames as [string, ...string[]])
-
-      const actorIdRequiredField = z
-        .string()
-        .min(1)
-        .describe(
-          "Actor session id to operate on. Distinct from the user-task IDs (T1, T2, ...) used by the `task` tool.",
-        )
-
-      const timeoutField = z
-        .number()
-        .int()
-        .positive()
-        .optional()
-        .describe("(optional) Milliseconds to wait before returning { status: 'timeout' }. Default 600000 (10 min).")
-
-      const runSchema = z.strictObject({
-        action: z
-          .literal("run")
-          .describe(
-            "Blocking exception for a tiny lookup required before your next decision. User input or timeout ends only the wait.",
-          ),
-        description: z.string().min(1).describe("A short (3-5 words) description of the task."),
-        prompt: z.string().min(1).describe("The task for the agent to perform."),
-        subagent_type: subagentTypeEnum.describe("The type of specialized agent to use for this task."),
-        model: z
-          .string()
-          .min(1)
-          .optional()
-          .describe(MODEL_PARAM_DESCRIPTION),
-        timeout_ms: timeoutField,
-        command: z.string().min(1).optional().describe("(optional) The command that triggered this task."),
-        task_id: z
-          .string()
-          .min(1)
-          .optional()
-          .describe(
-            "Task ID from this session (e.g. T4). Invalid IDs leave work untracked. Omit for ad-hoc work.",
-          ),
-        output_schema: z
-          .record(z.string(), z.any())
-          .optional()
-          .describe(
-            "JSON Schema for a single structured result returned via StructuredOutput.",
-          ),
-      })
-
-      const spawnSchema = z.strictObject({
-        action: z
-          .literal("spawn")
-          .describe(
-            "Default. Start background work in parallel and return actor_id immediately.",
-          ),
-        description: z.string().min(1).describe("A short (3-5 words) description of the task."),
-        prompt: z.string().min(1).describe("The task for the agent to perform."),
-        subagent_type: subagentTypeEnum.describe("The type of specialized agent to use for this task."),
-        model: z
-          .string()
-          .min(1)
-          .optional()
-          .describe(MODEL_PARAM_DESCRIPTION),
-        command: z.string().min(1).optional().describe("(optional) The command that triggered this task."),
-        task_id: z
-          .string()
-          .min(1)
-          .optional()
-          .describe(
-            "Task ID from this session (e.g. T4). Invalid IDs leave work untracked. Omit for ad-hoc work.",
-          ),
-        output_schema: z
-          .record(z.string(), z.any())
-          .optional()
-          .describe(
-            "JSON Schema for a single structured result returned via StructuredOutput.",
-          ),
-      })
-
-      const statusSchema = z.strictObject({
-        action: z.literal("status"),
-        actor_id: actorIdRequiredField,
-      })
-
-      const waitSchema = z.strictObject({
-        action: z.literal("wait"),
-        actor_id: actorIdRequiredField,
-        timeout_ms: timeoutField,
-      })
-
-      const cancelSchema = z.strictObject({
-        action: z.literal("cancel"),
-        actor_id: actorIdRequiredField,
-      })
-
-      const sendSchema = z.strictObject({
-        action: z.literal("send"),
-        to_session_id: z
-          .string()
-          .min(1)
-          .optional()
-          .describe(
-            "(optional) Target session ID. Defaults to the current session — useful for sending to subagents in this session.",
-          ),
-        to_actor_id: z
-          .string()
-          .min(1)
-          .describe(
-            "Target actor ID. Use 'main' to send to a session's main agent, or a subagent ID like 'explore-1'.",
-          ),
-        content: z.string().min(1).describe("Message content (plain text). Wrapped in <inbox> for the receiver."),
-        type: z
-          .string()
-          .optional()
-          .describe(
-            "(optional) Message type. Default 'text' is wrapped in <inbox>...</inbox>. 'actor_notification' is passed through verbatim (sender pre-renders).",
-          ),
-      })
-
-      const modelsSchema = z.strictObject({
-        action: z.literal("models").describe("List configured models."),
-        vision: z.boolean().optional().describe("(optional) If true, list only vision-capable models (models that accept image input)."),
-        limit: z.number().int().positive().optional().describe("(optional) Max number of models to return. Default 50."),
-      })
-
-      const parameters = z.strictObject({
-        // .meta({ type: "object" }) is REQUIRED — without it the emitted JSON
-        // schema's `operation` node has only `anyOf`, no `type`, and some models
-        // (notably mimo-v2.5-pro) stringify the whole envelope
-        // ({"operation":"{\"action\":\"run\",...}"}) which fails zod validation.
-        // The root strictObject also means flattenDiscriminatedUnion finds no
-        // root-level union and passes through unchanged — root keeps exactly one
-        // key (`operation`), so models can't drop the discriminator.
-        operation: z
-          .discriminatedUnion("action", [
-            // spawn first: it is the default action, and the model reads this
-            // union in order. run stays available but is listed as the exception.
-            spawnSchema,
-            runSchema,
-            statusSchema,
-            waitSchema,
-            cancelSchema,
-            sendSchema,
-            modelsSchema,
-          ])
-          .meta({ type: "object" }),
-      })
+      const names = (yield* agent.list()).filter(spawnableAgent).map((agent) => agent.name)
+      if (!names.length) return yield* Effect.die(new Error("No spawnable subagent types"))
+      const parameters = actorParameters(names)
 
       const run = Effect.fn("ActorTool.execute")(function* (input: z.infer<typeof parameters>, ctx: Tool.Context) {
         const op = input.operation
         const bridge = yield* EffectBridge.make()
         const cfg = yield* config.get()
 
-        // When called through exec, subagents may only use `send` to communicate
-        // with the parent. All other actions (spawn, run, cancel, status, wait,
-        // models) are restricted to primary agents. Peer actors have a primary
-        // agent type so they are unaffected by this guard.
-        if (ctx.extra?.fromExec) {
-          const caller = yield* agent.get(ctx.agent)
-          if (caller?.mode === "subagent" && op.action !== "send") {
-            return yield* Effect.fail(
-              new RecoverableError(
-                `Subagents can only use actor send to communicate with the parent agent. You are running as "${caller.name}"; use actor send with to_actor_id="main" to report progress or findings.`,
-              ),
-            )
+        // Runtime subtasks carry the target agent name. A model's @mention
+        // permission bypass must never grant a subagent delegation rights.
+        const caller = yield* agent.get(ctx.agent)
+        const sender = ctx.actorID && ctx.actorID !== "main"
+          ? yield* actorRegistry.get(ctx.sessionID, ctx.actorID)
+          : undefined
+        if (sender?.mode === "subagent" || (caller?.mode === "subagent" && !ctx.extra?.runtimeSubtask)) {
+          if (op.action !== "send") {
+            return yield* Effect.fail(new RecoverableError("Subagents can only use actor send within this session."))
+          }
+          if (op.to_session_id != null && op.to_session_id !== ctx.sessionID) {
+            return yield* Effect.fail(new RecoverableError("Subagents cannot send across sessions."))
+          }
+          if (op.type != null && op.type !== "text") {
+            return yield* Effect.fail(new RecoverableError("Subagents can only send text messages."))
+          }
+          if (op.to_actor_id === ctx.actorID) {
+            return yield* Effect.fail(new RecoverableError("Subagents cannot send messages to themselves."))
+          }
+          if (op.to_actor_id !== "main") {
+            const target = yield* actorRegistry.get(ctx.sessionID, op.to_actor_id)
+            if (target && (target.mode !== "subagent" || SYSTEM_SPAWNED_AGENT_TYPES.has(target.agent))) {
+              return yield* Effect.fail(new RecoverableError("Only main and ordinary subagents can receive messages."))
+            }
           }
         }
 
@@ -428,27 +341,11 @@ export const ActorTool = Tool.define(
         // op.action ==="run" or "spawn" — schema guarantees
         // description / prompt / subagent_type are present and non-empty.
         //
-        // Final defence line for the no-nested-delegation invariant that
-        // ToolRegistry.available already enforces by masking `actor` out of every
-        // subagent's schema: refuse a spawn whose caller is itself a subagent, so
-        // a stale prompt-cached schema or a hand-rolled call site cannot recurse.
-        // bypassAgentCheck marks a dispatch that did NOT originate from a model
-        // deciding to delegate — handleSubtask (where ctx.agent is the CHILD being
-        // spawned, not the caller) and explicit user @agent mentions — so those
-        // legitimately pass through.
         const unmentioned = ctx.mentionedAgents?.length && !ctx.mentionedAgents.includes(op.subagent_type)
         if (unmentioned && cfg.experimental?.enable_actor_tool === false) {
           return yield* Effect.fail(new RecoverableError("Only explicitly mentioned agents may be launched this turn."))
         }
         if (!ctx.extra?.bypassAgentCheck || unmentioned) {
-          const caller = yield* agent.get(ctx.agent)
-          if (caller?.mode === "subagent" && !SYSTEM_SPAWNED_AGENT_TYPES.has(caller.name)) {
-            return yield* Effect.fail(
-              new RecoverableError(
-                `Subagents cannot spawn other subagents. You are running as "${caller.name}"; complete this task yourself with the tools available to you.`,
-              ),
-            )
-          }
           yield* ctx.ask({
             permission: "actor",
             patterns: [op.subagent_type],

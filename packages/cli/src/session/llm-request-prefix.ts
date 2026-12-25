@@ -36,6 +36,7 @@ import type { PromptConfig } from "./session"
 export const buildLLMRequestPrefix = Effect.fn("Session.buildLLMRequestPrefix")(function* (input: {
   sessionID: SessionID
   agent: Agent.Info
+  runtimePermission?: Agent.Info["permission"]
   model: Provider.Model
   languageProvider?: string
   msgs: MessageV2.WithParts[]
@@ -93,12 +94,12 @@ export const buildLLMRequestPrefix = Effect.fn("Session.buildLLMRequestPrefix")(
 
   // Resolve tools using parent agent's permission and toolAllowlist
   const toolDefs = yield* toolRegistry.tools({
-    explicitActor: Tool.mentionedAgents(input.msgs).length > 0,
+    mentionedAgents: Tool.mentionedAgents(input.msgs),
     modelID: input.model.id,
     apiModelID: input.model.api.id,
     family: input.model.family,
     providerID: input.model.providerID,
-    agent: input.agent,
+    agent: input.runtimePermission ? { ...input.agent, permission: input.runtimePermission } : input.agent,
     harness: lastUser.harness,
   })
   const tools: Record<string, AITool> = {}

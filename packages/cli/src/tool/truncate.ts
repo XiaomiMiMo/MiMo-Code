@@ -29,7 +29,7 @@ export const GLOB = path.join(TRUNCATION_DIR, "*")
 export type Result = { content: string; truncated: false } | { content: string; truncated: true; outputPath: string }
 
 function hasActorTool(agent?: Agent.Info) {
-  if (!agent?.permission) return false
+  if (!agent?.permission || agent.mode === "subagent") return false
   return evaluate("actor", "*", agent.permission).action !== "deny"
 }
 

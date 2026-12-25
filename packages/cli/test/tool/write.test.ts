@@ -71,8 +71,8 @@ describe("tool.write", () => {
         expect(schema.required).toEqual(["file_path", "content"])
         expect(schema.additionalProperties).toBe(false)
         expect(schema.properties).toEqual({
-          file_path: { type: "string", description: "The absolute path to the file to write (must be absolute, not relative)" },
-          content: { type: "string", description: "The content to write to the file" },
+          file_path: { type: "string" },
+          content: { type: "string" },
         })
       }),
     ),

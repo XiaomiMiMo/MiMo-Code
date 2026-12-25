@@ -778,6 +778,7 @@ export const layer = Layer.effect(
         const prefix = yield* buildLLMRequestPrefix({
           sessionID: input.sessionID,
           agent: ag,
+          runtimePermission,
           model,
           msgs: captureMessages,
           languageProvider: language.provider,
@@ -1913,12 +1914,12 @@ NOTE: At any point in time through this workflow you should feel free to ask the
       // direct call still resolves. `activeTools` below is the separate provider-
       // facing schema allowlist and stays compact in Codex mode.
       for (const item of yield* registry.registered({
-        explicitActor: input.mentionedAgents.length > 0,
+        mentionedAgents: input.mentionedAgents,
         modelID: input.model.id,
         apiModelID: input.model.api.id,
         family: input.model.family,
         providerID: input.model.providerID,
-        agent: input.agent,
+        agent: { ...input.agent, permission: Agent.runtimePermission(input.agent, input.session.permission) },
         harness: input.harness,
       })) {
         const schema = ProviderTransform.schema(input.model, z.toJSONSchema(item.parameters))
@@ -2624,7 +2625,7 @@ NOTE: At any point in time through this workflow you should feel free to ask the
           sessionID,
           abort: taskAbort.signal,
           callID: part.callID,
-          extra: { bypassAgentCheck: true, promptOps },
+          extra: { bypassAgentCheck: true, runtimeSubtask: true, promptOps },
           messages: msgs,
           metadata: (val: { title?: string; metadata?: Record<string, any> }) =>
             Effect.gen(function* () {
@@ -6313,6 +6314,7 @@ NOTE: At any point in time through this workflow you should feel free to ask the
                 const initialPrefix = yield* buildLLMRequestPrefix({
                   sessionID,
                   agent,
+                  runtimePermission,
                   model,
                   languageProvider: (yield* provider.getLanguage(model)).provider,
                   msgs,
@@ -6344,6 +6346,7 @@ NOTE: At any point in time through this workflow you should feel free to ask the
                   const prefix = yield* buildLLMRequestPrefix({
                     sessionID,
                     agent,
+                    runtimePermission,
                     model,
                     languageProvider: (yield* provider.getLanguage(model)).provider,
                     msgs,

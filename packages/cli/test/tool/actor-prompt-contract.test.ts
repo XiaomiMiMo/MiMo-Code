@@ -26,9 +26,7 @@ test("task journaling and subagent messaging respect tool availability", () => {
     "The runtime records progress automatically for writable agents when memory writes are enabled.",
   )
   expect(prompt).toContain("Subagents report via their final response")
-  expect(prompt).toContain(
-    'If Actor is available to a subagent, its only allowed action is `send` with `to_actor_id: "main"`',
-  )
+  expect(prompt).toContain("can only use `send` to reach `main` or another subagent in the same session")
 })
 
 test("provider clarification only applies to a requested model", () => {
