@@ -139,8 +139,8 @@ describe("AttachmentBlob store", () => {
     }
     const movedTool = AttachmentBlob.externalizePart(largeTool, root)
     expect(AttachmentBlob.isBlobUrl(movedTool.state.output)).toBe(true)
-    expect(AttachmentBlob.isBlobUrl((movedTool.state.metadata as Record<string, string>).output)).toBe(true)
-    expect((movedTool.state.metadata as Record<string, string>).output).toBe(movedTool.state.output)
+    expect(AttachmentBlob.isBlobUrl(movedTool.state.metadata.output)).toBe(true)
+    expect(movedTool.state.metadata.output).toBe(movedTool.state.output)
     expect((movedTool.state.metadata as Record<string, unknown>).outputPreview).toBe(
       largeOutput.slice(0, AttachmentBlob.TOOL_OUTPUT_PREVIEW_CHARS),
     )
@@ -164,8 +164,8 @@ describe("AttachmentBlob store", () => {
     }
     const movedDistinct = AttachmentBlob.externalizePart(distinctTool, root)
     expect(AttachmentBlob.isBlobUrl(movedDistinct.state.output)).toBe(true)
-    expect(AttachmentBlob.isBlobUrl((movedDistinct.state.metadata as Record<string, string>).output)).toBe(true)
-    expect((movedDistinct.state.metadata as Record<string, string>).output).not.toBe(movedDistinct.state.output)
+    expect(AttachmentBlob.isBlobUrl(movedDistinct.state.metadata.output)).toBe(true)
+    expect(movedDistinct.state.metadata.output).not.toBe(movedDistinct.state.output)
     expect(isDeepStrictEqual(AttachmentBlob.hydratePart(movedDistinct, root), distinctTool)).toBe(true)
 
     // Completed tool without metadata.output also round-trips cleanly (synthetic outputPreview stripped).
@@ -577,7 +577,9 @@ describe("media and large tool outputs leave part rows", () => {
           },
         })
 
-        const storedTool = storedData(bigTool.id) as { state: { output: string; metadata: Record<string, unknown> } }
+        const storedTool = storedData(bigTool.id) as unknown as {
+          state: { output: string; metadata: Record<string, unknown> }
+        }
         expect(AttachmentBlob.isBlobUrl(storedTool.state.output)).toBe(true)
         expect(AttachmentBlob.isBlobUrl(storedTool.state.metadata.output as string)).toBe(true)
         expect(storedTool.state.metadata.outputPreview).toBe(
@@ -593,9 +595,10 @@ describe("media and large tool outputs leave part rows", () => {
         const projectedFull = Database.use((db) =>
           db.select(projection(false)).from(PartTable).where(eq(PartTable.id, bigTool.id as PartID)).get(),
         )
-        expect((projectedFull?.data as { state?: { metadata?: { outputPreview?: string } } })?.state?.metadata?.outputPreview).toBe(
-          largeOutput.slice(0, AttachmentBlob.TOOL_OUTPUT_PREVIEW_CHARS),
-        )
+        expect(
+          (projectedFull?.data as unknown as { state?: { metadata?: { outputPreview?: string } } })?.state?.metadata
+            ?.outputPreview,
+        ).toBe(largeOutput.slice(0, AttachmentBlob.TOOL_OUTPUT_PREVIEW_CHARS))
 
         // Also add a >32 KiB completed tool output WITHOUT metadata.output to test both shapes in export -> import.
         const largeOutputNoMeta = "no-meta-output-line\n".repeat(2500)
@@ -845,7 +848,7 @@ describe("media and large tool outputs leave part rows", () => {
         expect(AttachmentBlob.mapFiles(storedData(tool.id)!, (file) => AttachmentBlob.hydrate(file))).toEqual(
           AttachmentBlob.mapFiles(storedData(tool.id)!, (file) => ({ ...file, url: PNG_URL })),
         )
-        const migratedLarge = storedData(largeLegacyId) as { state: { output: string } }
+        const migratedLarge = storedData(largeLegacyId) as unknown as { state: { output: string } }
         expect(AttachmentBlob.isBlobUrl(migratedLarge.state.output)).toBe(true)
         expect(AttachmentBlob.hydratePart(migratedLarge).state.output).toBe(largeLegacyOutput)
         // Done is recorded in this database, not in a file shared by every database.

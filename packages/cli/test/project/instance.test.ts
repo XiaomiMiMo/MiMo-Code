@@ -118,7 +118,7 @@ test("TTL sweep evicts stale idle instances, emits server.instance.disposed, and
 
   const events: string[] = []
   const onEvent = (event: GlobalEvent) => {
-    if (event.payload.type === "server.instance.disposed") {
+    if (event.payload.type === "server.instance.disposed" && event.directory) {
       events.push(event.directory)
     }
   }
