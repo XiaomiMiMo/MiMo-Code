@@ -218,4 +218,99 @@ describe("util.AsyncQueue", () => {
     expect(last).toBe(total - 1)
     expect(q.size).toBe(0)
   })
+
+  test("normalizes fractional, zero, negative, NaN, and Infinity capacities safely", async () => {
+    // Fractional capacity 1.5 -> floors to 1 without corrupting the ring buffer.
+    const q15 = new AsyncQueue<number>({ capacity: 1.5 })
+    q15.push(1)
+    q15.push(2)
+    expect(q15.size).toBe(1)
+    expect(q15.dropped).toBe(1)
+    expect(await q15.next()).toBe(2)
+    expect(q15.size).toBe(0)
+
+    // Fractional capacity 2.9 -> floors to 2.
+    const q29 = new AsyncQueue<number>({ capacity: 2.9 })
+    q29.push(10)
+    q29.push(20)
+    q29.push(30)
+    expect(q29.size).toBe(2)
+    expect(q29.dropped).toBe(1)
+    expect(await q29.next()).toBe(20)
+    expect(await q29.next()).toBe(30)
+    expect(q29.size).toBe(0)
+
+    // 0.5, 0, -1, -Infinity, NaN all normalize to 0 (drop when no waiter, deliver when waiter exists).
+    for (const cap of [0.5, 0, -1, -Infinity, Number.NaN]) {
+      const q0 = new AsyncQueue<string>({ capacity: cap })
+      q0.push("a")
+      q0.push("b")
+      expect(q0.size).toBe(0)
+      expect(q0.dropped).toBe(2)
+
+      const waiter = q0.next()
+      q0.push("direct")
+      expect(await waiter).toBe("direct")
+      expect(q0.size).toBe(0)
+      expect(q0.dropped).toBe(2)
+    }
+
+    // Explicit Infinity stays unbounded.
+    const qInf = new AsyncQueue<number>({ capacity: Infinity })
+    for (let i = 0; i < 100; i++) qInf.push(i)
+    expect(qInf.size).toBe(100)
+    expect(qInf.dropped).toBe(0)
+  })
+
+  test("supports clear() followed by subsequent pushes and drains across small and large buffers", async () => {
+    for (const initialCount of [5, 200]) {
+      const q = new AsyncQueue<number>({ capacity: 500 })
+      for (let i = 0; i < initialCount; i++) q.push(i)
+      expect(q.size).toBe(initialCount)
+
+      q.clear()
+      expect(q.size).toBe(0)
+      if (initialCount > 64) {
+        expect((q as unknown as { buf: unknown[] }).buf.length).toBe(0)
+      }
+
+      // Calling clear() again on empty queue is a no-op.
+      q.clear()
+      expect(q.size).toBe(0)
+
+      // Push and drain fresh items after clear().
+      for (let i = 1000; i < 1020; i++) q.push(i)
+      expect(q.size).toBe(20)
+      for (let i = 1000; i < 1020; i++) {
+        expect(await q.next()).toBe(i)
+      }
+      expect(q.size).toBe(0)
+    }
+  })
+
+  test("shrinks resolvers backing array after a large waiter spike drains", async () => {
+    const q = new AsyncQueue<number>()
+    const resolvers = () => (q as unknown as { resolvers: unknown[] }).resolvers
+
+    const pending: Promise<number>[] = []
+    for (let i = 0; i < 200; i++) {
+      pending.push(q.next())
+    }
+    expect(resolvers().length).toBe(200)
+
+    const initialRef = resolvers()
+    for (let i = 0; i < 200; i++) {
+      q.push(i)
+    }
+    expect(await Promise.all(pending)).toEqual(Array.from({ length: 200 }, (_, i) => i))
+
+    // Backing array must be replaced with a fresh empty array after > 64 waiter spike.
+    expect(resolvers().length).toBe(0)
+    expect(resolvers()).not.toBe(initialRef)
+
+    // Subsequent waiter delivery works cleanly.
+    const next = q.next()
+    q.push(999)
+    expect(await next).toBe(999)
+  })
 })

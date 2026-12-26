@@ -300,35 +300,47 @@ export const layer: Layer.Layer<
     // Per-session coalesced background trigger so rapid finish-step ticks do
     // not fork overlapping fibers into `scope`.
     const summarizeState = new Map<SessionID, { running: boolean; nextMessageID?: MessageID }>()
+    const clearSummarizeEntry = (
+      sessionID: SessionID,
+      entry: { running: boolean; nextMessageID?: MessageID },
+    ) => {
+      entry.running = false
+      if (summarizeState.get(sessionID) === entry) {
+        summarizeState.delete(sessionID)
+      }
+    }
     const scheduleSummarize = (sessionID: SessionID, messageID: MessageID) =>
-      Effect.suspend(() => {
-        const existing = summarizeState.get(sessionID)
-        if (existing?.running) {
-          existing.nextMessageID = messageID
-          return Effect.void
-        }
-        const entry: { running: boolean; nextMessageID?: MessageID } = { running: true }
-        summarizeState.set(sessionID, entry)
-        const loop = Effect.gen(function* () {
-          let current: MessageID | undefined = messageID
-          while (current) {
-            const target = current
-            entry.nextMessageID = undefined
-            yield* summary.summarize({ sessionID, messageID: target }).pipe(Effect.ignore)
-            current = entry.nextMessageID
+      Effect.uninterruptible(
+        Effect.suspend(() => {
+          const existing = summarizeState.get(sessionID)
+          if (existing?.running) {
+            existing.nextMessageID = messageID
+            return Effect.void
           }
-        }).pipe(
-          Effect.ensuring(
-            Effect.sync(() => {
-              entry.running = false
-              if (summarizeState.get(sessionID) === entry) {
-                summarizeState.delete(sessionID)
+          const entry: { running: boolean; nextMessageID?: MessageID } = { running: true }
+          summarizeState.set(sessionID, entry)
+          const loop = Effect.gen(function* () {
+            let current: MessageID = messageID
+            while (true) {
+              const target = current
+              entry.nextMessageID = undefined
+              yield* summary.summarize({ sessionID, messageID: target }).pipe(Effect.ignore)
+              const next = entry.nextMessageID
+              if (!next) {
+                clearSummarizeEntry(sessionID, entry)
+                return
               }
-            }),
-          ),
-        )
-        return Effect.forkIn(loop, scope).pipe(Effect.asVoid)
-      })
+              current = next
+            }
+          }).pipe(Effect.ensuring(Effect.sync(() => clearSummarizeEntry(sessionID, entry))))
+          return Effect.forkIn(loop, scope).pipe(
+            Effect.onExit((exit) =>
+              Exit.isFailure(exit) ? Effect.sync(() => clearSummarizeEntry(sessionID, entry)) : Effect.void,
+            ),
+            Effect.asVoid,
+          )
+        }),
+      )
 
     const create = Effect.fn("SessionProcessor.create")(function* (input: Input) {
       // Pre-capture snapshot before the LLM stream starts. The AI SDK
@@ -938,7 +950,7 @@ export const layer: Layer.Layer<
                 total_tokens_out: stepTokensOut,
               })
               .pipe(Effect.ignore)
-            yield* scheduleSummarize(ctx.sessionID, ctx.assistantMessage.parentID)
+            if (isMain) yield* scheduleSummarize(ctx.sessionID, ctx.assistantMessage.parentID)
             if (
               !ctx.assistantMessage.summary &&
               isOverflow({ cfg: yield* config.get(), tokens: usage.tokens, model: ctx.model })

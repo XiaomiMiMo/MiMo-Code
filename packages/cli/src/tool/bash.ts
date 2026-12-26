@@ -785,11 +785,12 @@ export const BashTool = Tool.define(
           let metadataDirty = false
           let lastEmittedAt = -Infinity
 
-          const signalWake = () => {
-            if (wakeSignaled) return Effect.void
-            wakeSignaled = true
-            return Deferred.succeed(wake, undefined).pipe(Effect.asVoid)
-          }
+          const signalWake = () =>
+            Effect.suspend(() => {
+              if (wakeSignaled) return Effect.void
+              wakeSignaled = true
+              return Deferred.succeed(wake, undefined).pipe(Effect.asVoid)
+            })
 
           const emitMetadata = () =>
             Effect.suspend(() => {
@@ -797,7 +798,7 @@ export const BashTool = Tool.define(
               metadataDirty = false
               const snapshot = buildPreview()
               last = snapshot
-              lastEmittedAt = Date.now()
+              lastEmittedAt = performance.now()
               return ctx.metadata({
                 metadata: {
                   output: snapshot,
@@ -817,7 +818,7 @@ export const BashTool = Tool.define(
                 wake = Deferred.makeUnsafe<void>()
                 wakeSignaled = false
                 if (!metadataDirty) continue
-                const wait = METADATA_THROTTLE_MS - (Date.now() - lastEmittedAt)
+                const wait = METADATA_THROTTLE_MS - (performance.now() - lastEmittedAt)
                 if (wait > 0) {
                   yield* Effect.raceFirst(
                     Effect.sleep(`${wait} millis`),
@@ -883,7 +884,7 @@ export const BashTool = Tool.define(
                         fullBytes = 0
                       }),
                     ),
-                    Effect.andThen(signalWake()),
+                    Effect.andThen(() => signalWake()),
                   )
                 }
               }
@@ -916,7 +917,11 @@ export const BashTool = Tool.define(
             yield* handle.kill({ forceKillAfter: "3 seconds" }).pipe(Effect.orDie)
           }
 
-          if (exit.kind === "exit") yield* Fiber.join(output)
+          if (exit.kind === "exit") {
+            yield* Fiber.join(output)
+          } else {
+            yield* Fiber.interrupt(output)
+          }
           isFinished = true
           yield* Deferred.succeed(finished, undefined)
           yield* Fiber.join(metadataFlusher)

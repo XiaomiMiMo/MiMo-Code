@@ -1780,6 +1780,134 @@ describe("tool.bash hotpath throttling and buffering", () => {
       },
     })
   })
+
+  test("keeps final streamed ctx.metadata consistent with returned preview on abort and timeout", async () => {
+    await Instance.provide({
+      directory: projectRoot,
+      fn: async () => {
+        const bash = await initBash()
+
+        // 1. Abort case: stream bursts continuously and abort mid-flight.
+        const abortUpdates: string[] = []
+        const controller = new AbortController()
+        const abortScript =
+          'let i = 0; const t = setInterval(() => { process.stdout.write(`tick-${++i}\\n`); }, 5); setTimeout(() => clearInterval(t), 10000);'
+        const abortCmd = PS.has(sh()) ? `& ${bin} -e ${evalarg(abortScript)}` : `${bin} -e ${evalarg(abortScript)}`
+        const abortResult = await Effect.runPromise(
+          bash.execute(
+            {
+              command: abortCmd,
+              description: "Abort consistency check",
+            },
+            {
+              ...ctx,
+              abort: controller.signal,
+              metadata: (input) =>
+                Effect.sync(() => {
+                  const out = (input.metadata as { output?: string })?.output
+                  if (out !== undefined) {
+                    abortUpdates.push(out)
+                    if (out.includes("tick-1") && !controller.signal.aborted) {
+                      setTimeout(() => controller.abort(), 30)
+                    }
+                  }
+                }),
+            },
+          ),
+        )
+        expect(abortResult.output).toContain("User aborted the command")
+        // Once output fiber is interrupted before metadataFlusher finishes, no trailing chunk can
+        // appear in returned metadata.output that was missed by the last streamed ctx.metadata.
+        expect(abortUpdates.at(-1)).toBe(abortResult.metadata.output)
+
+        // 2. Timeout case: emit chunks within throttle window right before timeout fires.
+        const timeoutUpdates: string[] = []
+        const timeoutScript =
+          'process.stdout.write("before-timeout-1\\n"); setTimeout(() => process.stdout.write("before-timeout-2\\n"), 40); setTimeout(() => {}, 10000);'
+        const timeoutCmd = PS.has(sh())
+          ? `& ${bin} -e ${evalarg(timeoutScript)}`
+          : `${bin} -e ${evalarg(timeoutScript)}`
+        const timeoutResult = await Effect.runPromise(
+          bash.execute(
+            {
+              command: timeoutCmd,
+              description: "Timeout consistency check",
+              timeout: 250,
+            },
+            {
+              ...ctx,
+              metadata: (input) =>
+                Effect.sync(() => {
+                  const out = (input.metadata as { output?: string })?.output
+                  if (out !== undefined) timeoutUpdates.push(out)
+                }),
+            },
+          ),
+        )
+        expect(timeoutResult.output).toContain("exceeding timeout 250 ms")
+        expect(timeoutResult.metadata.output).toContain("before-timeout-2")
+        expect(timeoutUpdates.at(-1)).toBe(timeoutResult.metadata.output)
+      },
+    })
+  }, 15_000)
+
+  test("wakes metadata flusher lazily after spilling to disk and ignores backward Date.now() jumps", async () => {
+    await Instance.provide({
+      directory: projectRoot,
+      fn: async () => {
+        const bash = await initBash()
+        const updates: string[] = []
+        const controller = new AbortController()
+        const realDateNow = Date.now
+        let jumpBack = false
+        // Simulate a 60-second backward NTP wall-clock jump after the first metadata update.
+        Date.now = () => (jumpBack ? realDateNow() - 60_000 : realDateNow())
+
+        try {
+          // Spill quickly (max_output_tokens = 32 => bytes = 128) and then write a second chunk
+          // 25ms later while keeping the process alive until metadata delivers it.
+          const script = [
+            'process.stdout.write("S".repeat(200) + "\\n");',
+            'setTimeout(() => process.stdout.write("AFTER_SPILL_AND_JUMP\\n"), 25);',
+            "setTimeout(() => {}, 30000);",
+          ].join(" ")
+          const command = PS.has(sh()) ? `& ${bin} -e ${evalarg(script)}` : `${bin} -e ${evalarg(script)}`
+
+          const result = await Effect.runPromise(
+            bash.execute(
+              {
+                command,
+                description: "Spill wake and monotonic clock resilience",
+                max_output_tokens: 32,
+              },
+              {
+                ...ctx,
+                abort: controller.signal,
+                metadata: (input) =>
+                  Effect.sync(() => {
+                    const out = (input.metadata as { output?: string })?.output
+                    if (out) {
+                      updates.push(out)
+                      if (out.includes("SSSS")) {
+                        jumpBack = true
+                      }
+                      if (out.includes("AFTER_SPILL_AND_JUMP") && !controller.signal.aborted) {
+                        controller.abort()
+                      }
+                    }
+                  }),
+              },
+            ),
+          )
+
+          expect(updates.some((u) => u.includes("AFTER_SPILL_AND_JUMP"))).toBe(true)
+          expect(updates.at(-1)).toBe(result.metadata.output)
+        } finally {
+          Date.now = realDateNow
+        }
+      },
+    })
+  }, 15_000)
 })
 
 // Desktop turn-execution TP-R4-04b: real bash execution supplies the event owner.

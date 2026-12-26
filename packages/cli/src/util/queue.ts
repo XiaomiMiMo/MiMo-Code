@@ -18,7 +18,14 @@ export class AsyncQueue<T> implements AsyncIterable<T> {
    * and exhaust process memory, since `push` never blocks the producer.
    */
   constructor(options?: { capacity?: number }) {
-    this.capacity = options?.capacity ?? Infinity
+    const cap = options?.capacity
+    if (cap === undefined || cap === Infinity) {
+      this.capacity = Infinity
+    } else if (Number.isNaN(cap) || cap <= 0) {
+      this.capacity = 0
+    } else {
+      this.capacity = Math.floor(cap)
+    }
   }
 
   private resize(nextCap: number) {
@@ -36,7 +43,7 @@ export class AsyncQueue<T> implements AsyncIterable<T> {
   private grow() {
     const current = this.buf.length
     const target = current === 0 ? 16 : current * 2
-    const nextCap = Number.isFinite(this.capacity) ? Math.min(target, Math.floor(this.capacity)) : target
+    const nextCap = Number.isFinite(this.capacity) ? Math.min(target, this.capacity) : target
     this.resize(nextCap)
   }
 
@@ -46,7 +53,11 @@ export class AsyncQueue<T> implements AsyncIterable<T> {
       this.resolvers[this.resolverHead] = undefined
       this.resolverHead++
       if (this.resolverHead === this.resolvers.length) {
-        this.resolvers.length = 0
+        if (this.resolvers.length > 64) {
+          this.resolvers = []
+        } else {
+          this.resolvers.length = 0
+        }
         this.resolverHead = 0
       } else if (this.resolverHead >= 64 && this.resolverHead * 2 >= this.resolvers.length) {
         this.resolvers = this.resolvers.slice(this.resolverHead)

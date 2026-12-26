@@ -1,12 +1,12 @@
 import { describe, expect } from "bun:test"
-import { Deferred, Effect, Fiber, Layer } from "effect"
+import { Cause, Deferred, Effect, Exit, Fiber, Layer } from "effect"
 import { Agent as AgentSvc } from "../../src/agent/agent"
 import { Bus } from "../../src/bus"
 import { Config } from "../../src/config"
 import { Permission } from "../../src/permission"
 import { Plugin } from "../../src/plugin"
 import type { Provider } from "../../src/provider"
-import { Storage } from "../../src/storage"
+import { Database, NotFoundError, Storage, and, asc, eq, inArray, sql } from "../../src/storage"
 import { Snapshot } from "../../src/snapshot"
 import { Session as SessionNs } from "../../src/session"
 import { LLM } from "../../src/session/llm"
@@ -14,7 +14,8 @@ import { SessionProcessor } from "../../src/session/processor"
 import { SessionStatus } from "../../src/session/status"
 import { SessionSummary, snapshotRange } from "../../src/session/summary"
 import { MessageV2 } from "../../src/session/message-v2"
-import { MessageID, PartID, type SessionID } from "../../src/session/schema"
+import { MessageTable, PartTable } from "../../src/session/session.sql"
+import { MessageID, PartID, SessionID } from "../../src/session/schema"
 import { ProviderID, ModelID } from "../../src/provider/schema"
 import { Log } from "../../src/util"
 import { provideTmpdirInstance } from "../fixture/fixture"
@@ -31,6 +32,9 @@ function makeHarness() {
   let messagesCalls = 0
   let gate: Deferred.Deferred<void> | undefined
   let firstStarted: Deferred.Deferred<void> | undefined
+  let onDiffFull:
+    | ((callIndex: number, from: string, to: string) => Effect.Effect<void>)
+    | undefined
   const diffCalls: Array<{ from: string; to: string; patches?: boolean }> = []
 
   const snapshotStub = Layer.succeed(
@@ -47,8 +51,10 @@ function makeHarness() {
         Effect.gen(function* () {
           inFlight++
           if (inFlight > maxInFlight) maxInFlight = inFlight
+          const callIndex = diffCalls.length
           diffCalls.push({ from, to, patches: options?.patches })
           if (firstStarted) yield* Deferred.succeed(firstStarted, undefined)
+          if (onDiffFull) yield* onDiffFull(callIndex, from, to)
           const activeGate = gate
           if (activeGate) yield* Deferred.await(activeGate)
           return [
@@ -103,6 +109,7 @@ function makeHarness() {
       messagesCalls = 0
       gate = undefined
       firstStarted = undefined
+      onDiffFull = undefined
       diffCalls.length = 0
     },
     setGate(d: Deferred.Deferred<void> | undefined) {
@@ -110,6 +117,9 @@ function makeHarness() {
     },
     setFirstStarted(d: Deferred.Deferred<void> | undefined) {
       firstStarted = d
+    },
+    setOnDiffFull(fn: ((callIndex: number, from: string, to: string) => Effect.Effect<void>) | undefined) {
+      onDiffFull = fn
     },
     get maxInFlight() {
       return maxInFlight
@@ -431,6 +441,485 @@ describe("SessionSummary coalescing and targeted SQLite reads", () => {
       }),
     ),
   )
+
+  it.live(
+    "throws NotFoundError for missing sessions in snapshotSummaryData and summarize",
+    provideTmpdirInstance(() =>
+      Effect.gen(function* () {
+        harness.reset()
+        const summary = yield* SessionSummary.Service
+        const missingSessionID = SessionID.make("ses_missing_summary_check")
+        const missingMessageID = MessageID.ascending()
+
+        expect(() =>
+          MessageV2.snapshotSummaryData({ sessionID: missingSessionID, messageID: missingMessageID }),
+        ).toThrow(NotFoundError)
+
+        const exit = yield* Effect.exit(
+          summary.summarize({ sessionID: missingSessionID, messageID: missingMessageID }),
+        )
+        expect(Exit.isFailure(exit)).toBe(true)
+        if (Exit.isFailure(exit)) {
+          expect(Cause.squash(exit.cause)).toBeInstanceOf(NotFoundError)
+        }
+      }),
+    ),
+  )
+
+  it.live(
+    "propagates failures/defects to all waiters coalesced into the failing generation",
+    provideTmpdirInstance(() =>
+      Effect.gen(function* () {
+        harness.reset()
+        const ssn = yield* SessionNs.Service
+        const summary = yield* SessionSummary.Service
+        const info = yield* ssn.create({})
+
+        const user1 = yield* addTurn({
+          sessionID: info.id,
+          steps: [{ start: "e1-a", finish: "e1-b" }],
+          timeBase: 1_000,
+        })
+
+        const gate1 = yield* Deferred.make<void>()
+        const firstStarted = yield* Deferred.make<void>()
+        const boom = new Error("snapshot diff boom")
+        let failPass2 = true
+
+        harness.setOnDiffFull((callIndex) =>
+          Effect.gen(function* () {
+            if (callIndex === 0) {
+              yield* Deferred.succeed(firstStarted, undefined)
+              yield* Deferred.await(gate1)
+            } else if (callIndex === 1 && failPass2) {
+              return yield* Effect.die(boom)
+            }
+          }),
+        )
+
+        const f1 = yield* Effect.forkChild(summary.summarize({ sessionID: info.id, messageID: user1 }))
+        yield* Deferred.await(firstStarted)
+
+        const user2 = yield* addTurn({
+          sessionID: info.id,
+          steps: [{ start: "e2-a", finish: "e2-b" }],
+          timeBase: 2_000,
+        })
+        const user3 = yield* addTurn({
+          sessionID: info.id,
+          steps: [{ start: "e3-a", finish: "e3-b" }],
+          timeBase: 3_000,
+        })
+
+        const f2 = yield* Effect.forkChild(summary.summarize({ sessionID: info.id, messageID: user2 }))
+        const f3 = yield* Effect.forkChild(summary.summarize({ sessionID: info.id, messageID: user3 }))
+        yield* Effect.yieldNow
+        yield* Effect.yieldNow
+
+        yield* Deferred.succeed(gate1, undefined)
+
+        const [e1, e2, e3] = yield* Effect.all([Fiber.await(f1), Fiber.await(f2), Fiber.await(f3)])
+        expect(Exit.isSuccess(e1)).toBe(true)
+        // Both coalesced waiters MUST observe the failure, never false success.
+        expect(Exit.isFailure(e2)).toBe(true)
+        expect(Exit.isFailure(e3)).toBe(true)
+        if (Exit.isFailure(e2)) expect(Cause.squash(e2.cause)).toBe(boom)
+        if (Exit.isFailure(e3)) expect(Cause.squash(e3.cause)).toBe(boom)
+
+        // Subsequent fresh summarize must succeed cleanly (no leaked inflight state).
+        failPass2 = false
+        harness.setOnDiffFull(undefined)
+        yield* summary.summarize({ sessionID: info.id, messageID: user3 })
+        const reloaded = MessageV2.get({ sessionID: info.id, messageID: user3 })
+        expect(reloaded.info.role === "user" ? reloaded.info.summary?.diffs?.[0]?.file : undefined).toBe("e3-a->e3-b.ts")
+      }),
+    ),
+  )
+
+  it.live(
+    "completes pending work via surviving waiter when claiming fiber is interrupted mid-pass",
+    provideTmpdirInstance(() =>
+      Effect.gen(function* () {
+        harness.reset()
+        const ssn = yield* SessionNs.Service
+        const summary = yield* SessionSummary.Service
+        const info = yield* ssn.create({})
+
+        const user1 = yield* addTurn({
+          sessionID: info.id,
+          steps: [{ start: "i1-a", finish: "i1-b" }],
+          timeBase: 1_000,
+        })
+
+        const gate1 = yield* Deferred.make<void>()
+        const pass1Started = yield* Deferred.make<void>()
+        const gate2 = yield* Deferred.make<void>()
+        const pass2Started = yield* Deferred.make<void>()
+
+        harness.setOnDiffFull((callIndex) =>
+          Effect.gen(function* () {
+            if (callIndex === 0) {
+              yield* Deferred.succeed(pass1Started, undefined)
+              yield* Deferred.await(gate1)
+            } else if (callIndex === 1) {
+              yield* Deferred.succeed(pass2Started, undefined)
+              yield* Deferred.await(gate2)
+            }
+          }),
+        )
+
+        const f1 = yield* Effect.forkChild(summary.summarize({ sessionID: info.id, messageID: user1 }))
+        yield* Deferred.await(pass1Started)
+
+        const user2 = yield* addTurn({
+          sessionID: info.id,
+          steps: [{ start: "i2-a", finish: "i2-b" }],
+          timeBase: 2_000,
+        })
+        const user3 = yield* addTurn({
+          sessionID: info.id,
+          steps: [{ start: "i3-a", finish: "i3-b" }],
+          timeBase: 3_000,
+        })
+
+        const f2 = yield* Effect.forkChild(summary.summarize({ sessionID: info.id, messageID: user2 }))
+        const f3 = yield* Effect.forkChild(summary.summarize({ sessionID: info.id, messageID: user3 }))
+        yield* Effect.yieldNow
+        yield* Effect.yieldNow
+
+        // Release Pass 1 so f2 claims Pass 2 (with latest-wins messageID = user3).
+        yield* Deferred.succeed(gate1, undefined)
+        yield* Fiber.join(f1)
+        yield* Deferred.await(pass2Started)
+
+        // Interrupt f2 (the claiming fiber of Pass 2) while f3 is still waiting!
+        yield* Fiber.interrupt(f2)
+        // Surviving waiter f3 must claim a replacement pass with restored pendingMessageID (user3).
+        yield* Fiber.join(f3).pipe(Effect.timeout("5 seconds"))
+
+        const reloaded = MessageV2.get({ sessionID: info.id, messageID: user3 })
+        expect(reloaded.info.role === "user" ? reloaded.info.summary?.diffs?.[0]?.file : undefined).toBe("i3-a->i3-b.ts")
+
+        // Verify inflight is clean by running a fresh pass afterwards.
+        harness.setOnDiffFull(undefined)
+        const user4 = yield* addTurn({
+          sessionID: info.id,
+          steps: [{ start: "i4-a", finish: "i4-b" }],
+          timeBase: 4_000,
+        })
+        yield* summary.summarize({ sessionID: info.id, messageID: user4 })
+        const reloaded4 = MessageV2.get({ sessionID: info.id, messageID: user4 })
+        expect(reloaded4.info.role === "user" ? reloaded4.info.summary?.diffs?.[0]?.file : undefined).toBe("i4-a->i4-b.ts")
+        expect(harness.maxInFlight).toBe(1)
+      }),
+    ),
+  )
+
+  it.live(
+    "cleans up waiter count and inflight slot when a waiting fiber is interrupted",
+    provideTmpdirInstance(() =>
+      Effect.gen(function* () {
+        harness.reset()
+        const ssn = yield* SessionNs.Service
+        const summary = yield* SessionSummary.Service
+        const info = yield* ssn.create({})
+
+        const user1 = yield* addTurn({
+          sessionID: info.id,
+          steps: [{ start: "w1-a", finish: "w1-b" }],
+          timeBase: 1_000,
+        })
+        const user2 = yield* addTurn({
+          sessionID: info.id,
+          steps: [{ start: "w2-a", finish: "w2-b" }],
+          timeBase: 2_000,
+        })
+
+        const gate = yield* Deferred.make<void>()
+        const started = yield* Deferred.make<void>()
+        harness.setGate(gate)
+        harness.setFirstStarted(started)
+
+        const f1 = yield* Effect.forkChild(summary.summarize({ sessionID: info.id, messageID: user1 }))
+        yield* Deferred.await(started)
+
+        // Queue waiter f2, then interrupt it while Pass 1 is still in flight.
+        const f2 = yield* Effect.forkChild(summary.summarize({ sessionID: info.id, messageID: user2 }))
+        yield* Effect.yieldNow
+        yield* Effect.yieldNow
+        yield* Fiber.interrupt(f2)
+
+        harness.setGate(undefined)
+        yield* Deferred.succeed(gate, undefined)
+        yield* Fiber.join(f1)
+
+        // Only Pass 1 ran (user1 whole + user1 own = 2 diff calls); no orphan trailing pass.
+        expect(harness.diffCalls.length).toBe(2)
+
+        // Subsequent summarize runs cleanly as a new pass.
+        yield* summary.summarize({ sessionID: info.id, messageID: user2 })
+        const reloaded2 = MessageV2.get({ sessionID: info.id, messageID: user2 })
+        expect(reloaded2.info.role === "user" ? reloaded2.info.summary?.diffs?.[0]?.file : undefined).toBe("w2-a->w2-b.ts")
+      }),
+    ),
+  )
+
+  it.live(
+    "preserves mutual exclusion and never deadlocks under randomized concurrency and interruptions",
+    provideTmpdirInstance(() =>
+      Effect.gen(function* () {
+        harness.reset()
+        const ssn = yield* SessionNs.Service
+        const summary = yield* SessionSummary.Service
+        const info = yield* ssn.create({})
+
+        const users: MessageID[] = []
+        for (let i = 0; i < 4; i++) {
+          users.push(
+            yield* addTurn({
+              sessionID: info.id,
+              steps: [{ start: `r${i}-s`, finish: `r${i}-f` }],
+              timeBase: 1_000 + i * 100,
+            }),
+          )
+        }
+
+        let seed = 0x9e3779b9
+        const rand = () => {
+          seed = (seed + 0x6d2b79f5) | 0
+          let t = Math.imul(seed ^ (seed >>> 15), 1 | seed)
+          t = (t + Math.imul(t ^ (t >>> 7), 61 | t)) ^ t
+          return ((t ^ (t >>> 14)) >>> 0) / 4294967296
+        }
+
+        harness.setOnDiffFull(() =>
+          Effect.gen(function* () {
+            yield* Effect.yieldNow
+            yield* Effect.sleep("1 millis")
+          }),
+        )
+
+        for (let wave = 0; wave < 6; wave++) {
+          const fibers: Fiber.Fiber<void>[] = []
+          const interrupted = new Set<number>()
+          for (let i = 0; i < 6; i++) {
+            const msgID = users[Math.floor(rand() * users.length)]!
+            fibers.push(yield* Effect.forkChild(summary.summarize({ sessionID: info.id, messageID: msgID })))
+            if (rand() < 0.35) yield* Effect.yieldNow
+          }
+          // Interrupt a random subset of fibers mid-flight (both claimers and waiters).
+          for (let i = 0; i < fibers.length; i++) {
+            if (rand() < 0.4) {
+              interrupted.add(i)
+              yield* Fiber.interrupt(fibers[i]!)
+            }
+          }
+          // Every non-interrupted fiber MUST finish without hanging or failing.
+          for (let i = 0; i < fibers.length; i++) {
+            if (interrupted.has(i)) continue
+            yield* Fiber.join(fibers[i]!).pipe(Effect.timeout("5 seconds"))
+          }
+        }
+
+        expect(harness.maxInFlight).toBe(1)
+        harness.setOnDiffFull(undefined)
+        yield* summary.summarize({ sessionID: info.id, messageID: users[3]! })
+        const reloaded = MessageV2.get({ sessionID: info.id, messageID: users[3]! })
+        expect(reloaded.info.role === "user" ? reloaded.info.summary?.diffs?.[0]?.file : undefined).toBe("r3-s->r3-f.ts")
+      }),
+    ),
+  )
+
+  it.live(
+    "uses indexed point lookups for ownRange and avoids TEMP B-TREE for wholeRange on 2000-message sessions without ANALYZE",
+    provideTmpdirInstance(() =>
+      Effect.gen(function* () {
+        const ssn = yield* SessionNs.Service
+        const info = yield* ssn.create({})
+
+        const count = 2_000
+        let lastUserID!: MessageID
+        let lastAsstID!: MessageID
+
+        Database.use((db) => {
+          const now = Date.now()
+          const msgRows: Array<typeof MessageTable.$inferInsert> = []
+          const partRows: Array<typeof PartTable.$inferInsert> = []
+          for (let i = 1; i <= count; i++) {
+            const isUser = i % 2 === 1
+            const id = MessageID.ascending()
+            if (isUser) {
+              lastUserID = id
+              const userInfo: Omit<MessageV2.User, "id" | "sessionID"> = {
+                role: "user",
+                agentID: "main",
+                agent: "build",
+                model: ref,
+                time: { created: now + i * 10 },
+              }
+              const textPart: Omit<MessageV2.TextPart, "id" | "sessionID" | "messageID"> = {
+                type: "text",
+                text: "u",
+              }
+              msgRows.push({
+                id,
+                session_id: info.id,
+                agent_id: "main",
+                time_created: now + i * 10,
+                time_updated: now + i * 10,
+                data: userInfo,
+              })
+              partRows.push({
+                id: PartID.ascending(),
+                message_id: id,
+                session_id: info.id,
+                time_created: now + i * 10,
+                time_updated: now + i * 10,
+                data: textPart,
+              })
+            } else {
+              lastAsstID = id
+              const asstInfo: Omit<MessageV2.Assistant, "id" | "sessionID"> = {
+                role: "assistant",
+                agentID: "main",
+                agent: "build",
+                mode: "primary",
+                modelID: ref.modelID,
+                providerID: ref.providerID,
+                parentID: lastUserID,
+                time: { created: now + i * 10, completed: now + i * 10 + 1 },
+                finish: "end_turn",
+                tokens: { input: 0, output: 0, reasoning: 0, cache: { read: 0, write: 0 } },
+                path: { cwd: "/", root: "/" },
+                cost: 0,
+              }
+              msgRows.push({
+                id,
+                session_id: info.id,
+                agent_id: "main",
+                time_created: now + i * 10,
+                time_updated: now + i * 10,
+                data: asstInfo,
+              })
+              if (i === 2) {
+                const startPart: Omit<MessageV2.StepStartPart, "id" | "sessionID" | "messageID"> = {
+                  type: "step-start",
+                  snapshot: "snap-first",
+                }
+                partRows.push({
+                  id: PartID.ascending(),
+                  message_id: id,
+                  session_id: info.id,
+                  time_created: now + i * 10,
+                  time_updated: now + i * 10,
+                  data: startPart,
+                })
+              } else if (i === count) {
+                const startPart: Omit<MessageV2.StepStartPart, "id" | "sessionID" | "messageID"> = {
+                  type: "step-start",
+                  snapshot: "snap-last-start",
+                }
+                const finishPart: Omit<MessageV2.StepFinishPart, "id" | "sessionID" | "messageID"> = {
+                  type: "step-finish",
+                  reason: "stop",
+                  cost: 0,
+                  tokens: { input: 0, output: 0, reasoning: 0, cache: { read: 0, write: 0 } },
+                  snapshot: "snap-last-finish",
+                }
+                partRows.push({
+                  id: PartID.ascending(),
+                  message_id: id,
+                  session_id: info.id,
+                  time_created: now + i * 10,
+                  time_updated: now + i * 10,
+                  data: startPart,
+                })
+                partRows.push({
+                  id: PartID.ascending(),
+                  message_id: id,
+                  session_id: info.id,
+                  time_created: now + i * 10,
+                  time_updated: now + i * 10,
+                  data: finishPart,
+                })
+              } else {
+                const textPart: Omit<MessageV2.TextPart, "id" | "sessionID" | "messageID"> = {
+                  type: "text",
+                  text: "a",
+                }
+                partRows.push({
+                  id: PartID.ascending(),
+                  message_id: id,
+                  session_id: info.id,
+                  time_created: now + i * 10,
+                  time_updated: now + i * 10,
+                  data: textPart,
+                })
+              }
+            }
+          }
+          for (let i = 0; i < msgRows.length; i += 200) {
+            db.insert(MessageTable).values(msgRows.slice(i, i + 200)).run()
+          }
+          for (let i = 0; i < partRows.length; i += 200) {
+            db.insert(PartTable).values(partRows.slice(i, i + 200)).run()
+          }
+
+          // Verify SQLite query plans without ANALYZE (no sqlite_stat1).
+          const snapshotExpr = sql<string | null>`json_extract(${PartTable.data}, '$.snapshot')`
+          const snapshotPartCond = and(
+            sql`json_extract(${PartTable.data}, '$.type') = ${"step-start"}`,
+            sql`typeof(${snapshotExpr}) = 'text' AND ${snapshotExpr} != ''`,
+          )
+          const ownSQL = db
+            .select({ snapshot: snapshotExpr })
+            .from(PartTable)
+            .innerJoin(MessageTable, eq(MessageTable.id, PartTable.message_id))
+            .where(
+              and(
+                inArray(PartTable.message_id, [lastUserID, lastAsstID]),
+                eq(MessageTable.session_id, info.id),
+                eq(MessageTable.agent_id, "main"),
+                snapshotPartCond,
+              ),
+            )
+            .orderBy(sql`+${MessageTable.time_created} ASC`, sql`+${MessageTable.id} ASC`, asc(PartTable.id))
+            .limit(1)
+            .toSQL()
+          const rawClient = (db as unknown as {
+            $client: { prepare: (q: string) => { all: (...params: unknown[]) => Array<{ detail: string }> } }
+          }).$client
+          const ownPlan = rawClient.prepare(`EXPLAIN QUERY PLAN ${ownSQL.sql}`).all(...ownSQL.params)
+          const ownDetails = ownPlan.map((r) => r.detail).join(" | ")
+          expect(ownDetails).not.toContain("message_session_time_created_id_idx")
+          expect(ownDetails).toContain("id=?")
+
+          const wholeSQL = db
+            .select({ id: MessageTable.id })
+            .from(MessageTable)
+            .where(
+              and(
+                eq(MessageTable.session_id, info.id),
+                eq(MessageTable.agent_id, "main"),
+                sql`EXISTS (SELECT 1 FROM ${PartTable} WHERE ${PartTable.message_id} = ${MessageTable.id} AND ${snapshotPartCond})`,
+              ),
+            )
+            .orderBy(asc(MessageTable.time_created), asc(MessageTable.id))
+            .limit(1)
+            .toSQL()
+          const wholePlan = rawClient.prepare(`EXPLAIN QUERY PLAN ${wholeSQL.sql}`).all(...wholeSQL.params)
+          const wholeDetails = wholePlan.map((r) => r.detail).join(" | ")
+          expect(wholeDetails).not.toContain("TEMP B-TREE")
+        })
+
+        const result = MessageV2.snapshotSummaryData({ sessionID: info.id, messageID: lastUserID })
+        expect(result.hasMainMessages).toBe(true)
+        expect(result.wholeRange).toEqual({ from: "snap-first", to: "snap-last-finish" })
+        expect(result.target?.id).toBe(lastUserID)
+        expect(result.ownRange).toEqual({ from: "snap-last-start", to: "snap-last-finish" })
+      }),
+    ),
+  )
 })
 
 describe("SessionProcessor finish-step summarize coalescing", () => {
@@ -595,6 +1084,152 @@ describe("SessionProcessor finish-step summarize coalescing", () => {
         expect(procSummarizeCalls).toEqual([
           { sessionID: info.id, messageID: u1 },
           { sessionID: info.id, messageID: u4 },
+        ])
+      }),
+    ),
+  )
+
+  itProc.live(
+    "ignores subagent finish-step ticks so subagents never clobber pending main-agent messageID",
+    provideTmpdirInstance(() =>
+      Effect.gen(function* () {
+        procInFlight = 0
+        procMaxInFlight = 0
+        procSummarizeCalls.length = 0
+        procGate = yield* Deferred.make<void>()
+        procFirstStarted = yield* Deferred.make<void>()
+        procSecondDone = yield* Deferred.make<void>()
+
+        const ssn = yield* SessionNs.Service
+        const processor = yield* SessionProcessor.Service
+        const info = yield* ssn.create({})
+
+        const runReplay = (parentID: MessageID, agentID: string) =>
+          Effect.gen(function* () {
+            const assistantMessage: MessageV2.Assistant = {
+              id: MessageID.ascending(),
+              sessionID: info.id,
+              role: "assistant",
+              agentID,
+              agent: agentID === "main" ? "build" : "explore",
+              mode: agentID === "main" ? "primary" : "default",
+              modelID: ref.modelID,
+              providerID: ref.providerID,
+              parentID,
+              time: { created: Date.now() },
+              tokens: { input: 0, output: 0, reasoning: 0, cache: { read: 0, write: 0 } },
+              path: { cwd: "/", root: "/" },
+              cost: 0,
+            }
+            yield* ssn.updateMessage(assistantMessage)
+            const handle = yield* processor.create({
+              assistantMessage,
+              sessionID: info.id,
+              model: testModel,
+            })
+            yield* handle.replay({
+              text: "ok",
+              toolCalls: [],
+              finishReason: "stop",
+              tools: {},
+              messages: [],
+            })
+          })
+
+        const mainU1 = MessageID.ascending()
+        const mainU2 = MessageID.ascending()
+        const subParent = MessageID.ascending()
+
+        // Main step 1 triggers summarize(mainU1) and blocks on procGate.
+        yield* runReplay(mainU1, "main")
+        yield* Deferred.await(procFirstStarted)
+
+        // Main step 2 queues mainU2, then a concurrent subagent finishes a step on the same session.
+        yield* runReplay(mainU2, "main")
+        yield* runReplay(subParent, "subagent-explore-1")
+
+        // Release gate: trailing pass MUST still run for mainU2, never clobbered by subParent.
+        const gate = procGate
+        procGate = undefined
+        yield* Deferred.succeed(gate, undefined)
+        yield* Deferred.await(procSecondDone).pipe(Effect.timeout("5 seconds"))
+        yield* Effect.yieldNow
+
+        expect(procMaxInFlight).toBe(1)
+        expect(procSummarizeCalls).toEqual([
+          { sessionID: info.id, messageID: mainU1 },
+          { sessionID: info.id, messageID: mainU2 },
+        ])
+
+        // Even when idle, a standalone subagent finish-step must NOT schedule summarize.
+        yield* runReplay(subParent, "subagent-explore-2")
+        yield* Effect.yieldNow
+        yield* Effect.yieldNow
+        expect(procSummarizeCalls).toHaveLength(2)
+      }),
+    ),
+  )
+
+  itProc.live(
+    "schedules a new pass cleanly after a previous pass finishes without losing trailing updates",
+    provideTmpdirInstance(() =>
+      Effect.gen(function* () {
+        procInFlight = 0
+        procMaxInFlight = 0
+        procSummarizeCalls.length = 0
+        procGate = undefined
+        procFirstStarted = undefined
+        procSecondDone = yield* Deferred.make<void>()
+
+        const ssn = yield* SessionNs.Service
+        const processor = yield* SessionProcessor.Service
+        const info = yield* ssn.create({})
+
+        const runMainReplay = (parentID: MessageID) =>
+          Effect.gen(function* () {
+            const assistantMessage: MessageV2.Assistant = {
+              id: MessageID.ascending(),
+              sessionID: info.id,
+              role: "assistant",
+              agentID: "main",
+              agent: "build",
+              mode: "primary",
+              modelID: ref.modelID,
+              providerID: ref.providerID,
+              parentID,
+              time: { created: Date.now() },
+              tokens: { input: 0, output: 0, reasoning: 0, cache: { read: 0, write: 0 } },
+              path: { cwd: "/", root: "/" },
+              cost: 0,
+            }
+            yield* ssn.updateMessage(assistantMessage)
+            const handle = yield* processor.create({
+              assistantMessage,
+              sessionID: info.id,
+              model: testModel,
+            })
+            yield* handle.replay({
+              text: "ok",
+              toolCalls: [],
+              finishReason: "stop",
+              tools: {},
+              messages: [],
+            })
+          })
+
+        const u1 = MessageID.ascending()
+        const u2 = MessageID.ascending()
+
+        // Fire first pass, wait for it to finish, then immediately fire a second pass.
+        yield* runMainReplay(u1)
+        yield* Effect.yieldNow
+        yield* Effect.yieldNow
+        yield* runMainReplay(u2)
+        yield* Deferred.await(procSecondDone).pipe(Effect.timeout("5 seconds"))
+
+        expect(procSummarizeCalls).toEqual([
+          { sessionID: info.id, messageID: u1 },
+          { sessionID: info.id, messageID: u2 },
         ])
       }),
     ),

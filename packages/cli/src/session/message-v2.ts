@@ -1605,35 +1605,76 @@ export function snapshotSummaryData(input: { sessionID: SessionID; messageID: Me
       }
     }
 
-    const extractSnapshot = (type: "step-start" | "step-finish", dir: "asc" | "desc", messageIds?: MessageID[]) => {
-      const snapshotExpr = sql<string | null>`json_extract(${PartTable.data}, '$.snapshot')`
-      const conditions = [
-        eq(MessageTable.session_id, input.sessionID),
-        eq(MessageTable.agent_id, "main"),
+    const snapshotExpr = sql<string | null>`json_extract(${PartTable.data}, '$.snapshot')`
+    const snapshotPartCond = (type: "step-start" | "step-finish") =>
+      and(
         sql`json_extract(${PartTable.data}, '$.type') = ${type}`,
         sql`typeof(${snapshotExpr}) = 'text' AND ${snapshotExpr} != ''`,
-      ]
-      if (messageIds) {
-        if (messageIds.length === 0) return undefined
-        conditions.push(inArray(MessageTable.id, messageIds))
-      }
+      )
+
+    // Two-step lookup avoids a partial-sort TEMP B-TREE on part.id (which without
+    // sqlite_stat1 would scan the whole session when only one step exists).
+    const extractWholeSnapshot = (type: "step-start" | "step-finish", dir: "asc" | "desc") => {
+      const msgOrder =
+        dir === "asc"
+          ? [asc(MessageTable.time_created), asc(MessageTable.id)]
+          : [desc(MessageTable.time_created), desc(MessageTable.id)]
+      const msgRow = db
+        .select({ id: MessageTable.id })
+        .from(MessageTable)
+        .where(
+          and(
+            eq(MessageTable.session_id, input.sessionID),
+            eq(MessageTable.agent_id, "main"),
+            sql`EXISTS (SELECT 1 FROM ${PartTable} WHERE ${PartTable.message_id} = ${MessageTable.id} AND ${snapshotPartCond(type)})`,
+          ),
+        )
+        .orderBy(...msgOrder)
+        .limit(1)
+        .get()
+      if (!msgRow) return undefined
+      const partRow = db
+        .select({ snapshot: snapshotExpr })
+        .from(PartTable)
+        .where(and(eq(PartTable.message_id, msgRow.id), snapshotPartCond(type)))
+        .orderBy(dir === "asc" ? asc(PartTable.id) : desc(PartTable.id))
+        .limit(1)
+        .get()
+      return partRow?.snapshot ?? undefined
+    }
+
+    // Drive from turnIds and suppress message index-order selection via unary `+`
+    // so SQLite performs point lookups instead of scanning the session without sqlite_stat1.
+    const extractOwnSnapshot = (
+      type: "step-start" | "step-finish",
+      dir: "asc" | "desc",
+      messageIds: MessageID[],
+    ) => {
+      if (messageIds.length === 0) return undefined
       const order =
         dir === "asc"
-          ? [asc(MessageTable.time_created), asc(MessageTable.id), asc(PartTable.id)]
-          : [desc(MessageTable.time_created), desc(MessageTable.id), desc(PartTable.id)]
+          ? [sql`+${MessageTable.time_created} ASC`, sql`+${MessageTable.id} ASC`, asc(PartTable.id)]
+          : [sql`+${MessageTable.time_created} DESC`, sql`+${MessageTable.id} DESC`, desc(PartTable.id)]
       const row = db
         .select({ snapshot: snapshotExpr })
-        .from(MessageTable)
-        .innerJoin(PartTable, eq(PartTable.message_id, MessageTable.id))
-        .where(and(...conditions))
+        .from(PartTable)
+        .innerJoin(MessageTable, eq(MessageTable.id, PartTable.message_id))
+        .where(
+          and(
+            inArray(PartTable.message_id, messageIds),
+            eq(MessageTable.session_id, input.sessionID),
+            eq(MessageTable.agent_id, "main"),
+            snapshotPartCond(type),
+          ),
+        )
         .orderBy(...order)
         .limit(1)
         .get()
       return row?.snapshot ?? undefined
     }
 
-    const wholeFrom = extractSnapshot("step-start", "asc")
-    const wholeTo = wholeFrom ? extractSnapshot("step-finish", "desc") : undefined
+    const wholeFrom = extractWholeSnapshot("step-start", "asc")
+    const wholeTo = wholeFrom ? extractWholeSnapshot("step-finish", "desc") : undefined
     const wholeRange = wholeFrom && wholeTo ? { from: wholeFrom, to: wholeTo } : undefined
 
     const targetRow = db
@@ -1677,8 +1718,8 @@ export function snapshotSummaryData(input: { sessionID: SessionID; messageID: Me
       .all()
 
     const turnIds = turnMessageRows.map((row) => row.id)
-    const ownFrom = extractSnapshot("step-start", "asc", turnIds)
-    const ownTo = ownFrom ? extractSnapshot("step-finish", "desc", turnIds) : undefined
+    const ownFrom = extractOwnSnapshot("step-start", "asc", turnIds)
+    const ownTo = ownFrom ? extractOwnSnapshot("step-finish", "desc", turnIds) : undefined
     const ownRange = ownFrom && ownTo ? { from: ownFrom, to: ownTo } : undefined
 
     return {

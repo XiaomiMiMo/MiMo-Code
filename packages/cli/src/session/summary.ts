@@ -1,5 +1,5 @@
 import z from "zod"
-import { Deferred, Effect, Layer, Context } from "effect"
+import { Cause, Deferred, Effect, Exit, Layer, Context } from "effect"
 import { Bus } from "@/bus"
 import { Snapshot } from "@/snapshot"
 import { Storage } from "@/storage"
@@ -110,10 +110,17 @@ export const layer = Layer.effect(
       yield* sessions.updateMessage(target)
     })
 
+    type PassOutcome =
+      | { readonly kind: "succeeded"; readonly generation: number }
+      | { readonly kind: "failed"; readonly generation: number; readonly exit: Exit.Exit<void> }
+      | { readonly kind: "interrupted"; readonly generation: number }
+
     type CoalesceState = {
       running: boolean
-      done: Deferred.Deferred<void>
+      done: Deferred.Deferred<PassOutcome>
       generation: number
+      completedGeneration: number
+      lastFailure: { readonly generation: number; readonly exit: Exit.Exit<void> } | undefined
       waiters: number
       pendingMessageID: MessageID | undefined
     }
@@ -139,63 +146,96 @@ export const layer = Layer.effect(
         const runMessageID = state.pendingMessageID ?? fallbackMessageID
         state.pendingMessageID = undefined
         state.running = true
-        state.generation++
-        const done = Deferred.makeUnsafe<void>()
+        const gen = ++state.generation
+        const done = Deferred.makeUnsafe<PassOutcome>()
         state.done = done
         onClaimed?.()
         return restore(summarizeOnce({ sessionID: input.sessionID, messageID: runMessageID })).pipe(
-          Effect.ensuring(
+          Effect.onExit((exit) =>
             Effect.sync(() => {
               state.running = false
+              let outcome: PassOutcome
+              if (Exit.isSuccess(exit)) {
+                state.completedGeneration = gen
+                outcome = { kind: "succeeded", generation: gen }
+              } else if (Cause.hasInterruptsOnly(exit.cause)) {
+                if (state.waiters > 0 && state.pendingMessageID === undefined) {
+                  state.pendingMessageID = runMessageID
+                }
+                outcome = { kind: "interrupted", generation: gen }
+              } else {
+                state.lastFailure = { generation: gen, exit }
+                outcome = { kind: "failed", generation: gen, exit }
+              }
               cleanupIfIdle(input.sessionID, state)
-              Deferred.doneUnsafe(done, Effect.void)
+              Deferred.doneUnsafe(done, Exit.succeed(outcome))
             }),
           ),
         )
       }
 
-      let state = inflight.get(input.sessionID)
-      if (!state) {
-        state = {
-          running: false,
-          done: Deferred.makeUnsafe<void>(),
-          generation: 0,
-          waiters: 0,
-          pendingMessageID: undefined,
-        }
-        inflight.set(input.sessionID, state)
-      }
-
-      if (!state.running) {
-        state.pendingMessageID = input.messageID
-        yield* Effect.uninterruptibleMask((restore) => executeClaimed(state, input.messageID, restore))
-        return
-      }
-
-      // Coalesce concurrent triggers per session with latest-wins semantics:
-      // run at most one trailing pass after the active pass completes.
-      state.pendingMessageID = input.messageID
-      const targetGen = state.generation + 1
-      state.waiters++
-      let waiting = true
-      const releaseWaiter = () => {
-        if (!waiting) return
-        waiting = false
-        state.waiters--
-        cleanupIfIdle(input.sessionID, state)
-      }
-
       yield* Effect.uninterruptibleMask((restore) =>
-        Effect.gen(function* () {
-          while (state.running && state.generation <= targetGen) {
-            yield* restore(Deferred.await(state.done))
+        Effect.suspend(() => {
+          let state = inflight.get(input.sessionID)
+          if (!state) {
+            state = {
+              running: false,
+              done: Deferred.makeUnsafe<PassOutcome>(),
+              generation: 0,
+              completedGeneration: 0,
+              lastFailure: undefined,
+              waiters: 0,
+              pendingMessageID: undefined,
+            }
+            inflight.set(input.sessionID, state)
           }
-          if (state.generation >= targetGen) {
-            releaseWaiter()
-            return
+
+          if (!state.running) {
+            state.pendingMessageID = input.messageID
+            return executeClaimed(state, input.messageID, restore)
           }
-          yield* executeClaimed(state, input.messageID, restore, releaseWaiter)
-        }).pipe(Effect.ensuring(Effect.sync(releaseWaiter))),
+
+          // Coalesce concurrent triggers per session with latest-wins semantics:
+          // run at most one trailing pass after the active pass completes.
+          state.pendingMessageID = input.messageID
+          const targetGen = state.generation + 1
+          state.waiters++
+          let waiting = true
+          const releaseWaiter = () => {
+            if (!waiting) return
+            waiting = false
+            state.waiters--
+            cleanupIfIdle(input.sessionID, state)
+          }
+
+          return Effect.gen(function* () {
+            while (true) {
+              if (state.completedGeneration >= targetGen) {
+                releaseWaiter()
+                return
+              }
+              if (state.lastFailure && state.lastFailure.generation >= targetGen) {
+                const failure = state.lastFailure.exit
+                releaseWaiter()
+                return yield* failure
+              }
+              if (!state.running) {
+                return yield* executeClaimed(state, input.messageID, restore, releaseWaiter)
+              }
+              const outcome = yield* restore(Deferred.await(state.done))
+              if (outcome.generation >= targetGen) {
+                if (outcome.kind === "succeeded") {
+                  releaseWaiter()
+                  return
+                }
+                if (outcome.kind === "failed") {
+                  releaseWaiter()
+                  return yield* outcome.exit
+                }
+              }
+            }
+          }).pipe(Effect.ensuring(Effect.sync(releaseWaiter)))
+        }),
       )
     })
 

@@ -6013,7 +6013,7 @@ NOTE: At any point in time through this workflow you should feel free to ask the
                   activeTools.push("StructuredOutput")
                 }
 
-                if (step === 1)
+                if (step === 1 && (!lastUser.agentID || lastUser.agentID === "main"))
                   yield* summary.summarize({ sessionID, messageID: lastUser.id }).pipe(Effect.ignore, Effect.forkIn(scope))
 
                 // Determine if this iteration is for a fork agent (contextMode === "full").
