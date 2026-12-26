@@ -9,7 +9,7 @@ import os from "os"
 import { renameSync, copyFileSync, rmSync, unlinkSync, existsSync } from "fs"
 import { BusEvent } from "@/bus/bus-event"
 import { Flag } from "../flag/flag"
-import { Log } from "../util"
+import { Filesystem, Log } from "../util"
 import semver from "semver"
 import { InstallationChannel, InstallationVersion } from "./version"
 
@@ -60,6 +60,11 @@ export const Info = z
 export type Info = z.infer<typeof Info>
 
 export const USER_AGENT = `mimocode/${InstallationChannel}/${InstallationVersion}/${Flag.MIMOCODE_CLIENT}`
+
+// Recognize the running binary, not a separate copy installed alongside it.
+export function isHomebrewInstall(binary: string) {
+  return /\/Cellar\/mimo-code\/[^/]+\/bin\/mimo$/.test(Filesystem.resolve(binary))
+}
 
 export function isPreview() {
   return InstallationChannel !== "latest"
