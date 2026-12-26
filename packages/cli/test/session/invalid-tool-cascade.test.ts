@@ -133,8 +133,11 @@ for (const entry of [
               expect(tools).toHaveLength(entry.prefix ? 3 : 2)
               const bad = tools.find((part) => part.callID === "bad-name")!
               if ("invalidShape" in entry) {
-                expect(bad.tool).toBe(entry.name)
-                expect(bad.state.input).toEqual({})
+                expect(bad.tool).toBe("invalid")
+                expect(bad.state.input).toEqual({
+                  tool: entry.name,
+                  error: expect.stringContaining("JSON object"),
+                })
                 expect(bad.state.status === "error" && bad.state.metadata?.recoverable).toBe(true)
                 expect(bad.state.status === "error" && bad.state.error).toContain("JSON object")
               } else {

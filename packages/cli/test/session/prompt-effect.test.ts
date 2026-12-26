@@ -2978,11 +2978,17 @@ it.live(
   () =>
     withoutDynamicSystemPrompt(() =>
       provideTmpdirServer(
-        Effect.fnUntraced(function* ({ llm }) {
+        Effect.fnUntraced(function* ({ dir, llm }) {
+          yield* Effect.promise(() =>
+            Bun.write(
+              path.join(dir, ".mimocode", "skill", "example", "SKILL.md"),
+              "---\nname: example\ndescription: Example project skill.\n---\n\n# Example\n",
+            ),
+          )
           const prompt = yield* SessionPrompt.Service
           const sessions = yield* Session.Service
           const marker = "dynamic-instruction-marker"
-          yield* Effect.promise(() => Bun.write(path.join(Instance.directory, "AGENTS.md"), marker))
+          yield* Effect.promise(() => Bun.write(path.join(dir, "AGENTS.md"), marker))
           const chat = yield* sessions.create({
             title: "No cwd",
             permission: [{ permission: "*", pattern: "*", action: "allow" }],
@@ -3006,7 +3012,7 @@ it.live(
           // [skill-catalog-live S2.3] The skill catalog is a user-turn reminder, not system text.
           expect(system).not.toContain("Skills available in this session:")
           expect(system).not.toContain("<available_skills>")
-          expect(system.trim().endsWith(marker)).toBe(true)
+          expect(system).toContain(`Instructions from: ${path.join(dir, "AGENTS.md")}\n${marker}`)
           expect(JSON.stringify(inputs[0].messages)).toContain("<system-reminder>\\nSkill catalog for this conversation.")
         }),
         { git: true, config: providerCfg },

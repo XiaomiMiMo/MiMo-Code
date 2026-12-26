@@ -57,6 +57,7 @@ function config(origin: string): Config.Info {
       },
     },
     agent: { build: { model: "test/model" } },
+    experimental: { enable_task_tool: true },
     permission: { "*": "allow" },
     lsp: false,
     formatter: false,

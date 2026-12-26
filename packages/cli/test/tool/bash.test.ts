@@ -1919,7 +1919,7 @@ describe("tool.bash hotpath throttling and buffering", () => {
         const timeoutCmd = PS.has(sh())
           ? `& ${bin} -e ${evalarg(timeoutScript)}`
           : `${bin} -e ${evalarg(timeoutScript)}`
-        const timeoutResult = await Effect.runPromise(
+        const timeoutResult = Effect.runPromise(
           bash.execute(
             {
               command: timeoutCmd,
@@ -1935,9 +1935,12 @@ describe("tool.bash hotpath throttling and buffering", () => {
             },
           ),
         )
-        expect(timeoutResult.output).toContain("exceeding timeout 250 ms")
-        expect(timeoutResult.metadata.output).toContain("before-timeout-2")
-        expect(timeoutUpdates.at(-1)).toBe(timeoutResult.metadata.output)
+        await expect(timeoutResult).rejects.toBeInstanceOf(ToolResultError)
+        await expect(timeoutResult).rejects.toThrow("exceeding timeout 250 ms")
+        expect(timeoutUpdates.at(-1)).toContain("before-timeout-2")
+        await expect(timeoutResult).rejects.toMatchObject({
+          toolResultMetadata: { output: timeoutUpdates.at(-1), exit: 124, timedOut: true, timeoutMs: 250 },
+        })
       },
     })
   }, 15_000)
