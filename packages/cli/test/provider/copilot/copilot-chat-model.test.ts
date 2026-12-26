@@ -71,6 +71,14 @@ const FIXTURES = {
     `data: {"choices":[{"finish_reason":"tool_calls","index":0,"delta":{"content":null,"role":"assistant","tool_calls":[{"function":{"arguments":"{}","name":"read_file"},"id":"call_reasoning_only_2","index":1,"type":"function"}]}}],"created":1769917420,"id":"opaque-only","usage":{"completion_tokens":12,"prompt_tokens":123,"prompt_tokens_details":{"cached_tokens":0},"total_tokens":135,"reasoning_tokens":0},"model":"gemini-3-flash-preview"}`,
     `data: [DONE]`,
   ],
+
+  interleavedReasoning: [
+    `data: {"choices":[{"delta":{"reasoning_text":"Read the file."}}]}`,
+    `data: {"choices":[{"delta":{"reasoning_opaque":"opaque-a","tool_calls":[{"index":0,"id":"call_a","function":{"name":"read_file","arguments":"{}"}}]}}]}`,
+    `data: {"choices":[{"delta":{"reasoning_text":"Check the diff."}}]}`,
+    `data: {"choices":[{"delta":{"reasoning_opaque":"opaque-b","tool_calls":[{"index":1,"id":"call_b","function":{"name":"diff","arguments":"{}"}}]},"finish_reason":"tool_calls"}]}`,
+    `data: [DONE]`,
+  ],
 }
 
 function createMockFetch(chunks: string[]) {
@@ -479,6 +487,31 @@ describe("doStream", () => {
           reasoningOpaque: "opaque-xyz",
         },
       },
+    })
+  })
+
+  test("should pair interleaved reasoning and tool calls with their respective opaque values", async () => {
+    const model = createModel(createMockFetch(FIXTURES.interleavedReasoning))
+    const { stream } = await model.doStream({ prompt: TEST_PROMPT })
+    const parts = await convertReadableStreamToArray(stream)
+
+    const first = { copilot: { reasoningOpaque: "opaque-a" } }
+    const second = { copilot: { reasoningOpaque: "opaque-b" } }
+    expect(parts.filter((p) => p.type === "error")).toEqual([])
+    expect(
+      parts.filter((p) => p.type === "reasoning-delta" || p.type === "reasoning-end" || p.type === "tool-call"),
+    ).toMatchObject([
+      { type: "reasoning-delta", delta: "Read the file." },
+      { type: "reasoning-end", providerMetadata: first },
+      { type: "tool-call", toolCallId: "call_a", providerMetadata: first },
+      { type: "reasoning-delta", delta: "Check the diff." },
+      { type: "reasoning-end", providerMetadata: second },
+      { type: "tool-call", toolCallId: "call_b", providerMetadata: second },
+    ])
+    expect(parts.at(-1)).toMatchObject({
+      type: "finish",
+      finishReason: { unified: "tool-calls" },
+      providerMetadata: second,
     })
   })
 
