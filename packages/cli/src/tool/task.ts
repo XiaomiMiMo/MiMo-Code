@@ -11,65 +11,65 @@ const statusSchema = z.enum(["open", "in_progress", "blocked", "done", "abandone
 
 const createOperation = z.strictObject({
   action: z.literal("create"),
-  summary: z.string().min(1).describe("Task summary for a single task."),
-  parent_id: z.string().min(1).optional().describe("Parent task id for sub-tasks."),
-  session_id: z.string().min(1).optional().describe("Session id to act on. Defaults to current session."),
+  summary: z.string().min(1),
+  parent_id: z.string().min(1).optional(),
+  session_id: z.string().min(1).optional(),
 })
 
 const listOperation = z.strictObject({
   action: z.literal("list"),
-  status: statusSchema.optional().describe("Filter by status."),
-  include_terminal: z.boolean().optional().describe("Include done/abandoned tasks. Default false."),
-  include_archived: z.boolean().optional().describe("Include archived tasks. Default false."),
-  session_id: z.string().min(1).optional().describe("Session id to act on. Defaults to current session."),
+  status: statusSchema.optional(),
+  include_terminal: z.boolean().optional(),
+  include_archived: z.boolean().optional(),
+  session_id: z.string().min(1).optional(),
 })
 
 const getOperation = z.strictObject({
   action: z.literal("get"),
-  id: z.string().min(1).describe("Task id, e.g. T1 or T1.1."),
-  session_id: z.string().min(1).optional().describe("Session id to act on. Defaults to current session."),
+  id: z.string().min(1),
+  session_id: z.string().min(1).optional(),
 })
 
 const startOperation = z.strictObject({
   action: z.literal("start"),
-  id: z.string().min(1).describe("Task id, e.g. T1 or T1.1."),
-  event_summary: z.string().min(1).optional().describe("Short note on starting."),
-  session_id: z.string().min(1).optional().describe("Session id to act on. Defaults to current session."),
+  id: z.string().min(1),
+  event_summary: z.string().min(1).optional(),
+  session_id: z.string().min(1).optional(),
 })
 
 const blockOperation = z.strictObject({
   action: z.literal("block"),
-  id: z.string().min(1).describe("Task id, e.g. T1 or T1.1."),
-  event_summary: z.string().min(1).optional().describe("Short reason for blocking."),
-  session_id: z.string().min(1).optional().describe("Session id to act on. Defaults to current session."),
+  id: z.string().min(1),
+  event_summary: z.string().min(1).optional(),
+  session_id: z.string().min(1).optional(),
 })
 
 const unblockOperation = z.strictObject({
   action: z.literal("unblock"),
-  id: z.string().min(1).describe("Task id, e.g. T1 or T1.1."),
-  event_summary: z.string().min(1).optional().describe("Short reason for unblocking."),
-  session_id: z.string().min(1).optional().describe("Session id to act on. Defaults to current session."),
+  id: z.string().min(1),
+  event_summary: z.string().min(1).optional(),
+  session_id: z.string().min(1).optional(),
 })
 
 const doneOperation = z.strictObject({
   action: z.literal("done"),
-  id: z.string().min(1).describe("Task id, e.g. T1 or T1.1."),
-  event_summary: z.string().min(1).optional().describe("Short summary of what was completed."),
-  session_id: z.string().min(1).optional().describe("Session id to act on. Defaults to current session."),
+  id: z.string().min(1),
+  event_summary: z.string().min(1).optional(),
+  session_id: z.string().min(1).optional(),
 })
 
 const abandonOperation = z.strictObject({
   action: z.literal("abandon"),
-  id: z.string().min(1).describe("Task id, e.g. T1 or T1.1."),
-  event_summary: z.string().min(1).optional().describe("Short reason for abandoning."),
-  session_id: z.string().min(1).optional().describe("Session id to act on. Defaults to current session."),
+  id: z.string().min(1),
+  event_summary: z.string().min(1).optional(),
+  session_id: z.string().min(1).optional(),
 })
 
 const renameOperation = z.strictObject({
   action: z.literal("rename"),
-  id: z.string().min(1).describe("Task id, e.g. T1 or T1.1."),
-  summary: z.string().min(1).describe("New task summary."),
-  session_id: z.string().min(1).optional().describe("Session id to act on. Defaults to current session."),
+  id: z.string().min(1),
+  summary: z.string().min(1),
+  session_id: z.string().min(1).optional(),
 })
 
 const parameters = z.strictObject({

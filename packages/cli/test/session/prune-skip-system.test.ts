@@ -8,6 +8,7 @@ import { SessionPrune } from "../../src/session/prune"
 import { Log } from "../../src/util"
 import { Plugin } from "../../src/plugin"
 import { provideTmpdirInstance } from "../fixture/fixture"
+import { withEnv } from "../lib/env"
 import { Session as SessionNs } from "../../src/session"
 import { ModelID, ProviderID } from "../../src/provider/schema"
 import type { Provider } from "../../src/provider"
@@ -51,6 +52,8 @@ const deps = Layer.mergeAll(
 )
 
 describe("SessionPrune.fireCheckpoints — system-spawn skip", () => {
+  withEnv({ MIMOCODE_ENABLE_MEMORY: "1" })
+
   test("skips when agentID resolves to a checkpoint-writer actor (no enqueue)", async () => {
     const enqueueState = { count: 0 }
 

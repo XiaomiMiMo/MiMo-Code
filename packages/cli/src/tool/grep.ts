@@ -19,12 +19,9 @@ export const GrepTool = Tool.define(
     return {
       description: DESCRIPTION,
       parameters: z.object({
-        pattern: z.string().describe("The regex pattern to search for in file contents"),
-        path: z
-          .string()
-          .optional()
-          .describe("The directory to search in. Defaults to the current working directory."),
-        include: z.string().optional().describe('File pattern to include in the search (e.g. "*.js", "*.{ts,tsx}")'),
+        pattern: z.string(),
+        path: z.string().optional(),
+        include: z.string().optional(),
       }),
       execute: (params: { pattern: string; path?: string; include?: string }, ctx: Tool.Context) =>
         Effect.gen(function* () {

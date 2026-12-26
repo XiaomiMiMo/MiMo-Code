@@ -13,7 +13,6 @@ withEnv({
   MIMOCODE_ENABLE_CLAUDE_CODE_SKILLS: undefined,
   MIMOCODE_ENABLE_CODEX_SKILLS: undefined,
   MIMOCODE_ENABLE_OPENCODE_SKILLS: undefined,
-  MIMOCODE_DISABLE_BUILTIN_SKILLS: undefined,
   MIMOCODE_DISABLE_OFFICIAL_SKILLS: undefined,
   MIMOCODE_ENABLE_AGENT_CLI_SKILLS: undefined,
 })
@@ -21,6 +20,25 @@ withEnv({
 const it = testEffect(Layer.mergeAll(Skill.defaultLayer, CrossSpawnSpawner.defaultLayer))
 
 describe("bundled skill discovery", () => {
+  withEnv({ MIMOCODE_DISABLE_BUILTIN_SKILLS: undefined })
+
+  it.live("skips bundled skills by default while loading project skills", () =>
+    provideTmpdirInstance((dir) =>
+      Effect.gen(function* () {
+        const file = path.join(dir, ".mimocode", "skills", "example", "SKILL.md")
+        yield* Effect.promise(() => Bun.write(file, "---\nname: example\ndescription: Example skill\n---\nExample"))
+        const skill = yield* Skill.Service
+        const list = yield* skill.all()
+        expect(list.some((item) => item.name === "example")).toBe(true)
+        expect(list.filter((item) => item.bundled)).toEqual([])
+      }),
+    ),
+  )
+})
+
+describe("enabled bundled skill discovery", () => {
+  withEnv({ MIMOCODE_DISABLE_BUILTIN_SKILLS: "false" })
+
   it.live("registers top-level builtins without exposing their workflows", () =>
     provideTmpdirInstance(
       () =>

@@ -1,3 +1,4 @@
+import { withEnv } from "../lib/env"
 import { describe, expect, test } from "bun:test"
 import { Config } from "../../src/config"
 import { isMemoryWriteEnabled } from "../../src/memory/write-gate"
@@ -58,3 +59,5 @@ describe("isMemoryWriteEnabled", () => {
     expect(isMemoryWriteEnabled({ memory: { disable_write: 1 as unknown as boolean } })).toBe(true)
   })
 })
+
+withEnv({ MIMOCODE_ENABLE_MEMORY: "1" })

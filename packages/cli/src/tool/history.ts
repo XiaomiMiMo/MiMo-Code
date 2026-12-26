@@ -22,9 +22,9 @@ const parameters = z
     before: z.number().int().min(0).max(50).optional(),
     after: z.number().int().min(0).max(50).optional(),
     part_id: z.string().optional(),
-    offset: z.number().int().min(0).optional().describe("UTF-16 cursor; use next_offset from the previous page"),
-    length: z.number().int().min(1).max(8000).optional().describe("Default 4000"),
-    attachment: z.string().min(1).optional().describe("Explicit single attachment locator from get"),
+    offset: z.number().int().min(0).optional(),
+    length: z.number().int().min(1).max(8000).optional(),
+    attachment: z.string().min(1).optional(),
   })
   .strict()
 

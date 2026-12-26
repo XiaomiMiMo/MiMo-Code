@@ -1,174 +1,120 @@
-import type { Hooks, PluginInput } from "@mimo-ai/plugin"
-import fs from "fs/promises"
-import path from "path"
-import { Log } from "../util"
-import { progressPath } from "../session/checkpoint-paths"
+import type { ActorPostStopInput, Hooks, PluginInput } from "@mimo-ai/plugin"
+import { randomUUID } from "node:crypto"
+import fs from "node:fs/promises"
+import path from "node:path"
 import { isMemoryWriteEnabled, type MemoryWriteConfig } from "../memory/write-gate"
-import type { SessionID } from "../session/schema"
+import { progressPath } from "../session/checkpoint-paths"
+import { parseWrittenAt } from "../session/checkpoint-progress-reconcile"
+import { SessionID } from "../session/schema"
+import { TaskID } from "../task/schema"
+import { redactPlugin } from "../tool/bash_token_efficient_pipeline"
+import { Log } from "../util"
+import * as Lock from "../util/lock"
 
 const log = Log.create({ service: "plugin.subagent-progress-checker" })
+const redact = redactPlugin()
 
-const REQUIRED_SECTIONS = [
-  "## §1 Task identity",
-  "## §2 Subagent intent",
-  "## §3 Files and code sections",
-  "## §4 Verbatim commands",
-  "## §5 Outcome and discoveries",
-] as const
+function block(text: string) {
+  const safe = redact.apply(text, {})
+  let width = 3
+  for (const match of safe.matchAll(/`{3,}/g)) width = Math.max(width, match[0].length + 1)
+  const fence = "`".repeat(width)
+  return [fence, safe, fence].join("\n")
+}
 
-const TEMPLATE = `## §1 Task identity
-- task_id: <TID>
-- short summary: <one line>
-
-## §2 Subagent intent
-What this subagent was asked to do (one paragraph).
-
-## §3 Files and code sections
-- path/to/file.ext: <what you did with it>
-
-## §4 Verbatim commands
-Exact commands you ran or commands the user/task asked to be runnable later. Keep BACKTICK-FENCED for grep-ability.
-\`\`\`
-<command>
-\`\`\`
-
-## §5 Outcome and discoveries
-- Outcome (success/partial/failed): <reason>
-- Discoveries that may matter for other tasks: <bullets>
-`
-
-function buildFeedback(args: {
-  kind: "missing" | "incomplete"
-  taskId: string
-  filePath: string
-  missing?: readonly string[]
-}): string {
-  if (args.kind === "missing") {
-    return [
-      "Before terminating, write the task progress journal to:",
-      `  ${args.filePath}`,
-      "",
-      "Required structure (5 sections, headings exact):",
-      "",
-      TEMPLATE.replace("<TID>", args.taskId),
-      "",
-      "Write the file now using the `write` tool, then terminate normally.",
-    ].join("\n")
+async function journal(input: ActorPostStopInput) {
+  // Load the session layer only after plugin initialization. A spawn has its own actor ID.
+  const { MessageV2 } = await import("../session/message-v2")
+  const files = new Set<string>()
+  const commands: string[] = []
+  let result = input.finalText
+  function record(tool: string, args: unknown, metadata?: Record<string, unknown>) {
+    if (!args || typeof args !== "object") return
+    if ((tool === "bash" || tool === "exec_command") && "command" in args && typeof args.command === "string") {
+      commands.push(block(args.command))
+    }
+    if ("file_path" in args && typeof args.file_path === "string") files.add(`${tool} ${args.file_path}`)
+    if (tool === "apply_patch" && Array.isArray(metadata?.files)) {
+      for (const file of metadata.files) {
+        if (typeof file?.filePath === "string") files.add(`apply_patch ${file.filePath}`)
+      }
+    }
   }
 
+  // The stream is newest first. Keep commands in execution order without retaining tool output.
+  const messages = MessageV2.stream(SessionID.make(input.sessionID), { agentID: input.actorID })
+  for (const { info, parts } of messages) {
+    if (info.role !== "assistant") continue
+    if (result == null && info.structured != null) result = JSON.stringify(info.structured)
+    for (const part of parts.toReversed()) {
+      if (part.type !== "tool" || part.state.status === "pending") continue
+      if (part.tool === "exec") {
+        const { viewExecSubtools } = await import("../tool/tool-script")
+        for (const child of viewExecSubtools(part.state.metadata).reverse()) {
+          if (child.state.status === "completed") record(child.tool, child.state.input, child.state.metadata)
+        }
+      } else if (part.state.status === "completed") {
+        record(part.tool, part.state.input, part.state.metadata)
+      }
+    }
+  }
   return [
-    `tasks/${args.taskId}/progress.md exists but is missing required sections:`,
-    ...(args.missing ?? []).map((s) => `  - ${s}`),
-    "",
-    "Add the missing sections. For reference, the full required template is:",
-    "",
-    TEMPLATE.replace("<TID>", args.taskId),
-    "",
-    "Re-write the file using `write` tool, then terminate normally.",
+    "## §1 Task identity",
+    `- task_id: ${input.task_id}`,
+    `- actor: ${input.actorID}`,
+    "## §2 Subagent intent",
+    block(input.description || input.task),
+    "## §3 Files and code sections",
+    block([...files].reverse().join("\n") || "(none recorded)"),
+    "## §4 Verbatim commands",
+    commands.reverse().join("\n") || "(none recorded)",
+    "## §5 Outcome and discoveries",
+    block(result || "(no result reported)"),
   ].join("\n")
 }
 
-async function injectFrontmatter(filePath: string, body: string): Promise<void> {
-  const now = Date.now()
-  const frontmatterBlock = `---\nwritten-at: ${now}\n---\n`
-  // Replace existing leading frontmatter if present (idempotent across ReAct retries)
-  const fmMatch = body.match(/^---\n[\s\S]*?\n---\n/)
-  const newBody = fmMatch
-    ? frontmatterBlock + body.slice(fmMatch[0].length)
-    : frontmatterBlock + body
-  await Bun.write(filePath, newBody)
+async function save(file: string, entry: string) {
+  using lock = await Lock.write(file)
+  await fs.mkdir(path.dirname(file), { recursive: true })
+  const previous = await fs.readFile(file, "utf8").catch((error: NodeJS.ErrnoException) => {
+    if (error.code === "ENOENT") return ""
+    throw error
+  })
+  const body = previous.replace(/^---\nwritten-at: \d+\n---\n/, "")
+  if (parseWrittenAt(previous) != null && body.endsWith(entry + "\n")) return
+  const now = Math.max(Date.now(), (parseWrittenAt(previous) ?? 0) + 1)
+  const temp = file + "." + randomUUID()
+  try {
+    await fs.writeFile(temp, `---\nwritten-at: ${now}\n---\n${body ? body + "\n" : ""}${entry}\n`, { mode: 0o600 })
+    await fs.rename(temp, file)
+  } finally {
+    await fs.rm(temp, { force: true })
+  }
 }
 
-/**
- * Whether new memory may be written. Delegates the field read to the shared
- * accessor (memory/write-gate.ts) so this hook can't drift from the write gate.
- *
- * Config comes over the plugin client, not Config.Service: this hook body is a
- * plain async function with no Effect context, and importing AppRuntime here
- * would close an import cycle (app-runtime → Plugin.defaultLayer →
- * plugin/index → this file). The client carries the instance directory, so it
- * resolves the same config the write gate sees.
- *
- * Fails OPEN: a config read that errors must never silently disable the journal
- * check.
- */
-async function memoryWriteEnabled(client: PluginInput["client"]): Promise<boolean> {
-  const res = await client.config.get().catch(() => undefined)
-  // Cast is structural: the generated SDK config type lags the engine schema
-  // until the next SDK regen, so the field isn't on it yet.
-  return isMemoryWriteEnabled(res?.data as MemoryWriteConfig | undefined)
-}
-
-export async function SubagentProgressCheckerPlugin(pluginInput: PluginInput): Promise<Hooks> {
+export async function SubagentProgressCheckerPlugin({ client }: PluginInput): Promise<Hooks> {
   return {
     "actor.postStop": {
-      // Use excludeOnly so the matcher fires for ALL actor types EXCEPT those
-      // listed (including built-in subagents like general/explore/build/title).
-      // The default matcher path (`!isBuiltIn`) would silently skip built-ins
-      // — which are exactly the most common task-bound subagents this plugin
-      // exists to validate. checkpoint-writer / title / summary / dream /
-      // distill / compaction never have task_id semantics, so excluding them
-      // is harmless even though task_id check below would already short-circuit.
-      // See packages/cli/src/plugin/matcher.ts.
       matcher: {
-        agentType: {
-          excludeOnly: [
-            "checkpoint-writer",
-            "title",
-            "summary",
-            "dream",
-            "distill",
-            "compaction",
-            "main",
-          ],
-        },
+        agentType: { excludeOnly: ["checkpoint-writer", "title", "summary", "dream", "distill", "compaction", "main"] },
       },
-      run: async (input, output) => {
-        const taskId = (input as { task_id?: string }).task_id
-        if (!taskId) return // caller didn't bind to a task → no-op
-        // Read-only agents (canWrite === false) cannot satisfy a "write the journal" nudge —
-        // skip the check entirely so we don't burn postStop re-entries on an impossible ask.
-        // `=== false` (not falsy): an absent canWrite must NOT suppress (fail-open).
-        if ((input as { canWrite?: boolean }).canWrite === false) return
-
-        // Memory writing off — the write gate (memory-path-guard) hard-rejects
-        // progress.md, so asking the subagent to write it would spin the postStop
-        // ReAct loop forever: nudge → write rejected → nudge again, burning a model
-        // turn per iteration. Bail before the first nudge. Checked after the two
-        // sync fast-outs above so non-task-bound subagents don't pay a config read.
-        if (!(await memoryWriteEnabled(pluginInput.client))) return
-
-        const sessionID = input.sessionID as SessionID
-        const filePath = progressPath(sessionID, taskId)
-
-        let body: string | undefined
-        try {
-          body = await Bun.file(filePath).text()
-        } catch {
-          body = undefined
-        }
-
-        if (body === undefined) {
-          output.continue = true
-          output.reason = buildFeedback({ kind: "missing", taskId, filePath })
+      run: async (input) => {
+        // Other hooks can re-enter. Capture only the original delivery, never their housekeeping turns.
+        if (
+          input.iteration !== 0 ||
+          input.canWrite === false ||
+          !input.task_id ||
+          !TaskID.safeParse(input.task_id).success
+        )
           return
-        }
-
-        const missing = REQUIRED_SECTIONS.filter((s) => !body!.includes(s))
-        if (missing.length > 0) {
-          output.continue = true
-          output.reason = buildFeedback({ kind: "incomplete", taskId, filePath, missing })
-          return
-        }
-
-        // PASS: inject frontmatter (runtime owns this, not the LLM)
         try {
-          await fs.mkdir(path.dirname(filePath), { recursive: true })
-          await injectFrontmatter(filePath, body)
-        } catch (err) {
-          log.error("frontmatter injection failed", { err, filePath })
+          const config = await client.config.get()
+          if (!config.data || !isMemoryWriteEnabled(config.data as MemoryWriteConfig)) return
+          const session = SessionID.make(input.parentSessionID ?? input.sessionID)
+          await save(progressPath(session, input.task_id), await journal(input))
+        } catch (error) {
+          log.warn("Could not record task progress", { actorID: input.actorID, error })
         }
-        // do not set output.continue; subagent exits postStop loop cleanly
       },
     },
   }

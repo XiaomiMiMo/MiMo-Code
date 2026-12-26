@@ -203,7 +203,7 @@ function task(info: ToolProps<typeof ActorTool>) {
 function skill(info: ToolProps<typeof SkillTool>) {
   inline({
     icon: "→",
-    title: `Skill "${info.input.name}"`,
+    title: `Skill "${info.input.skill ?? info.metadata.name}"`,
   })
 }
 
@@ -423,16 +423,20 @@ export const RunCommand = cmd({
         }
       }
 
-      function emit(type: string, data: Record<string, unknown>) {
+      const actors = new Map<string, string>()
+      function emit(type: string, data: { part: { messageID: string } } | { error: unknown }) {
         if (args.format === "json") {
-          process.stdout.write(JSON.stringify({ type, timestamp: Date.now(), sessionID, ...data }) + EOL)
+          const actorID = "part" in data ? actors.get(data.part.messageID) : undefined
+          process.stdout.write(JSON.stringify({ type, timestamp: Date.now(), sessionID, actorID, ...data }) + EOL)
           return true
         }
         return false
       }
 
-      const events = await sdk.event.subscribe()
-      let error: string | undefined
+      const controller = new AbortController()
+      const events = await sdk.event.subscribe(undefined, { signal: controller.signal })
+      let sawSessionError = false
+      let autoRejected = false
 
       async function loop(tracker: CompletionTracker, restoreDangerousDeleteApproval: () => Promise<void>) {
         const toggles = new Map<string, boolean>()
@@ -452,6 +456,10 @@ export const RunCommand = cmd({
             log.debug("event received", {
               type: event.type,
             })
+            if (event.type === "message.updated" && args.format === "json") {
+              const info = event.properties.info
+              if (info.sessionID === sessionID) actors.set(info.id, info.agentID ?? "main")
+            }
             if (
               event.type === "message.updated" &&
               event.properties.info.role === "assistant" &&
@@ -535,7 +543,7 @@ export const RunCommand = cmd({
               if ("data" in props.error && props.error.data && "message" in props.error.data) {
                 err = String(props.error.data.message)
               }
-              error = error ? error + EOL + err : err
+              sawSessionError = true
               if (emit("error", { error: props.error })) continue
               UI.error(err)
             }
@@ -550,6 +558,7 @@ export const RunCommand = cmd({
                   reply: "once",
                 })
               } else {
+                autoRejected = true
                 UI.println(
                   UI.Style.TEXT_WARNING_BOLD + "!",
                   UI.Style.TEXT_NORMAL +
@@ -564,6 +573,7 @@ export const RunCommand = cmd({
           }
         } finally {
           tracker.stop()
+          controller.abort()
           await iter.return?.(undefined).catch(() => {})
           await restoreDangerousDeleteApproval()
         }
@@ -658,36 +668,38 @@ export const RunCommand = cmd({
         args["dangerously-skip-permissions"],
       )
 
-      loop(tracker, restoreDangerousDeleteApproval).catch(async (e) => {
+      const listening = loop(tracker, restoreDangerousDeleteApproval).catch(async (e) => {
         console.error(e)
         await Log.exit(1)
       })
 
       try {
-        if (args.command) {
-          await sdk.session.command({
-            sessionID,
-            agent,
-            model: args.model,
-            command: args.command,
-            arguments: message,
-            variant: args.variant,
-          })
-        } else {
-          const model = args.model ? Provider.parseModel(args.model) : undefined
-          const params = {
-            sessionID,
-            agent,
-            model,
-            variant: args.variant,
-            role: args.role as "user" | "assistant" | undefined,
-            parts: [...files, { type: "text" as const, text: message }],
-          }
-          await sdk.session.prompt(params as typeof params & Record<string, unknown>)
+        const params = {
+          sessionID,
+          agent,
+          model: args.model ? Provider.parseModel(args.model) : undefined,
+          variant: args.variant,
+          role: args.role as "user" | "assistant" | undefined,
+          parts: [...files, { type: "text" as const, text: message }],
         }
+        const response = args.command
+          ? await sdk.session.command(
+              { sessionID, agent, model: args.model, command: args.command, arguments: message, variant: args.variant },
+              { throwOnError: true },
+            )
+          : await sdk.session.prompt(params, { throwOnError: true })
         tracker.markStarted()
+        await listening
+        // The final reply takes precedence over transient or child session errors.
+        const info = response.data?.info
+        // A denied tool can stop the turn before the provider sends a finish reason.
+        const failed =
+          info?.role === "assistant" ? info.error || (autoRejected && !info.finish) : sawSessionError || autoRejected
+        if (failed) process.exitCode = 1
       } catch (error) {
-        await restoreDangerousDeleteApproval()
+        // Stop the subscription and restore temporary permissions before teardown.
+        tracker.stop()
+        await listening
         throw error
       }
     }

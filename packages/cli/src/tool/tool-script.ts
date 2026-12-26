@@ -37,31 +37,13 @@ const TRACE_TAIL_ENTRIES = 20
 const EXEC_COMMAND_DEFAULT_YIELD_TIME_MS = 10_000
 const EXEC_COMMAND_DEFAULT_MAX_OUTPUT_TOKENS = 10_000
 
-const ExecCommandParameters = z.object({
-  cmd: z.string().describe("Shell command to execute."),
-  yield_time_ms: z
-    .number()
-    .int()
-    .min(1)
-    .optional()
-    .describe(
-      `Wait budget in milliseconds before the command is terminated. Defaults to ${EXEC_COMMAND_DEFAULT_YIELD_TIME_MS} ms.`,
-    ),
-  max_output_tokens: z
-    .number()
-    .int()
-    .positive()
-    .optional()
-    .describe(`Output token budget. Defaults to ${EXEC_COMMAND_DEFAULT_MAX_OUTPUT_TOKENS} tokens.`),
-  workdir: z
-    .string()
-    .optional()
-    .describe("Working directory for the command."),
-  description: z.string().optional().describe("Short description of what the command does when provided."),
+const ExecCommandParameters = z.strictObject({
+  cmd: z.string().min(1),
+  yield_time_ms: z.number().int().positive().optional(),
+  max_output_tokens: z.number().int().positive().optional(),
 })
 
-const EXEC_COMMAND_DESCRIPTION =
-  "Runs a shell command through the permission-gated bash executor. `workdir` defaults to the current session directory. If provided, prefer an absolute path. Avoid using `cd <directory> && <command>` to select the initial directory."
+const EXEC_COMMAND_DESCRIPTION = "Execute a command in a fresh shell."
 
 function levenshtein(a: string, b: string): number {
   const distances = Array.from({ length: a.length + 1 }, (_, index) =>
@@ -80,7 +62,7 @@ function levenshtein(a: string, b: string): number {
 }
 
 function execCommandArgs(args: unknown) {
-  const keys = ["cmd", "yield_time_ms", "max_output_tokens", "workdir", "description"]
+  const keys = Object.keys(ExecCommandParameters.shape)
   const repaired =
     args && typeof args === "object" && !Array.isArray(args)
       ? Object.fromEntries(
@@ -104,11 +86,6 @@ function execCommandArgs(args: unknown) {
     command: input.cmd,
     timeout: input.yield_time_ms ?? EXEC_COMMAND_DEFAULT_YIELD_TIME_MS,
     max_output_tokens: input.max_output_tokens ?? EXEC_COMMAND_DEFAULT_MAX_OUTPUT_TOKENS,
-    workdir: input.workdir,
-    description: (() => {
-      const description = input.description ?? input.cmd
-      return description.length > 80 ? `${description.slice(0, 77)}...` : description
-    })(),
   }
 }
 
@@ -504,29 +481,9 @@ export const ToolScriptTool = Tool.define(
     return {
       description: DESCRIPTION,
       parameters: z.object({
-        code: z
-          .string()
-          .describe(
-            "The `code` field value is raw JavaScript or TypeScript source for the body of an async function, not JSON or a Markdown code block. The outer exec tool arguments must still be a JSON object containing this field. Call tools via the global `tools` object; inspect `ALL_TOOLS` when needed; `return` the final aggregated value.",
-          ),
-        max_tool_calls: z
-          .number()
-          .int()
-          .min(1)
-          .max(MAX_TOOL_CALLS_CEILING)
-          .optional()
-          .describe(
-            `Tool call budget for this execution (default ${MAX_TOOL_CALLS_DEFAULT}, max ${MAX_TOOL_CALLS_CEILING}). Raise it only when the work genuinely needs more calls.`,
-          ),
-        timeout: z
-          .number()
-          .int()
-          .min(1)
-          .max(ACTIVE_DEADLINE_MS_CEILING)
-          .optional()
-          .describe(
-            `Compute-time budget in milliseconds (default ${ACTIVE_DEADLINE_MS_DEFAULT}, max ${ACTIVE_DEADLINE_MS_CEILING}). Counts only active script compute — time parked on tool calls is not charged.`,
-          ),
+        code: z.string(),
+        max_tool_calls: z.number().int().min(1).max(MAX_TOOL_CALLS_CEILING).optional(),
+        timeout: z.number().int().min(1).max(ACTIVE_DEADLINE_MS_CEILING).optional(),
       }),
       execute: (params: { code: string; max_tool_calls?: number; timeout?: number }, ctx: Tool.Context) =>
         Effect.gen(function* () {
@@ -615,6 +572,7 @@ export const ToolScriptTool = Tool.define(
                     apiModelID: model.api?.id,
                     family: model.family,
                     agent: agentInfo,
+                    mentionedAgents: ctx.mentionedAgents,
                     harness,
                   }
                 : undefined,

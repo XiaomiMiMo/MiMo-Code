@@ -1,7 +1,10 @@
 import fs from "node:fs/promises"
 import path from "node:path"
 import { expect } from "bun:test"
+import type { z } from "zod"
 import { Deferred, Effect, Fiber, Layer } from "effect"
+import { Flag } from "../../src/flag/flag"
+import { Metrics } from "../../src/metrics"
 import { Bus } from "../../src/bus"
 import type { Config } from "../../src/config"
 import * as CrossSpawnSpawner from "../../src/effect/cross-spawn-spawner"
@@ -23,7 +26,7 @@ const it = testEffect(
 )
 const cancelled = "Tool call cancelled because an earlier tool call in this response failed."
 const edit = { name: "edit", args: { file_path: "source.txt", old_string: "absent", new_string: "replacement" } }
-const bash = { name: "bash", args: { command: "printf executed > marker.txt", description: "Create local marker" } }
+const bash = { name: "bash", args: { command: "printf executed > marker.txt" } }
 const write = { name: "write", args: { file_path: "marker.txt", content: "executed" } }
 
 const cases = [
@@ -63,10 +66,42 @@ const cases = [
     runs: false,
   })),
   {
+    title: "a zero bash exit records success and allows the following write",
+    first: { name: "bash", args: { command: "printf original-success" } },
+    next: write,
+    error: "original-success",
+    runs: true,
+    exit: 0,
+  },
+  {
+    title: "a silent bash exit shows only the return code to the model",
+    first: { name: "bash", args: { command: "exit 1" } },
+    next: write,
+    error: "(no output)",
+    exit: 1,
+    runs: false,
+  },
+  {
+    title: "an explicit bash exit 124 reports failure without a timeout",
+    first: { name: "bash", args: { command: "printf explicit-exit; exit 124" } },
+    next: write,
+    error: "explicit-exit",
+    runs: false,
+    exit: 124,
+  },
+  {
+    title: "a bash timeout records one error and cancels the following write",
+    first: { name: "bash", args: { command: "echo started && sleep 30", timeout: 500 } },
+    next: write,
+    error: "exceeding timeout 500 ms",
+    runs: false,
+  },
+  {
     title: "a nonzero bash exit cancels the following write",
-    first: { name: "bash", args: { command: "printf original-failure; exit 7", description: "Fail locally" } },
+    first: { name: "bash", args: { command: "printf original-failure; exit 7" } },
     next: write,
     error: "original-failure",
+    exit: 7,
     runs: false,
   },
   {
@@ -99,6 +134,7 @@ const cases = [
   next: { name: string; args: Record<string, unknown> }
   error: string
   runs: boolean
+  exit?: number
   disable?: string
   hook?: boolean
   mcp?: boolean
@@ -109,6 +145,11 @@ for (const entry of cases)
     entry.title,
     () =>
       Effect.gen(function* () {
+        if (entry.first.name === "grep" || entry.first.name === "glob") {
+          const enabled = Flag.MIMOCODE_ENABLE_GLOB_GREP
+          Flag.MIMOCODE_ENABLE_GLOB_GREP = true
+          yield* Effect.addFinalizer(() => Effect.sync(() => { Flag.MIMOCODE_ENABLE_GLOB_GREP = enabled }))
+        }
         const previous = {
           cascade: process.env.MIMOCODE_DISABLE_FAIL_CASCADE,
           search: process.env.MIMOCODE_MCP_TOOL_SEARCH,
@@ -125,25 +166,8 @@ for (const entry of cases)
             else process.env.MIMOCODE_MCP_TOOL_SEARCH = previous.search
           }),
         )
-        const server = startScriptedLLMServer([
-          {
-            lines: toolCallsResponse([
-              { id: "first", name: entry.first.name, args: JSON.stringify(entry.first.args) },
-              { id: "following", name: entry.next.name, args: JSON.stringify(entry.next.args) },
-              { id: "read-after", name: "read", args: JSON.stringify({ file_path: "source.txt" }) },
-            ]),
-          },
-          {
-            lines: toolCallsResponse([
-              {
-                id: "recovery",
-                name: "write",
-                args: JSON.stringify({ file_path: "recovery.txt", content: "recovered" }),
-              },
-            ]),
-          },
-          { lines: textStopResponse("Recovered") },
-        ])
+        const responses: Parameters<typeof startScriptedLLMServer>[0] = []
+        const server = startScriptedLLMServer(responses)
         yield* Effect.addFinalizer(() => Effect.promise(() => server.stop()))
         const mcp =
           "mcp" in entry && entry.mcp
@@ -179,6 +203,27 @@ for (const entry of cases)
         yield* provideTmpdirInstance(
           (dir) =>
             Effect.gen(function* () {
+              const args = (call: { name: string; args: Record<string, unknown> }) =>
+                JSON.stringify(call.name === "write" ? { ...call.args, file_path: path.join(dir, String(call.args.file_path)) } : call.args)
+              responses.push(
+                {
+                  lines: toolCallsResponse([
+                    { id: "first", name: entry.first.name, args: args(entry.first) },
+                    { id: "following", name: entry.next.name, args: args(entry.next) },
+                    { id: "read-after", name: "read", args: JSON.stringify({ file_path: "source.txt" }) },
+                  ]),
+                },
+                {
+                  lines: toolCallsResponse([
+                    {
+                      id: "recovery",
+                      name: "write",
+                      args: JSON.stringify({ file_path: path.join(dir, "recovery.txt"), content: "recovered" }),
+                    },
+                  ]),
+                },
+                { lines: textStopResponse("Recovered") },
+              )
               yield* Effect.promise(() => Bun.write(path.join(dir, "source.txt"), "original"))
               if ("hook" in entry && entry.hook)
                 yield* Effect.promise(async () => {
@@ -187,7 +232,7 @@ for (const entry of cases)
                     path.join(dir, ".mimocode", "hooks", "cancel-write.ts"),
                     `export default {
   "tool.execute.before": async (input, output) => {
-    if (input.tool !== "write" || output.args.file_path !== "blocked.txt") return
+    if (input.tool !== "write" || output.args.file_path !== ${JSON.stringify(path.join(dir, "blocked.txt"))}) return
     output.cancel = true
     output.cancelReason = "Write rejected by test hook"
   }
@@ -197,6 +242,15 @@ for (const entry of cases)
               const sessions = yield* Session.Service
               const prompt = yield* SessionPrompt.Service
               const session = yield* sessions.create({ title: "Failure cascade" })
+              const metrics: z.infer<typeof Metrics.ToolCall.properties>[] = []
+              if (entry.first.name === "bash") {
+                const bus = yield* Bus.Service
+                const off = yield* bus.subscribeCallback(Metrics.ToolCall, ({ properties }) => {
+                  if (properties.sessionID === session.id && properties.tool_name === "bash")
+                    metrics.push(properties)
+                })
+                yield* Effect.addFinalizer(() => Effect.sync(off))
+              }
               const result = yield* prompt.prompt({
                 sessionID: session.id,
                 agent: "build",
@@ -219,9 +273,25 @@ for (const entry of cases)
                     : ""
               expect(original).toContain(entry.error)
               expect(original).not.toContain(cancelled)
-              if (entry.first.name === "bash") {
+              if ("timeout" in entry.first.args) {
+                expect(first.state.status).toBe("error")
+                expect(first.state.status === "error" && first.state.metadata).toMatchObject({
+                  timedOut: true,
+                  timeoutMs: 500,
+                  exit: 124,
+                })
+                expect(original).toContain("started")
+                expect(metrics).toHaveLength(1)
+                expect(metrics[0]).toMatchObject({ tool_call_status: "error", bash_exit_code: 124, bash_timed_out: true })
+              } else if ("exit" in entry) {
                 expect(first.state.status).toBe("completed")
-                if (first.state.status === "completed") expect(first.state.metadata.exit).toBe(7)
+                if (first.state.status === "completed") expect(first.state.metadata.exit).toBe(entry.exit)
+                expect(metrics).toHaveLength(1)
+                expect(metrics[0]).toMatchObject({
+                  tool_call_status: entry.exit === 0 ? "success" : "error",
+                  bash_exit_code: entry.exit,
+                  bash_timed_out: false,
+                })
               }
               expect(yield* Effect.promise(() => Bun.file(path.join(dir, "marker.txt")).exists())).toBe(entry.runs)
               expect(following.state.status).toBe(entry.runs ? "completed" : "error")
@@ -239,7 +309,19 @@ for (const entry of cases)
               expect(result.info.role === "assistant" && result.info.error).toBeUndefined()
               expect(result.parts.some((part) => part.type === "text" && part.text === "Recovered")).toBe(true)
               expect(server.captures).toHaveLength(3)
-              expect(JSON.stringify(server.captures[1].messages)).toContain(entry.error)
+              const messages = server.captures[1].messages
+              if ("exit" in entry) {
+                const body = entry.exit === 1 ? "" : entry.error
+                expect(messages.find((message) => message.role === "tool")?.content).toBe(
+                  `${body}\n\nTool metadata: {'returncode': ${entry.exit}}`,
+                )
+                expect(original).not.toContain("Tool metadata:")
+              } else {
+                expect(JSON.stringify(messages)).toContain(entry.error)
+                if ("timeout" in entry.first.args) {
+                  expect(JSON.stringify(messages)).toContain("Tool metadata: {'returncode': 124, 'reason': 'pod_timeout', 'timeout': 0.5}")
+                }
+              }
               if (!entry.runs) expect(JSON.stringify(server.captures[1].messages)).toContain(cancelled)
             }),
           {
@@ -267,19 +349,21 @@ for (const mode of ["deny", "ask"] as const)
             else process.env.MIMOCODE_DISABLE_FAIL_CASCADE = previous
           }),
         )
-        const server = startScriptedLLMServer([
-          {
-            lines: toolCallsResponse([
-              { id: "denied", name: "write", args: JSON.stringify({ file_path: "blocked.txt", content: "blocked" }) },
-              { id: "following", name: bash.name, args: JSON.stringify(bash.args) },
-            ]),
-          },
-          { lines: textStopResponse("Stopped") },
-        ])
+        const responses: Parameters<typeof startScriptedLLMServer>[0] = []
+        const server = startScriptedLLMServer(responses)
         yield* Effect.addFinalizer(() => Effect.promise(() => server.stop()))
         yield* provideTmpdirInstance(
           (dir) =>
             Effect.gen(function* () {
+              responses.push(
+                {
+                  lines: toolCallsResponse([
+                    { id: "denied", name: "write", args: JSON.stringify({ file_path: path.join(dir, "blocked.txt"), content: "blocked" }) },
+                    { id: "following", name: bash.name, args: JSON.stringify(bash.args) },
+                  ]),
+                },
+                { lines: textStopResponse("Stopped") },
+              )
               const sessions = yield* Session.Service
               const prompt = yield* SessionPrompt.Service
               const permission = yield* Permission.Service

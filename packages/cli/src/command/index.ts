@@ -132,47 +132,49 @@ export const layer = Layer.effect(
         subtask: true,
         hints: hints(PROMPT_REVIEW),
       }
-      commands[Default.DREAM] = {
-        name: Default.DREAM,
-        description: "manually consolidate project memory from memory files and raw trajectory",
-        agent: "dream",
-        source: "command",
-        subtask: false,
-        get template() {
-          return [
-            "Run one manual dream memory consolidation pass for the current project.",
-            "",
-            "User focus or constraints:",
-            "$ARGUMENTS",
-            "",
-            "Use the memory files as the working index and the raw mimocode trajectory database as the source of truth.",
-            "Use bash for read-only SQLite and filesystem inspection. Do not modify the database.",
-            "Consolidate only durable, verified information into project memory.",
-          ].join("\n")
-        },
-        hints: ["$ARGUMENTS"],
-      }
-      commands[Default.DISTILL] = {
-        name: Default.DISTILL,
-        description: "find repeated workflows in recent work and package them into skills, subagents, or commands",
-        agent: "distill",
-        source: "command",
-        subtask: false,
-        get template() {
-          return [
-            "Run one manual distill pass for the current project.",
-            "",
-            "User focus or constraints:",
-            "$ARGUMENTS",
-            "",
-            "Look back over recent work and identify repeated manual workflows worth packaging.",
-            "Use the raw mimocode trajectory database as the source of truth and memory files to spot cross-session patterns.",
-            "Inventory existing skills, agents, and commands first so you reuse or extend instead of duplicating.",
-            "Use bash for read-only SQLite and filesystem inspection. Do not modify the database.",
-            "Produce a compact shortlist, then create only the high-confidence missing assets.",
-          ].join("\n")
-        },
-        hints: ["$ARGUMENTS"],
+      if (Flag.MIMOCODE_ENABLE_MEMORY) {
+        commands[Default.DREAM] = {
+          name: Default.DREAM,
+          description: "manually consolidate project memory from memory files and raw trajectory",
+          agent: "dream",
+          source: "command",
+          subtask: false,
+          get template() {
+            return [
+              "Run one manual dream memory consolidation pass for the current project.",
+              "",
+              "User focus or constraints:",
+              "$ARGUMENTS",
+              "",
+              "Use the memory files as the working index and the raw mimocode trajectory database as the source of truth.",
+              "Use bash for read-only SQLite and filesystem inspection. Do not modify the database.",
+              "Consolidate only durable, verified information into project memory.",
+            ].join("\n")
+          },
+          hints: ["$ARGUMENTS"],
+        }
+        commands[Default.DISTILL] = {
+          name: Default.DISTILL,
+          description: "find repeated workflows in recent work and package them into skills, subagents, or commands",
+          agent: "distill",
+          source: "command",
+          subtask: false,
+          get template() {
+            return [
+              "Run one manual distill pass for the current project.",
+              "",
+              "User focus or constraints:",
+              "$ARGUMENTS",
+              "",
+              "Look back over recent work and identify repeated manual workflows worth packaging.",
+              "Use the raw mimocode trajectory database as the source of truth and memory files to spot cross-session patterns.",
+              "Inventory existing skills, agents, and commands first so you reuse or extend instead of duplicating.",
+              "Use bash for read-only SQLite and filesystem inspection. Do not modify the database.",
+              "Produce a compact shortlist, then create only the high-confidence missing assets.",
+            ].join("\n")
+          },
+          hints: ["$ARGUMENTS"],
+        }
       }
       commands[Default.GOAL] = {
         name: Default.GOAL,
@@ -184,17 +186,18 @@ export const layer = Layer.effect(
         },
         hints: ["$ARGUMENTS"],
       }
-      commands[Default.REBUILD] = {
-        name: Default.REBUILD,
-        description: "rebuild the conversation context now from the latest checkpoint (frees context; recent activity is summarized)",
-        source: "command",
-        subtask: false,
-        get template() {
-          return "$ARGUMENTS"
-        },
-        hints: ["$ARGUMENTS"],
+      if (Flag.MIMOCODE_ENABLE_MEMORY) {
+        commands[Default.REBUILD] = {
+          name: Default.REBUILD,
+          description: "rebuild the conversation context now from the latest checkpoint (frees context; recent activity is summarized)",
+          source: "command",
+          subtask: false,
+          get template() {
+            return "$ARGUMENTS"
+          },
+          hints: ["$ARGUMENTS"],
+        }
       }
-
       if (Flag.MIMOCODE_EXPERIMENTAL_WORKFLOW_TOOL) {
         commands[Default.DEEP_RESEARCH] = {
           name: Default.DEEP_RESEARCH,

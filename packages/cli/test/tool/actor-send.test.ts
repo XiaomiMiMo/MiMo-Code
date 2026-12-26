@@ -113,6 +113,7 @@ describe("actor tool — send action", () => {
         )
         expect(rows).toHaveLength(1)
         expect(rows[0].id).toBe(parsed.inboxID)
+        expect(rows[0].sender_actor_id).toBe("main")
         expect(String(rows[0].input_message_id)).toBe(parsed.inputMessageID)
         expect(rows[0].content).toBeNull()
         const message = MessageV2.get({ sessionID: chat.id, messageID: rows[0].input_message_id! })

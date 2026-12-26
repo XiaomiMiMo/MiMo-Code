@@ -160,13 +160,9 @@ Artifacts land under `docs/compose/spec/` by default.
 
 For well-defined tasks that split into independent subtasks, prefer a deterministic **workflow** (fire-and-forget, auto-parallelized) — see @workflows.md.
 
-## Jupyter notebooks
-
-The `notebook-edit` tool edits `.ipynb` cells directly (replace / insert / delete a single cell) while preserving the surrounding JSON, outputs, and metadata — prefer it over raw text edits on notebooks.
-
 ## Scheduled prompts (cron) & loops
 
-**Cron** schedules a prompt to be injected into a session on a recurring or one-shot basis. It is driven by the `cron` tool (no `/cron` slash command); `MIMOCODE_EXPERIMENTAL_CRON` is **on by default** (kill switch: `MIMOCODE_DISABLE_CRON`).
+**Cron** schedules a prompt to be injected into a session on a recurring or one-shot basis. It is driven by the `cron` tool (no `/cron` slash command); enable it with `MIMOCODE_EXPERIMENTAL_CRON=true` (kill switch: `MIMOCODE_DISABLE_CRON`).
 
 The `cron` tool has six verbs:
 

@@ -70,7 +70,7 @@ export function isTransientCapacityError(error: unknown): boolean {
 /**
  * Memory-system instructions appended to the main agent's system prompt.
  *
- * Always injected for main/peer actors (`servesCheckpoint`); memory ownership
+ * When enabled, injected for main/peer actors (`servesCheckpoint`); memory ownership
  * is not gated on checkpoint. `MIMOCODE_DISABLE_CHECKPOINT` only drops the
  * checkpoint-write subsections:
  * - Always: project MEMORY.md + when the agent may Edit; global MEMORY.md;
@@ -90,14 +90,14 @@ function buildMemoryInstructions(memoryRoot: string): string {
   const sessionMemoryDir = path.join(memoryRoot, "sessions", "<session_id>")
   const globalMemoryFile = path.join(memoryRoot, "global", "MEMORY.md")
   const notesFile = path.join(sessionMemoryDir, "notes.md")
-  const checkpointEnabled = !Flag.MIMOCODE_DISABLE_CHECKPOINT
+  const checkpointEnabled = Flag.checkpointEnabled
 
   const files = [
     `- Project memory at \`${memoryFile}\` — persistent across all sessions in this project. Contains: project context, rules, architecture decisions, durable cross-task knowledge.`,
     ...(checkpointEnabled
       ? [
           `- Session checkpoint at \`${path.join(sessionMemoryDir, "checkpoint.md")}\` — current session's structured state, written ONLY by the checkpoint-writer subagent. 11 sections covering active intent, next action, directives, task tree, current work, files, learnings, errors, live resources, design decisions, and open notes. Task content lives inside §4 Task tree and §5 Current work.`,
-          `- Per-task progress at \`${path.join(sessionMemoryDir, "tasks", "<id>", "progress.md")}\` — writer-derived splitover from session-level progress.md (not LLM-written). When you spawn a subagent on a task, the subagent may be handed this path for reading; you do not maintain it.`,
+          `- Per-task progress at \`${path.join(sessionMemoryDir, "tasks", "<id>", "progress.md")}\` — automatically recorded by the runtime. You do not maintain it.`,
         ]
       : []),
     `- Global memory at \`${globalMemoryFile}\` — user-level preferences and cross-project feedback that persist across all projects.${checkpointEnabled ? ` Auto-injected into rebuild context under the "# Global memory" header when present.` : ""}`,
@@ -147,7 +147,7 @@ This is your ONLY legal scratchpad — don't create \`learning.md\`, \`scratch.m
 ${[
   ...(checkpointEnabled ? ["- Don't edit checkpoint.md — that's the writer's domain."] : []),
   "- Don't create memory files other than notes.md (no learning.md, no scratch.md). Use notes.md for any free-form entry.",
-  "- Don't ask the user about something memory may already record — search first via the Grep and Read tools.",
+  "- Don't ask the user about something memory may already record — search first, then read matching sections.",
 ].join("\n")}`,
     ...(checkpointEnabled
       ? [
@@ -163,7 +163,7 @@ After a checkpoint rebuild, the following dumps may be already in your context (
 If these dumps are visible in your context:
 
 - Do NOT read them again as whole files. The bytes are already in front of you.
-- For specific past details (a particular turn's content, a specific tool output, an old command), use the Grep tool with a keyword pattern to target the exact item — do not pull a whole file.
+- For specific past details (a particular turn's content, a specific tool output, an old command), search by keyword with an available search tool or shell command to target the exact item — do not pull a whole file.
 - For files NOT in the rebuild dump (per-task splitover progress.md files for tasks you don't actively need, spillover files, older session checkpoints in other sessions), read on demand.
 
 If a dump is budget-truncated, retrieve only the missing section when you need it: use the Read tool with offset/limit.
@@ -345,7 +345,7 @@ const live: Layer.Layer<
       ephemeral?: boolean
     }) {
       // "Is this a main/peer actor" — the single judgement memory-instructions
-      // and replace-agent base override share. Memory system is ALWAYS taught to
+      // and replace-agent base override share. Enabled memory is taught to
       // these actors; only checkpoint-write copy inside the block is
       // flag-filtered. Injected only for actors whose context the checkpoint
       // flow serves — main + peer. Subagents (explore/general/…) run in the
@@ -379,7 +379,7 @@ const live: Layer.Layer<
           .join("\n"),
       )
 
-      // Memory-instructions section. Always injected for main/peer actors —
+      // Memory-instructions section. When enabled, injected for main/peer actors —
       // memory paths/ownership are independent of checkpoint. The checkpoint
       // flag only narrows which subsections buildMemoryInstructions emits
       // (writer/ckpt/Active-recall extras). Project ID is resolved from the
@@ -387,7 +387,7 @@ const live: Layer.Layer<
       // (mirrors session/checkpoint.ts) for the MEMORY.md migration only; the
       // block itself names no project. system-spawned actors
       // (checkpoint-writer et al.) stay out via servesCheckpoint.
-      if (servesCheckpoint) {
+      if (Flag.MIMOCODE_ENABLE_MEMORY && servesCheckpoint) {
         const projectID =
           (yield* Effect.try({
             try: () => Instance.current?.project?.id as ProjectID | undefined,

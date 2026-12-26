@@ -22,9 +22,9 @@ const MAX_BYTES_LABEL = `${MAX_BYTES / 1024} KB`
 const SAMPLE_BYTES = 4096
 
 const parameters = z.object({
-  file_path: z.string().describe("Path to the file or directory"),
-  offset: z.coerce.number().describe("The line number to start reading from (1-indexed)").optional(),
-  limit: z.coerce.number().describe("The maximum number of lines to read (defaults to 2000)").optional(),
+  file_path: z.string(),
+  offset: z.int().nonnegative().optional(),
+  limit: z.int().positive().optional(),
 })
 
 export const ReadTool = Tool.define(
@@ -118,10 +118,9 @@ export const ReadTool = Tool.define(
     }
 
     const run = Effect.fn("ReadTool.execute")(function* (params: z.infer<typeof parameters>, ctx: Tool.Context) {
-      if (params.offset !== undefined && params.offset < 1) {
-        return yield* Effect.fail(new Error("offset must be greater than or equal to 1"))
-      }
-
+      // Zero starts at the beginning. Positive offsets retain one-based line numbers.
+      const offset = params.offset || 1
+      const limit = params.limit ?? DEFAULT_READ_LIMIT
       const filepath = resolveFilePath(params.file_path, ctx)
       const title = path.relative(Instance.worktree, filepath)
 
@@ -148,11 +147,10 @@ export const ReadTool = Tool.define(
 
       if (stat.type === "Directory") {
         const items = yield* list(filepath)
-        const limit = params.limit ?? DEFAULT_READ_LIMIT
-        const offset = params.offset ?? 1
         const start = offset - 1
         const sliced = items.slice(start, start + limit)
-        const truncated = start + sliced.length < items.length
+        const last = start + sliced.length
+        const truncated = last < items.length
 
         return {
           title,
@@ -162,7 +160,7 @@ export const ReadTool = Tool.define(
             `<entries>`,
             sliced.join("\n"),
             truncated
-              ? `\n(Showing ${sliced.length} of ${items.length} entries. Use 'offset' parameter to read beyond entry ${offset + sliced.length})`
+              ? `\n(Showing entries ${offset}-${last} of ${items.length}. Use offset=${last + 1} to continue.)`
               : `\n(${items.length} entries)`,
             `</entries>`,
           ].join("\n"),
@@ -189,9 +187,7 @@ export const ReadTool = Tool.define(
         return yield* Effect.fail(new Error(`Cannot read binary file: ${filepath}`))
       }
 
-      const file = yield* Effect.promise(() =>
-        lines(filepath, { limit: params.limit ?? DEFAULT_READ_LIMIT, offset: params.offset ?? 1 }),
-      )
+      const file = yield* Effect.promise(() => lines(filepath, { limit, offset }))
       if (file.count < file.offset && !(file.count === 0 && file.offset === 1)) {
         return yield* Effect.fail(
           new Error(`Offset ${file.offset} is out of range for this file (${file.count} lines)`),
@@ -199,11 +195,11 @@ export const ReadTool = Tool.define(
       }
 
       let output = [`<path>${filepath}</path>`, `<type>file</type>`, "<content>\n"].join("\n")
-      output += file.raw.map((line, i) => `${i + file.offset}: ${line}`).join("\n")
+      output += file.raw.map((line, i) => `${i + file.offset}\t${line}`).join("\n")
 
       const last = file.offset + file.raw.length - 1
       const next = last + 1
-      const truncated = file.more || file.cut
+      const truncated = file.more || file.cut || file.lineTruncated
       if (file.cut) {
         output += `\n\n(Output capped at ${MAX_BYTES_LABEL}. Showing lines ${file.offset}-${last}. Use offset=${next} to continue.)`
       } else if (file.more) {
@@ -253,6 +249,7 @@ async function lines(filepath: string, opts: { limit: number; offset: number }) 
   let count = 0
   let cut = false
   let more = false
+  let lineTruncated = false
   try {
     for await (const text of rl) {
       count += 1
@@ -271,6 +268,7 @@ async function lines(filepath: string, opts: { limit: number; offset: number }) 
         break
       }
 
+      if (text.length > MAX_LINE_LENGTH) lineTruncated = true
       raw.push(line)
       bytes += size
     }
@@ -279,5 +277,5 @@ async function lines(filepath: string, opts: { limit: number; offset: number }) 
     stream.destroy()
   }
 
-  return { raw, count, cut, more, offset: opts.offset }
+  return { raw, count, cut, more, lineTruncated, offset: opts.offset }
 }

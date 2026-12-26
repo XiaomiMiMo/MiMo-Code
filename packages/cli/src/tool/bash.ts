@@ -1,11 +1,11 @@
 import z from "zod"
 import { childProcessEnv } from "@/util/child-process-env"
 import os from "os"
+import { ProcessSignalError } from "@/effect/cross-spawn-spawner"
 import { createWriteStream, existsSync, realpathSync } from "node:fs"
 import * as Tool from "./tool"
 import path from "path"
 import DESCRIPTION from "./bash.txt"
-import GPT_DESCRIPTION from "./bash.gpt.txt"
 import { Log } from "../util"
 import { Instance } from "../project/instance"
 import { lazy } from "@/util/lazy"
@@ -16,6 +16,7 @@ import { fileURLToPath } from "url"
 import { Flag } from "@/flag/flag"
 import { Shell } from "@/shell/shell"
 
+import { ToolResultError } from "./result-error"
 import { SessionCwd } from "./session-cwd"
 import * as MergeConflict from "./merge-conflict-notice"
 import { BashArity } from "@/permission/arity"
@@ -25,7 +26,6 @@ import { Git } from "@/git"
 import { Deferred, Effect, Fiber, Stream } from "effect"
 import { ChildProcess } from "effect/unstable/process"
 import { ChildProcessSpawner } from "effect/unstable/process/ChildProcessSpawner"
-import * as BashInteractive from "./bash-interactive"
 import * as BashTokenEfficient from "./bash_token_efficient_pipeline"
 import * as BashTokenEfficientHeuristic from "./bash_token_efficient_heuristic"
 
@@ -97,20 +97,6 @@ const FILES = new Set([
 const FLAGS = new Set(["-destination", "-literalpath", "-path"])
 const SWITCHES = new Set(["-confirm", "-debug", "-force", "-nonewline", "-recurse", "-verbose", "-whatif"])
 
-export function bashDescription(gpt = false) {
-  const name = Shell.name(Shell.acceptable())
-  const chaining =
-    name === "powershell"
-      ? "If the commands depend on each other and must run sequentially, avoid '&&' in this shell because Windows PowerShell 5.1 does not support it. Use PowerShell conditionals such as `cmd1; if ($?) { cmd2 }` when later commands must depend on earlier success."
-      : "If the commands depend on each other and must run sequentially, use a single `bash` call with '&&' to chain them together (e.g., `git add . && git commit -m \"message\" && git push`). For instance, if one operation must complete before another starts (like mkdir before cp, or git add before git commit), run these operations sequentially in one command instead of assuming they will interleave correctly across calls."
-  return (gpt ? GPT_DESCRIPTION : DESCRIPTION)
-    .replaceAll("${directory}", Instance.directory)
-    .replaceAll("${os}", process.platform)
-    .replaceAll("${shell}", name)
-    .replaceAll("${chaining}", chaining)
-    .replaceAll("${maxTokens}", String(DEFAULT_MAX_OUTPUT_TOKENS))
-}
-
 // Irreversible file/directory removal commands. Names are matched
 // case-insensitively for PowerShell; bash is case-sensitive.
 const DELETE_COMMANDS = new Set([
@@ -141,34 +127,10 @@ const GIT_DESTRUCTIVE = new Map<string, Set<string>>([
   ["stash", new Set(["drop", "clear"])],
 ])
 
-const Parameters = z.object({
-  command: z.string().describe("The command to execute"),
-  timeout: z.number().describe("Optional timeout in milliseconds").optional(),
-  max_output_tokens: z
-    .number()
-    .int()
-    .positive()
-    .describe(
-      `Maximum approximate tokens returned inline. Defaults to ${DEFAULT_MAX_OUTPUT_TOKENS}. Full output is saved to tool storage when this limit is exceeded.`,
-    )
-    .optional(),
-  workdir: z
-    .string()
-    .describe(
-      `Working directory for the command.`,
-    )
-    .optional(),
-  interactive: z
-    .boolean()
-    .describe(
-      "Set to true when the command requires user interaction (password input, y/N confirmation, SSH key passphrase, etc). The terminal will be handed to the user for direct interaction.",
-    )
-    .optional(),
-  description: z
-    .string()
-    .describe(
-      "Clear, concise description of what this command does in 5-10 words. Examples:\nInput: ls\nOutput: Lists files in current directory\n\nInput: git status\nOutput: Shows working tree status\n\nInput: npm install\nOutput: Installs package dependencies\n\nInput: mkdir foo\nOutput: Creates directory 'foo'",
-    ),
+const Parameters = z.strictObject({
+  command: z.string().min(1),
+  timeout: z.number().int().positive().optional(),
+  max_output_tokens: z.number().int().positive().optional(),
 })
 
 type Part = {
@@ -366,10 +328,11 @@ function tail(text: string, maxBytes: number) {
   for (let i = lines.length - 1; i >= 0; i--) {
     const size = Buffer.byteLength(lines[i], "utf-8") + (out.length > 0 ? 1 : 0)
     if (bytes + size > maxBytes) {
-      if (out.length === 0) {
-        const buf = Buffer.from(lines[i], "utf-8")
-        let start = buf.length - maxBytes
-        if (start < 0) start = 0
+      // A final newline alone is not a useful tail. Keep the suffix of the long line.
+      if (out.length === 0 || (out.length === 1 && out[0] === "")) {
+        const buf = Buffer.from(lines[i].replace(/\r$/, ""), "utf-8")
+        let start = Math.max(0, buf.length - maxBytes)
+        out.length = 0
         while (start < buf.length && (buf[start] & 0xc0) === 0x80) start++
         out.unshift(buf.subarray(start).toString("utf-8"))
       }
@@ -430,6 +393,56 @@ const askDelete = Effect.fn("BashTool.askDelete")(function* (ctx: Tool.Context, 
     metadata: { command, deletes: patterns },
   })
 })
+
+function pipelineCommand(command: string, name: string, root: Node) {
+  if ((name !== "bash" && name !== "zsh") || !command.includes("|")) return command
+  const pipelines = root.descendantsOfType("pipeline")
+  if (!pipelines.length) return command
+
+  // Keep explicit status inspection intact. Never edit a partially parsed script.
+  const prefix = "set -o pipefail\n"
+  if (root.hasError || /\$\{?(?:PIPESTATUS|pipestatus)\b/.test(command)) return prefix + command
+  if (
+    command.includes("pipefail") &&
+    commands(root).some((node) => /^(?:set|setopt|unsetopt)\s.*\bpipefail\b/.test(node.text))
+  ) return command
+
+  // Filter expected statuses in the producing stage, before the shell evaluates
+  // && / ||. Inspect $? after the stage. Putting it on the left of || disables
+  // errexit inside functions and subshells, even when they set -e themselves.
+  const edits: { at: number; text: string }[] = []
+  const seen = new Set<number>()
+  function stages(node: Node | null): Node[] {
+    if (!node || node.type === "comment") return []
+    // A redirect can group earlier stages or a leading "cd ... &&" into its body.
+    if (node.type === "redirected_statement") return stages(node.childForFieldName("body"))
+    if (node.type === "list") return stages(node.lastNamedChild)
+    if (node.type !== "pipeline") return [node]
+    seen.add(node.id)
+    return node.namedChildren.flatMap(stages)
+  }
+  for (const pipeline of pipelines) {
+    if (!pipeline || seen.has(pipeline.id)) continue
+    let beforeHead = false
+    const chain = stages(pipeline)
+    for (let i = chain.length - 1; i >= 0; i--) {
+      const stage = chain[i]
+      if (stage.type !== "command" && stage.type !== "subshell") continue
+      const tool = stage.childForFieldName("name")?.text.split("/").pop()
+      const codes: number[] = []
+      if (beforeHead) codes.push(141)
+      if (tool === "grep" && i < chain.length - 1) codes.push(1)
+      if (tool === "head") beforeHead = true
+      if (!codes.length) continue
+      edits.push({ at: stage.startIndex, text: "{ " })
+      edits.push({ at: stage.endIndex, text: `; case $? in 0|${codes.join("|")}) : ;; *) exit $? ;; esac; }` })
+    }
+  }
+  for (const edit of edits.sort((a, b) => b.at - a.at)) {
+    command = command.slice(0, edit.at) + edit.text + command.slice(edit.at)
+  }
+  return prefix + command
+}
 
 function cmd(shell: string, name: string, command: string, cwd: string, env: NodeJS.ProcessEnv) {
   if (process.platform === "win32" && PS.has(name)) {
@@ -683,6 +696,7 @@ export const BashTool = Tool.define(
         shell: string
         name: string
         command: string
+        root: Node
         cwd: string
         env: NodeJS.ProcessEnv
         timeout: number
@@ -713,6 +727,7 @@ export const BashTool = Tool.define(
       let cut = false
       let expired = false
       let aborted = false
+      let signal: NodeJS.Signals | undefined
 
       const pushPreviewChunk = (chunk: string) => {
         if (!chunk) return
@@ -776,7 +791,8 @@ export const BashTool = Tool.define(
 
       const code: number | null = yield* Effect.scoped(
         Effect.gen(function* () {
-          const handle = yield* spawner.spawn(cmd(input.shell, input.name, input.command, input.cwd, input.env))
+          const command = pipelineCommand(input.command, input.name, input.root)
+          const handle = yield* spawner.spawn(cmd(input.shell, input.name, command, input.cwd, input.env))
 
           const finished = Deferred.makeUnsafe<void>()
           let isFinished = false
@@ -902,8 +918,18 @@ export const BashTool = Tool.define(
 
           const timeout = Effect.sleep(`${input.timeout + 100} millis`)
 
-          const exit = yield* Effect.raceAll([
-            handle.exitCode.pipe(Effect.map((code) => ({ kind: "exit" as const, code }))),
+          // A failed exitCode must settle the race before the timeout can mask it.
+          const exit = yield* Effect.raceAllFirst([
+            handle.exitCode.pipe(
+              Effect.map((code) => ({ kind: "exit" as const, code })),
+              Effect.catch((error) => {
+                const cause = error.cause
+                if (!(cause instanceof ProcessSignalError)) return Effect.fail(error)
+                const number = os.constants.signals[cause.signal]
+                if (number == null) return Effect.fail(error)
+                return Effect.succeed({ kind: "signal" as const, code: 128 + number, signal: cause.signal })
+              }),
+            ),
             abort.pipe(Effect.map(() => ({ kind: "abort" as const, code: null }))),
             timeout.pipe(Effect.map(() => ({ kind: "timeout" as const, code: null }))),
           ])
@@ -917,7 +943,8 @@ export const BashTool = Tool.define(
             yield* handle.kill({ forceKillAfter: "3 seconds" }).pipe(Effect.orDie)
           }
 
-          if (exit.kind === "exit") {
+          if (exit.kind === "signal") signal = exit.signal
+          if (exit.kind === "exit" || exit.kind === "signal") {
             yield* Fiber.join(output)
           } else {
             yield* Fiber.interrupt(output)
@@ -925,7 +952,7 @@ export const BashTool = Tool.define(
           isFinished = true
           yield* Deferred.succeed(finished, undefined)
           yield* Fiber.join(metadataFlusher)
-          return exit.kind === "exit" ? exit.code : null
+          return exit.code
         }),
       ).pipe(Effect.orDie)
 
@@ -937,6 +964,7 @@ export const BashTool = Tool.define(
           `bash tool terminated command after exceeding timeout ${input.timeout} ms. If this command is expected to take longer and is not waiting for interactive input, retry with a larger timeout value in milliseconds.`,
         )
       }
+      if (signal) meta.push(`Command terminated by signal ${signal}`)
       if (aborted) meta.push("User aborted the command")
       const tailParts: string[] = []
       for (let i = listHead; i < list.length; i++) {
@@ -986,7 +1014,8 @@ export const BashTool = Tool.define(
       }
 
       let output = heuristic?.text ?? cleaned?.text ?? end.text
-      if (!output) output = "(no output)"
+      const emptyOutput = !output
+      if (emptyOutput) output = "(no output)"
 
       if (cut && file) {
         const suffix = tail(raw, bytes - firstBytes).text
@@ -1023,17 +1052,25 @@ export const BashTool = Tool.define(
         )
       }
 
-      return {
-        title: input.description,
-        metadata: {
-          output: last || preview(output),
-          exit: code,
-          description: input.description,
-          truncated: cut,
-          ...(cut && file ? { outputPath: file } : {}),
-        },
-        output,
+      const metadata = {
+        output: last || preview(output),
+        exit: code,
+        ...(signal ? { signal } : {}),
+        ...(emptyOutput ? { emptyOutput: true } : {}),
+        description: input.description,
+        truncated: cut,
+        ...(cut && file ? { outputPath: file } : {}),
       }
+      if (expired) {
+        // Use the timeout utility's status only when our timer won the race.
+        return yield* Effect.die(new ToolResultError(output, {
+          ...metadata,
+          exit: 124,
+          timedOut: true,
+          timeoutMs: input.timeout,
+        }))
+      }
+      return { title: input.description, metadata, output }
     })
 
     return () =>
@@ -1043,17 +1080,15 @@ export const BashTool = Tool.define(
         log.info("bash tool using shell", { shell })
 
         return {
-          description: bashDescription(),
+          description: DESCRIPTION.trim()
+            .replaceAll("${shell}", () => name)
+            .replaceAll("${platform}", process.platform)
+            .replaceAll("${arch}", process.arch)
+            .replaceAll("${timeout}", String(DEFAULT_TIMEOUT)),
           parameters: Parameters,
           execute: (params: z.infer<typeof Parameters>, ctx: Tool.Context) =>
             Effect.gen(function* () {
-              const effectiveCwd = SessionCwd.get(ctx.sessionID)
-              const cwd = params.workdir
-                ? yield* resolvePath(params.workdir, effectiveCwd, shell)
-                : effectiveCwd
-              if (params.timeout !== undefined && params.timeout < 0) {
-                throw new Error(`Invalid timeout value: ${params.timeout}. Timeout must be a positive number.`)
-              }
+              const cwd = SessionCwd.get(ctx.sessionID)
               const timeout = params.timeout ?? DEFAULT_TIMEOUT
               const ps = PS.has(name)
               const root = yield* parse(params.command, ps)
@@ -1081,50 +1116,17 @@ export const BashTool = Tool.define(
                 yield* ask(ctx, scan)
               }
 
-              // Interactive mode: hand terminal to user for direct interaction
-              if (params.interactive) {
-                const env = yield* shellEnv(ctx, cwd)
-                yield* ctx.metadata({
-                  metadata: {
-                    output: "(waiting for user interaction...)",
-                    description: params.description,
-                  },
-                })
-                const interactiveResult = yield* Effect.tryPromise(() =>
-                  BashInteractive.request({
-                    sessionID: ctx.sessionID,
-                    messageID: ctx.messageID,
-                    callID: ctx.callID,
-                    command: params.command,
-                    cwd,
-                    env: env as Record<string, string>,
-                    description: params.description,
-                  }),
-                ).pipe(Effect.orDie)
-                return {
-                  title: params.description,
-                  metadata: {
-                    output: interactiveResult.output ? preview(interactiveResult.output) : "(interactive command completed)",
-                    exit: interactiveResult.exitCode,
-                    description: params.description,
-                    truncated: false,
-                  },
-                  output:
-                    interactiveResult.output ||
-                    `(interactive command completed with exit code ${interactiveResult.exitCode})`,
-                }
-              }
-
               return yield* run(
                 {
                   shell,
                   name,
                   command: params.command,
+                  root,
                   cwd,
                   env: yield* shellEnv(ctx, cwd),
                   timeout,
                   maxOutputTokens: params.max_output_tokens ?? DEFAULT_MAX_OUTPUT_TOKENS,
-                  description: params.description,
+                  description: params.command.split("\n", 1)[0].slice(0, 80),
                 },
                 ctx,
               )

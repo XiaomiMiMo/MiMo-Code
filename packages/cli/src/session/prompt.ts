@@ -778,6 +778,7 @@ export const layer = Layer.effect(
         const prefix = yield* buildLLMRequestPrefix({
           sessionID: input.sessionID,
           agent: ag,
+          runtimePermission,
           model,
           msgs: captureMessages,
           languageProvider: language.provider,
@@ -1012,7 +1013,7 @@ export const layer = Layer.effect(
       /** Run once, immediately before the wait begins, to explain the stall. */
       onWaitingForWriter?: Effect.Effect<void>
     }) {
-      if (Flag.MIMOCODE_DISABLE_CHECKPOINT) return "checkpoint-off" as const
+      if (!Flag.checkpointEnabled) return "checkpoint-off" as const
 
       // 0. Memory writing off → there is nothing to try. Bail out BEFORE any of
       //    the work below, because with the switch on every step of it is
@@ -1615,6 +1616,7 @@ Keep planning proportional to task complexity: for simple combinations, two or t
           }
       }
 
+      if (!Agent.planEnabled(cfg)) return input.messages
       if (input.agent.name !== "plan" && assistantMessage?.info.agent === "plan") {
         const plan = Session.plan(input.session)
         if (!(yield* fsys.existsSafe(plan))) return input.messages
@@ -1644,7 +1646,7 @@ Keep planning proportional to task complexity: for simple combinations, two or t
           messageID: userMessage.info.id,
           sessionID: userMessage.info.sessionID,
           type: "text",
-          text: `<system-reminder>Plan mode is still active (read-only; only writable file: ${plan}). Do NOT implement. End your turn with Question tool or PlanExit.</system-reminder>`,
+          text: `<system-reminder>Plan mode is still active (read-only; only writable file: ${plan}). Do NOT implement. End your turn with Question tool or plan_exit.</system-reminder>`,
           synthetic: true,
         })
         userMessage.parts.push(part)
@@ -1734,11 +1736,11 @@ Goal: Write your final plan to the plan file (the only file you can edit).
 - Include the paths of critical files to be modified
 - Include a verification section describing how to test the changes end-to-end (run the code, use MCP tools, run tests)
 
-### Phase 5: Call PlanExit tool
-At the very end of your turn, once you have asked the user questions and are happy with your final plan file - you should always call PlanExit to indicate to the user that you are done planning.
-This is critical - your turn should only end with either asking the user a question or calling PlanExit. Do not stop unless it's for these 2 reasons.
+### Phase 5: Call plan_exit tool
+At the very end of your turn, once you have asked the user questions and are happy with your final plan file - you should always call plan_exit to indicate to the user that you are done planning.
+This is critical - your turn should only end with either asking the user a question or calling plan_exit. Do not stop unless it's for these 2 reasons.
 
-**Important:** Use Question tool to clarify requirements/approach, use PlanExit to request plan approval. Do NOT use Question tool to ask "Is this plan okay?" - that's what PlanExit does.
+**Important:** Use Question tool to clarify requirements/approach, use plan_exit to request plan approval. Do NOT use Question tool to ask "Is this plan okay?" - that's what plan_exit does.
 
 NOTE: At any point in time through this workflow you should feel free to ask the user questions or clarifications. Don't make large assumptions about user intent. The goal is to present a well researched plan to the user, and tie any loose ends before implementation begins.
 </system-reminder>`,
@@ -1754,7 +1756,7 @@ NOTE: At any point in time through this workflow you should feel free to ask the
       session: Session.Info
       tools?: Record<string, boolean>
       processor: Pick<SessionProcessor.Handle, "message" | "updateToolCall" | "completeToolCall" | "toolGate" | "executeTool" | "registerTool">
-      bypassAgentCheck: boolean
+      mentionedAgents: string[]
       messages: MessageV2.WithParts[]
       agentID?: string
       task_id?: string
@@ -1859,7 +1861,7 @@ NOTE: At any point in time through this workflow you should feel free to ask the
         extra: {
           model: input.model,
           harness: input.harness,
-          bypassAgentCheck: input.bypassAgentCheck,
+          bypassAgentCheck: input.mentionedAgents.length > 0,
           promptOps,
           ...(whitelist ? { toolWhitelist: [...whitelist] } : {}),
           mcpToolSearch: mcpCatalog.current,
@@ -1870,6 +1872,7 @@ NOTE: At any point in time through this workflow you should feel free to ask the
         actorID: input.agentID,
         taskId: input.task_id,
         messages: input.messages,
+        mentionedAgents: input.mentionedAgents,
         metadata: (val) =>
           input.processor.updateToolCall(options.toolCallId, (match) => {
             if (!["running", "pending"].includes(match.state.status)) return match
@@ -1911,11 +1914,12 @@ NOTE: At any point in time through this workflow you should feel free to ask the
       // direct call still resolves. `activeTools` below is the separate provider-
       // facing schema allowlist and stays compact in Codex mode.
       for (const item of yield* registry.registered({
+        mentionedAgents: input.mentionedAgents,
         modelID: input.model.id,
         apiModelID: input.model.api.id,
         family: input.model.family,
         providerID: input.model.providerID,
-        agent: input.agent,
+        agent: { ...input.agent, permission: Agent.runtimePermission(input.agent, input.session.permission) },
         harness: input.harness,
       })) {
         const schema = ProviderTransform.schema(input.model, z.toJSONSchema(item.parameters))
@@ -2003,9 +2007,9 @@ NOTE: At any point in time through this workflow you should feel free to ask the
                   output,
                 )
                 // These tools report failures as structured results rather than throwing.
-                if (item.id === "bash" && typeof output.metadata.exit === "number" && output.metadata.exit !== 0) {
-                  gate.fail(gateTool)
-                }
+                const commandFailed =
+                  item.id === "bash" && typeof output.metadata.exit === "number" && output.metadata.exit !== 0
+                if (commandFailed) gate.fail(gateTool)
                 if (item.id === "workflow" && args.operation === "run" && output.metadata.status === "failed") {
                   gate.fail(gateTool)
                 }
@@ -2023,7 +2027,8 @@ NOTE: At any point in time through this workflow you should feel free to ask the
                     input_bytes: Metrics.jsonByteLength(beforeOutput.args),
                     output_bytes: Buffer.byteLength(output.output ?? "", "utf8"),
                     tool_call_id: options.toolCallId,
-                    tool_call_status: "success",
+                    tool_call_status: commandFailed ? "error" : "success",
+                    ...Metrics.bashExit(item.id, output.metadata),
                   })
                   .pipe(Effect.ignore)
                 if (options.abortSignal?.aborted) {
@@ -2621,7 +2626,7 @@ NOTE: At any point in time through this workflow you should feel free to ask the
           sessionID,
           abort: taskAbort.signal,
           callID: part.callID,
-          extra: { bypassAgentCheck: true, promptOps },
+          extra: { bypassAgentCheck: true, runtimeSubtask: true, promptOps },
           messages: msgs,
           metadata: (val: { title?: string; metadata?: Record<string, any> }) =>
             Effect.gen(function* () {
@@ -5502,7 +5507,7 @@ NOTE: At any point in time through this workflow you should feel free to ask the
               })
             }
           }
-          if (yield* actorRegistry.servesCheckpoint(sessionID, lastUser.agentID)) {
+          if (Flag.MIMOCODE_ENABLE_MEMORY && (yield* actorRegistry.servesCheckpoint(sessionID, lastUser.agentID))) {
             const sessionMemoryDir = metaDir(sessionID)
             const reminder = { key: "memory-paths", rev: sessionMemoryDir }
             const target = SessionReminder.windowTarget({ msgs, sessionID, reminder })
@@ -5588,7 +5593,7 @@ NOTE: At any point in time through this workflow you should feel free to ask the
           // Per-step turn heartbeat: only writer of turn_count; advances last_turn_time/time_updated so the orchestrator can tell progressing children from stalled ones. Safe 0-row no-op when no registry row exists.
           yield* actorRegistry.updateTurn(sessionID, resolvedAgentID).pipe(Effect.ignore)
 
-          if (step === 1 && !session.parentID) {
+          if (Flag.MIMOCODE_ENABLE_MEMORY && step === 1 && !session.parentID) {
             const cfg = yield* config.get()
             const dreamTrigger = yield* shouldAutoDream(cfg).pipe(Effect.catch(() => Effect.succeed(false)))
             const distillTrigger = yield* shouldAutoDistill(cfg).pipe(Effect.catch(() => Effect.succeed(false)))
@@ -5808,7 +5813,7 @@ NOTE: At any point in time through this workflow you should feel free to ask the
               // existing behaviour untouched.
               if (attempt === "memory-write-off")
                 yield* noticeMemoryWriteOffFallback(sessionID).pipe(Effect.ignore)
-              if (attempt === "checkpoint-off")
+              if (attempt === "checkpoint-off" && Flag.MIMOCODE_ENABLE_MEMORY)
                 yield* noticeCheckpointOffFallback(sessionID).pipe(Effect.ignore)
               skipOverflowCheck = true
               continue
@@ -5963,16 +5968,13 @@ NOTE: At any point in time through this workflow you should feel free to ask the
               })
 
               const outcome: "break" | "continue" = yield* Effect.gen(function* () {
-                const lastUserMsg = msgs.findLast((m) => m.info.role === "user")
-                const bypassAgentCheck = lastUserMsg?.parts.some((p) => p.type === "agent") ?? false
-
                 const resolvedTools = yield* resolveTools({
                   agent,
                   session,
                   model,
                   tools: lastUser.tools,
                   processor: handle,
-                  bypassAgentCheck,
+                  mentionedAgents: Tool.mentionedAgents(msgs),
                   messages: msgs,
                   agentID: lastUser.agentID,
                   task_id,
@@ -6313,6 +6315,7 @@ NOTE: At any point in time through this workflow you should feel free to ask the
                 const initialPrefix = yield* buildLLMRequestPrefix({
                   sessionID,
                   agent,
+                  runtimePermission,
                   model,
                   languageProvider: (yield* provider.getLanguage(model)).provider,
                   msgs,
@@ -6344,6 +6347,7 @@ NOTE: At any point in time through this workflow you should feel free to ask the
                   const prefix = yield* buildLLMRequestPrefix({
                     sessionID,
                     agent,
+                    runtimePermission,
                     model,
                     languageProvider: (yield* provider.getLanguage(model)).provider,
                     msgs,
@@ -6619,7 +6623,7 @@ NOTE: At any point in time through this workflow you should feel free to ask the
                     // Same reason-split as the token-threshold site.
                     if (attempt2 === "memory-write-off")
                       yield* noticeMemoryWriteOffFallback(sessionID).pipe(Effect.ignore)
-                    if (attempt2 === "checkpoint-off")
+                    if (attempt2 === "checkpoint-off" && Flag.MIMOCODE_ENABLE_MEMORY)
                       yield* noticeCheckpointOffFallback(sessionID).pipe(Effect.ignore)
                     skipOverflowCheck = true
                   }
@@ -6927,7 +6931,7 @@ NOTE: At any point in time through this workflow you should feel free to ask the
       // The busy status is set BEFORE any work so the TUI spinner lights up
       // immediately; because the runLoop is never entered, its onIdle won't
       // clear busy status, so every return path clears idle explicitly.
-      if (input.command === Command.Default.REBUILD) {
+      if (Flag.MIMOCODE_ENABLE_MEMORY && input.command === Command.Default.REBUILD) {
         const msgs = yield* sessions.messages({ sessionID: input.sessionID, agentID: "main" })
         const lastUser = msgs.findLast((m) => m.info.role === "user")
         const model = yield* lastModel(input.sessionID)

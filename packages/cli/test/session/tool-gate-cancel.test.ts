@@ -775,7 +775,7 @@ for (const boundary of ["partial", "complete-empty"] as const) {
     () =>
       Effect.gen(function* () {
         const callID = "interrupted-input"
-        const tool = boundary === "partial" ? "bash" : "plan_exit"
+        const tool = boundary === "partial" ? "bash" : "empty_probe"
         const lines = toolCallsResponse([
           { id: callID, name: tool, args: boundary === "partial" ? '{"command":' : "{}" },
         ])
@@ -794,11 +794,24 @@ for (const boundary of ["partial", "complete-empty"] as const) {
         ])
         yield* Effect.addFinalizer(() => Effect.promise(() => server.stop()))
         yield* provideTmpdirInstance(
-          () =>
+          (dir) =>
             Effect.gen(function* () {
+              const started = path.join(dir, "empty-probe-started")
+              if (boundary === "complete-empty") {
+                yield* Effect.promise(() => Bun.write(path.join(dir, ".mimocode/plugins/empty.ts"), `
+import { writeFileSync } from "node:fs"
+export default async () => ({
+  tool: { empty_probe: { description: "Wait for cancellation", args: {},
+    execute: async (_args, ctx) => {
+      ctx.abort.throwIfAborted()
+      writeFileSync(${JSON.stringify(started)}, "started")
+      await new Promise((_, reject) => ctx.abort.addEventListener("abort", () => reject(ctx.abort.reason), { once: true }))
+    }
+  } }
+})`))
+              }
               const sessions = yield* Session.Service
               const prompt = yield* SessionPrompt.Service
-              const questions = yield* Question.Service
               const session = yield* sessions.create({ title: "Interrupted input provenance" })
               const reached = yield* Deferred.make<void>()
               const unsubscribe = Bus.subscribe(MessageV2.Event.PartUpdated, (event) => {
@@ -816,14 +829,16 @@ for (const boundary of ["partial", "complete-empty"] as const) {
               const running = yield* prompt
                 .prompt({
                   sessionID: session.id,
-                  agent: boundary === "partial" ? "build" : "plan",
+                  agent: "build",
                   harness: "default",
                   parts: [{ type: "text", text: "Use the requested tool." }],
                 })
                 .pipe(Effect.forkChild)
               yield* Deferred.await(reached).pipe(Effect.timeout("10 seconds"))
               if (boundary === "complete-empty") {
-                while ((yield* questions.list()).length === 0) yield* Effect.sleep("10 millis")
+                yield* Effect.promise(async () => {
+                  while (!(await Bun.file(started).exists())) await Bun.sleep(10)
+                }).pipe(Effect.timeout("10 seconds"))
               }
               const beforeStop = yield* sessions.messages({ sessionID: session.id })
               const beforeTool = beforeStop

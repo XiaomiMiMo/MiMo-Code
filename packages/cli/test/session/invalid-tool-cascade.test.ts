@@ -23,13 +23,21 @@ const it = testEffect(
 const cancelled = "Tool call cancelled because an earlier tool call in this response failed."
 
 const calls = [
-  { name: "Bash", args: { command: "printf executed > original-marker.txt", description: "Create local marker" } },
+  { name: "Bash", args: { command: "printf executed > original-marker.txt" } },
   { name: "Grep", args: { pattern: "original", path: "." } },
   { name: "Read", args: { file_path: "source.txt" } },
   { name: "Write", args: { file_path: "original-marker.txt", content: "executed" } },
 ]
 
 for (const entry of [
+  ...["printf executed > original-marker.txt", [calls[0].args], 42, false, null].map((args) => ({
+    name: "bash",
+    args,
+    disable: undefined,
+    prefix: false,
+    invalidShape: args == null ? "null" : Array.isArray(args) ? "array" : typeof args,
+  })),
+  { name: "read", args: ["source.txt"], disable: undefined, prefix: false, invalidShape: "array" },
   ...calls.map((call) => ({ ...call, disable: undefined, prefix: false })),
   ...["1", "true"].map((disable) => ({ ...calls[1], disable, prefix: false })),
   { ...calls[1], disable: undefined, prefix: true },
@@ -45,9 +53,11 @@ for (const entry of [
   },
 ])
   it.live(
-    entry.disable
-      ? `cascade opt-out ${entry.disable} preserves the invalid ${entry.name} result and executes the following write`
-      : `invalid ${entry.name} handles later calls${"whitelist" in entry ? " with an actor whitelist" : ""}${"deny" in entry ? " excluding read" : ""}${entry.prefix ? " and preserves earlier successful writes" : ""}`,
+    "invalidShape" in entry
+      ? `rejects ${entry.invalidShape} ${entry.name} input without aborting the session`
+      : entry.disable
+        ? `cascade opt-out ${entry.disable} preserves the invalid ${entry.name} result and executes the following write`
+        : `invalid ${entry.name} handles later calls${"whitelist" in entry ? " with an actor whitelist" : ""}${"deny" in entry ? " excluding read" : ""}${entry.prefix ? " and preserves earlier successful writes" : ""}`,
     () =>
       Effect.gen(function* () {
         const previous = {
@@ -61,32 +71,34 @@ for (const entry of [
             else process.env.MIMOCODE_DISABLE_FAIL_CASCADE = previous.cascade
           }),
         )
-        const server = startScriptedLLMServer([
-          {
-            lines: toolCallsResponse([
-              ...(entry.prefix
-                ? [
-                    {
-                      id: "successful-prefix",
-                      name: "write",
-                      args: JSON.stringify({ file_path: "prefix.txt", content: "prefix retained" }),
-                    },
-                  ]
-                : []),
-              { id: "bad-name", name: entry.name, args: JSON.stringify(entry.args) },
-              {
-                id: "following-call",
-                name: "write",
-                args: JSON.stringify({ file_path: "tail-marker.txt", content: "tail executed" }),
-              },
-            ]),
-          },
-          { lines: textStopResponse("Recovered") },
-        ])
+        const responses: Parameters<typeof startScriptedLLMServer>[0] = []
+        const server = startScriptedLLMServer(responses)
         yield* Effect.addFinalizer(() => Effect.promise(() => server.stop()))
         yield* provideTmpdirInstance(
           (dir) =>
             Effect.gen(function* () {
+              responses.push(
+                {
+                  lines: toolCallsResponse([
+                    ...(entry.prefix
+                      ? [
+                          {
+                            id: "successful-prefix",
+                            name: "write",
+                            args: JSON.stringify({ file_path: path.join(dir, "prefix.txt"), content: "prefix retained" }),
+                          },
+                        ]
+                      : []),
+                    { id: "bad-name", name: entry.name, args: JSON.stringify(entry.args) },
+                    {
+                      id: "following-call",
+                      name: "write",
+                      args: JSON.stringify({ file_path: path.join(dir, "tail-marker.txt"), content: "tail executed" }),
+                    },
+                  ]),
+                },
+                { lines: textStopResponse("Recovered") },
+              )
               yield* Effect.promise(() => Bun.write(path.join(dir, "source.txt"), "original"))
               const sessions = yield* Session.Service
               const prompt = yield* SessionPrompt.Service
@@ -120,8 +132,18 @@ for (const entry of [
                 .filter((part) => part.type === "tool")
               expect(tools).toHaveLength(entry.prefix ? 3 : 2)
               const bad = tools.find((part) => part.callID === "bad-name")!
-              expect(bad.tool).toBe(entry.name === "read" ? "read" : "invalid")
-              if (entry.name !== "read") expect(bad.state.input.tool).toBe(entry.name)
+              if ("invalidShape" in entry) {
+                expect(bad.tool).toBe("invalid")
+                expect(bad.state.input).toEqual({
+                  tool: entry.name,
+                  error: expect.stringContaining("JSON object"),
+                })
+                expect(bad.state.status === "error" && bad.state.metadata?.recoverable).toBe(true)
+                expect(bad.state.status === "error" && bad.state.error).toContain("JSON object")
+              } else {
+                expect(bad.tool).toBe(entry.name === "read" ? "read" : "invalid")
+                if (entry.name !== "read") expect(bad.state.input.tool).toBe(entry.name)
+              }
               expect(bad.state.status).toBe("deny" in entry ? "completed" : "error")
               const failure =
                 bad.state.status === "error"
@@ -139,6 +161,7 @@ for (const entry of [
               expect(result.parts.some((part) => part.type === "text" && part.text === "Recovered")).toBe(true)
               expect(server.captures).toHaveLength(2)
               const continuation = JSON.stringify(server.captures[1].messages)
+              if ("invalidShape" in entry) expect(continuation).toContain("JSON object")
               expect(continuation).toContain("bad-name")
               expect(continuation).toContain(entry.name)
               if (entry.prefix) {

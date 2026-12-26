@@ -1,3 +1,4 @@
+import { withEnv } from "../lib/env"
 import { afterEach, describe, expect, test } from "bun:test"
 import { Deferred, Effect, Layer } from "effect"
 import * as fs from "fs/promises"
@@ -887,3 +888,5 @@ describe("Manual /rebuild: on-the-spot rebuild driven through SessionPrompt.comm
     { timeout: 30_000 },
   )
 })
+
+withEnv({ MIMOCODE_ENABLE_MEMORY: "1" })

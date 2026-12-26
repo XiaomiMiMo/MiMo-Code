@@ -620,11 +620,8 @@ export const MCP_TOOL_USE_DESCRIPTION = [
 ].join("\n")
 
 export const McpToolUseParameters = z.object({
-  name: z.string().describe("Exact name of the deferred MCP tool to call"),
-  arguments: z
-    .record(z.string(), z.unknown())
-    .optional()
-    .describe("Arguments for the MCP tool, matching its parameters schema"),
+  name: z.string(),
+  arguments: z.record(z.string(), z.unknown()).optional(),
 })
 
 /**
@@ -652,9 +649,7 @@ function catalog(input: unknown): McpToolSearchCatalog | undefined {
 }
 
 const Parameters = z.object({
-  query: z
-    .string()
-    .describe('Query to find deferred tools. Use "select:<tool_name>" for direct selection, or keywords to search.'),
+  query: z.string(),
   max_results: z
     .number()
     .int()

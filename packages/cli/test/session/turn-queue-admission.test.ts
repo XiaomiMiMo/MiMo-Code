@@ -1,3 +1,4 @@
+import { withEnv } from "../lib/env"
 import { describe, expect } from "bun:test"
 import { Deferred, Effect, Exit, Fiber, Layer } from "effect"
 import path from "node:path"
@@ -1088,3 +1089,5 @@ describe("InboxController admission and claim acceptance without child execution
       30_000,
     )
 })
+
+withEnv({ MIMOCODE_ENABLE_MEMORY: "1" })

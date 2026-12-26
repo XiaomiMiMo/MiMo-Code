@@ -40,7 +40,10 @@ describe("Checkpoint templates v8.1", () => {
       notesFile: "/tmp/test/notes.md",
       rangeDesc: "test range",
       progressDiff: "",
+      taskSnapshot: [{ id: "T1", status: "done", summary: "Example" }],
     })
+    expect(out).toContain('{"id":"T1","status":"done","summary":"Example"}')
+    expect(out).not.toContain('Call `task`')
     // Every section budget must be substituted into the prompt
     for (const [section, budget] of Object.entries(CHECKPOINT_SECTION_BUDGETS)) {
       expect(out).toContain(`${section}: ${budget}`)

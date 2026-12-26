@@ -22,38 +22,11 @@ function parseArgsAsQuestion(raw: string): Record<string, unknown> {
 
 const runSchema = z.strictObject({
   operation: z.literal("run"),
-  name: z
-    .string()
-    .min(1)
-    .optional()
-    .describe(
-      '(optional) Name of a built-in workflow to run (e.g. "deep-research"). Provide EITHER name OR script, not both.',
-    ),
-  script: z
-    .string()
-    .min(1)
-    .optional()
-    .describe(
-      "(optional) Inline JS workflow script; must begin with `export const meta = {...}`. Provide EITHER name OR script, not both.",
-    ),
-  args: z
-    .any()
-    .optional()
-    .describe(
-      "(optional) Input value exposed to the script as the global `args`, verbatim. Pass objects/arrays as ACTUAL JSON values — NOT as a JSON string. e.g. args: { theme: \"...\", signals: { trademark: \"required\" } }, never args: \"{ \\\"theme\\\": ... }\".",
-    ),
-  workspace: z
-    .string()
-    .optional()
-    .describe(
-      "(optional) Absolute dir the script's file primitives (readFile/writeFile/glob/exists) are jailed to. Defaults to the project worktree.",
-    ),
-  async: z
-    .boolean()
-    .optional()
-    .describe(
-      "(optional) When true, return a run_id immediately and let the workflow run in the background; the result arrives later as an inbox notification. Default false: block until terminal and return the transcript inline (skill-like semantics, recommended for short workflows).",
-    ),
+  name: z.string().min(1).optional(),
+  script: z.string().min(1).optional(),
+  args: z.any().optional(),
+  workspace: z.string().optional(),
+  async: z.boolean().optional(),
 })
 const statusSchema = z.strictObject({ operation: z.literal("status"), run_id: z.string().min(1) })
 const waitSchema = z.strictObject({
@@ -163,8 +136,7 @@ export const WorkflowTool = Tool.define<typeof parameters, Metadata, Config.Serv
       if (input.operation === "run") {
         const cfg = yield* config.get()
         // The schema keeps both `name` and `script` optional; enforce the xor
-        // here. Both-provided is a caller mistake (the schema docstring says
-        // "EITHER name OR script, not both") — fail loudly rather than silently
+        // here. Both-provided is a caller mistake — fail loudly rather than silently
         // picking one. Effect.orDie surfaces it to the model.
         if (input.name && input.script) {
           return yield* Effect.fail(
