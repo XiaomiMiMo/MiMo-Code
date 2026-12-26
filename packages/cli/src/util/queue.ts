@@ -1,6 +1,9 @@
 export class AsyncQueue<T> implements AsyncIterable<T> {
-  private queue: T[] = []
-  private resolvers: ((value: T) => void)[] = []
+  private buf: (T | undefined)[] = []
+  private head = 0
+  private count = 0
+  private resolvers: (((value: T) => void) | undefined)[] = []
+  private resolverHead = 0
   private readonly capacity: number
   /** Count of items dropped because the buffer was full (drop-oldest). */
   dropped = 0
@@ -18,26 +21,97 @@ export class AsyncQueue<T> implements AsyncIterable<T> {
     this.capacity = options?.capacity ?? Infinity
   }
 
+  private resize(nextCap: number) {
+    const current = this.buf.length
+    const next = new Array<T | undefined>(nextCap)
+    for (let i = 0; i < this.count; i++) {
+      let idx = this.head + i
+      if (idx >= current) idx -= current
+      next[i] = this.buf[idx]
+    }
+    this.buf = next
+    this.head = 0
+  }
+
+  private grow() {
+    const current = this.buf.length
+    const target = current === 0 ? 16 : current * 2
+    const nextCap = Number.isFinite(this.capacity) ? Math.min(target, Math.floor(this.capacity)) : target
+    this.resize(nextCap)
+  }
+
   push(item: T) {
-    const resolve = this.resolvers.shift()
-    if (resolve) {
+    if (this.resolverHead < this.resolvers.length) {
+      const resolve = this.resolvers[this.resolverHead]!
+      this.resolvers[this.resolverHead] = undefined
+      this.resolverHead++
+      if (this.resolverHead === this.resolvers.length) {
+        this.resolvers.length = 0
+        this.resolverHead = 0
+      } else if (this.resolverHead >= 64 && this.resolverHead * 2 >= this.resolvers.length) {
+        this.resolvers = this.resolvers.slice(this.resolverHead)
+        this.resolverHead = 0
+      }
       resolve(item)
       return
     }
-    if (this.queue.length >= this.capacity) {
-      this.queue.shift()
+
+    if (this.capacity <= 0) {
+      this.dropped++
+      return
+    }
+
+    if (this.count >= this.capacity) {
+      const oldest = this.head
+      this.buf[oldest] = undefined
+      this.head = oldest + 1 === this.buf.length ? 0 : oldest + 1
+      this.count--
       this.dropped++
     }
-    this.queue.push(item)
+
+    if (this.count === this.buf.length) {
+      this.grow()
+    }
+
+    let tail = this.head + this.count
+    if (tail >= this.buf.length) tail -= this.buf.length
+    this.buf[tail] = item
+    this.count++
   }
 
   /** Number of items currently buffered (not yet consumed). */
   get size() {
-    return this.queue.length
+    return this.count
   }
 
-  async next(): Promise<T> {
-    if (this.queue.length > 0) return this.queue.shift()!
+  /** Drop all buffered items without retaining references. */
+  clear() {
+    if (this.count === 0) return
+    const len = this.buf.length
+    for (let i = 0; i < this.count; i++) {
+      let idx = this.head + i
+      if (idx >= len) idx -= len
+      this.buf[idx] = undefined
+    }
+    this.head = 0
+    this.count = 0
+    if (len > 64) this.buf = []
+  }
+
+  next(): Promise<T> {
+    if (this.count > 0) {
+      const item = this.buf[this.head] as T
+      this.buf[this.head] = undefined
+      this.head = this.head + 1 === this.buf.length ? 0 : this.head + 1
+      this.count--
+      if (this.count === 0) {
+        this.head = 0
+        if (this.buf.length > 64) this.buf = []
+      } else if (this.buf.length >= 256 && this.count * 4 <= this.buf.length) {
+        this.resize(Math.max(16, this.count * 2))
+      }
+      return Promise.resolve(item)
+    }
     return new Promise((resolve) => this.resolvers.push(resolve))
   }
 

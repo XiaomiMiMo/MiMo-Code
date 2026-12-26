@@ -14,7 +14,7 @@ import { LLM } from "./llm"
 import { MessageV2 } from "./message-v2"
 import { isOverflow } from "./overflow"
 import { PartID } from "./schema"
-import type { SessionID } from "./schema"
+import type { MessageID, SessionID } from "./schema"
 import { SessionRetry } from "./retry"
 import { SessionStatus } from "./status"
 import { SessionSummary } from "./summary"
@@ -296,6 +296,39 @@ export const layer: Layer.Layer<
     const summary = yield* SessionSummary.Service
     const scope = yield* Scope.Scope
     const status = yield* SessionStatus.Service
+
+    // Per-session coalesced background trigger so rapid finish-step ticks do
+    // not fork overlapping fibers into `scope`.
+    const summarizeState = new Map<SessionID, { running: boolean; nextMessageID?: MessageID }>()
+    const scheduleSummarize = (sessionID: SessionID, messageID: MessageID) =>
+      Effect.suspend(() => {
+        const existing = summarizeState.get(sessionID)
+        if (existing?.running) {
+          existing.nextMessageID = messageID
+          return Effect.void
+        }
+        const entry: { running: boolean; nextMessageID?: MessageID } = { running: true }
+        summarizeState.set(sessionID, entry)
+        const loop = Effect.gen(function* () {
+          let current: MessageID | undefined = messageID
+          while (current) {
+            const target = current
+            entry.nextMessageID = undefined
+            yield* summary.summarize({ sessionID, messageID: target }).pipe(Effect.ignore)
+            current = entry.nextMessageID
+          }
+        }).pipe(
+          Effect.ensuring(
+            Effect.sync(() => {
+              entry.running = false
+              if (summarizeState.get(sessionID) === entry) {
+                summarizeState.delete(sessionID)
+              }
+            }),
+          ),
+        )
+        return Effect.forkIn(loop, scope).pipe(Effect.asVoid)
+      })
 
     const create = Effect.fn("SessionProcessor.create")(function* (input: Input) {
       // Pre-capture snapshot before the LLM stream starts. The AI SDK
@@ -905,12 +938,7 @@ export const layer: Layer.Layer<
                 total_tokens_out: stepTokensOut,
               })
               .pipe(Effect.ignore)
-            yield* summary
-              .summarize({
-                sessionID: ctx.sessionID,
-                messageID: ctx.assistantMessage.parentID,
-              })
-              .pipe(Effect.ignore, Effect.forkIn(scope))
+            yield* scheduleSummarize(ctx.sessionID, ctx.assistantMessage.parentID)
             if (
               !ctx.assistantMessage.summary &&
               isOverflow({ cfg: yield* config.get(), tokens: usage.tokens, model: ctx.model })

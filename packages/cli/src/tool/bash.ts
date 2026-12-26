@@ -22,7 +22,7 @@ import { BashArity } from "@/permission/arity"
 import * as Truncate from "./truncate"
 import { Plugin } from "@/plugin"
 import { Git } from "@/git"
-import { Effect, Fiber, Stream } from "effect"
+import { Deferred, Effect, Fiber, Stream } from "effect"
 import { ChildProcess } from "effect/unstable/process"
 import { ChildProcessSpawner } from "effect/unstable/process/ChildProcessSpawner"
 import * as BashInteractive from "./bash-interactive"
@@ -30,6 +30,7 @@ import * as BashTokenEfficient from "./bash_token_efficient_pipeline"
 import * as BashTokenEfficientHeuristic from "./bash_token_efficient_heuristic"
 
 const MAX_METADATA_LENGTH = 30_000
+export const METADATA_THROTTLE_MS = 150
 export const DEFAULT_MAX_OUTPUT_TOKENS = 30_000
 const DEFAULT_TIMEOUT = Flag.MIMOCODE_EXPERIMENTAL_BASH_DEFAULT_TIMEOUT_MS || 2 * 60 * 1000
 const PS = new Set(["powershell", "pwsh"])
@@ -691,18 +692,80 @@ export const BashTool = Tool.define(
       ctx: Tool.Context,
     ) {
       const bytes = input.maxOutputTokens * 4
+      const halfBytes = Math.floor(bytes / 2)
       const keep = bytes * 2
       let full = ""
+      let fullBytes = 0
       let first = ""
+      let firstBytes = 0
+      let firstFull = halfBytes <= 0
       let last = ""
-      const list: Chunk[] = []
+      let list: (Chunk | undefined)[] = []
+      let listHead = 0
       let used = 0
       let total = 0
+      let previewChunks: (string | undefined)[] = []
+      let previewHead = 0
+      let previewChars = 0
+      let previewTruncated = false
       let file = ""
       let sink: ReturnType<typeof createWriteStream> | undefined
       let cut = false
       let expired = false
       let aborted = false
+
+      const pushPreviewChunk = (chunk: string) => {
+        if (!chunk) return
+        if (chunk.length > MAX_METADATA_LENGTH) {
+          previewChunks = [chunk.slice(-MAX_METADATA_LENGTH)]
+          previewHead = 0
+          previewChars = MAX_METADATA_LENGTH
+          previewTruncated = true
+          return
+        }
+        previewChunks.push(chunk)
+        previewChars += chunk.length
+        while (
+          previewChunks.length - previewHead > 1 &&
+          previewChars - (previewChunks[previewHead]?.length ?? 0) >= MAX_METADATA_LENGTH
+        ) {
+          previewChars -= previewChunks[previewHead]!.length
+          previewChunks[previewHead] = undefined
+          previewHead++
+          previewTruncated = true
+        }
+        if (previewHead >= 1024 && previewHead * 2 >= previewChunks.length) {
+          previewChunks = previewChunks.slice(previewHead)
+          previewHead = 0
+        }
+      }
+
+      const buildPreview = () => {
+        if (previewChars === 0) return ""
+        let joined: string
+        if (previewChunks.length - previewHead === 1) {
+          joined = previewChunks[previewHead] ?? ""
+        } else {
+          const acc: string[] = []
+          for (let i = previewHead; i < previewChunks.length; i++) {
+            const c = previewChunks[i]
+            if (c) acc.push(c)
+          }
+          joined = acc.join("")
+        }
+        if (!previewTruncated && joined.length <= MAX_METADATA_LENGTH) {
+          previewChunks = [joined]
+          previewHead = 0
+          previewChars = joined.length
+          return joined
+        }
+        const tailText = joined.slice(-MAX_METADATA_LENGTH)
+        previewChunks = [tailText]
+        previewHead = 0
+        previewChars = tailText.length
+        previewTruncated = true
+        return "...\n\n" + tailText
+      }
 
       yield* ctx.metadata({
         metadata: {
@@ -715,29 +778,101 @@ export const BashTool = Tool.define(
         Effect.gen(function* () {
           const handle = yield* spawner.spawn(cmd(input.shell, input.name, input.command, input.cwd, input.env))
 
+          const finished = Deferred.makeUnsafe<void>()
+          let isFinished = false
+          let wake = Deferred.makeUnsafe<void>()
+          let wakeSignaled = false
+          let metadataDirty = false
+          let lastEmittedAt = -Infinity
+
+          const signalWake = () => {
+            if (wakeSignaled) return Effect.void
+            wakeSignaled = true
+            return Deferred.succeed(wake, undefined).pipe(Effect.asVoid)
+          }
+
+          const emitMetadata = () =>
+            Effect.suspend(() => {
+              if (!metadataDirty) return Effect.void
+              metadataDirty = false
+              const snapshot = buildPreview()
+              last = snapshot
+              lastEmittedAt = Date.now()
+              return ctx.metadata({
+                metadata: {
+                  output: snapshot,
+                  description: input.description,
+                },
+              })
+            })
+
+          const metadataFlusher = yield* Effect.forkScoped(
+            Effect.gen(function* () {
+              while (!isFinished) {
+                const done = yield* Effect.raceFirst(
+                  Deferred.await(wake).pipe(Effect.as(false)),
+                  Deferred.await(finished).pipe(Effect.as(true)),
+                )
+                if (done || isFinished) break
+                wake = Deferred.makeUnsafe<void>()
+                wakeSignaled = false
+                if (!metadataDirty) continue
+                const wait = METADATA_THROTTLE_MS - (Date.now() - lastEmittedAt)
+                if (wait > 0) {
+                  yield* Effect.raceFirst(
+                    Effect.sleep(`${wait} millis`),
+                    Deferred.await(finished),
+                  )
+                }
+                if (metadataDirty) {
+                  yield* emitMetadata()
+                }
+              }
+              if (metadataDirty) {
+                yield* emitMetadata()
+              }
+            }),
+          )
+
           const output = yield* Effect.forkScoped(
             Stream.runForEach(Stream.decodeText(handle.all), (chunk) => {
               const size = Buffer.byteLength(chunk, "utf-8")
               total += size
-              if (Buffer.byteLength(first, "utf-8") < Math.floor(bytes / 2)) {
-                first = headBytes(first + chunk, Math.floor(bytes / 2))
+              if (!firstFull) {
+                if (firstBytes + size <= halfBytes) {
+                  first += chunk
+                  firstBytes += size
+                  if (firstBytes === halfBytes) firstFull = true
+                } else {
+                  first = headBytes(first + chunk, halfBytes)
+                  firstBytes = Buffer.byteLength(first, "utf-8")
+                  firstFull = true
+                }
               }
               list.push({ text: chunk, size })
               used += size
-              while (used > keep && list.length > 1) {
-                const item = list.shift()
+              while (used > keep && list.length - listHead > 1) {
+                const item = list[listHead]
                 if (!item) break
+                list[listHead] = undefined
+                listHead++
                 used -= item.size
                 cut = true
               }
+              if (listHead >= 1024 && listHead * 2 >= list.length) {
+                list = list.slice(listHead)
+                listHead = 0
+              }
 
-              last = preview(last + chunk)
+              pushPreviewChunk(chunk)
+              metadataDirty = true
 
               if (file) {
                 sink?.write(chunk)
               } else {
                 full += chunk
-                if (Buffer.byteLength(full, "utf-8") > bytes) {
+                fullBytes += size
+                if (fullBytes > bytes) {
                   return trunc.write(full).pipe(
                     Effect.andThen((next) =>
                       Effect.sync(() => {
@@ -745,26 +880,15 @@ export const BashTool = Tool.define(
                         cut = true
                         sink = createWriteStream(next, { flags: "a" })
                         full = ""
+                        fullBytes = 0
                       }),
                     ),
-                    Effect.andThen(
-                      ctx.metadata({
-                        metadata: {
-                          output: last,
-                          description: input.description,
-                        },
-                      }),
-                    ),
+                    Effect.andThen(signalWake()),
                   )
                 }
               }
 
-              return ctx.metadata({
-                metadata: {
-                  output: last,
-                  description: input.description,
-                },
-              })
+              return signalWake()
             }),
           )
 
@@ -793,9 +917,14 @@ export const BashTool = Tool.define(
           }
 
           if (exit.kind === "exit") yield* Fiber.join(output)
+          isFinished = true
+          yield* Deferred.succeed(finished, undefined)
+          yield* Fiber.join(metadataFlusher)
           return exit.kind === "exit" ? exit.code : null
         }),
       ).pipe(Effect.orDie)
+
+      last = buildPreview()
 
       const meta: string[] = []
       if (expired) {
@@ -804,7 +933,12 @@ export const BashTool = Tool.define(
         )
       }
       if (aborted) meta.push("User aborted the command")
-      const raw = list.map((item) => item.text).join("")
+      const tailParts: string[] = []
+      for (let i = listHead; i < list.length; i++) {
+        const item = list[i]
+        if (item) tailParts.push(item.text)
+      }
+      const raw = tailParts.join("")
       const end = tail(raw, bytes)
       if (end.cut) cut = true
       if (!file && end.cut) {
@@ -850,8 +984,8 @@ export const BashTool = Tool.define(
       if (!output) output = "(no output)"
 
       if (cut && file) {
-        const suffix = tail(raw, bytes - Buffer.byteLength(first, "utf-8")).text
-        const shown = Buffer.byteLength(first, "utf-8") + Buffer.byteLength(suffix, "utf-8")
+        const suffix = tail(raw, bytes - firstBytes).text
+        const shown = firstBytes + Buffer.byteLength(suffix, "utf-8")
         output = `Warning: truncated output (original token count: ${Math.ceil(total / 4)})\n\n${first}\n…${Math.ceil((total - shown) / 4)} tokens truncated…\n${suffix}`
       }
 

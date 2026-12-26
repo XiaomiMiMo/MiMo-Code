@@ -1643,6 +1643,145 @@ describe("tool.bash truncation", () => {
   })
 })
 
+describe("tool.bash hotpath throttling and buffering", () => {
+  test("throttles metadata writes under 5,000 tiny chunk bursts and flushes final output", async () => {
+    await Instance.provide({
+      directory: projectRoot,
+      fn: async () => {
+        const bash = await initBash()
+        const updates: string[] = []
+        // Emit 5,000 small stdout writes in rapid succession (~55 KB total).
+        const script =
+          "for (let i = 1; i <= 5000; i++) process.stdout.write(`chunk-${i}\\n`)"
+        const command = PS.has(sh()) ? `& ${bin} -e ${evalarg(script)}` : `${bin} -e ${evalarg(script)}`
+
+        const result = await Effect.runPromise(
+          bash.execute(
+            {
+              command,
+              description: "Burst 5000 tiny chunks",
+            },
+            {
+              ...ctx,
+              metadata: (input) =>
+                Effect.sync(() => {
+                  const out = (input.metadata as { output?: string })?.output
+                  if (out !== undefined) updates.push(out)
+                }),
+            },
+          ),
+        )
+
+        expect(result.metadata.exit).toBe(0)
+        // Initial empty update + throttled updates + final flush: orders of magnitude below 5,000.
+        expect(updates.length).toBeGreaterThanOrEqual(2)
+        expect(updates.length).toBeLessThan(25)
+        // Final streamed metadata must match the returned final metadata preview.
+        const lastMeta = updates.at(-1)!
+        expect(lastMeta).toBe(result.metadata.output)
+        expect(lastMeta.startsWith("...\n\n")).toBe(true)
+        expect(lastMeta.length).toBe("...\n\n".length + 30_000)
+        expect(lastMeta).toContain("chunk-5000")
+        expect(result.output).toContain("chunk-1\n")
+        expect(result.output).toContain("chunk-5000")
+      },
+    })
+  })
+
+  test("flushes throttled metadata on trailing interval while command is still running", async () => {
+    await Instance.provide({
+      directory: projectRoot,
+      fn: async () => {
+        const bash = await initBash()
+        const updates: string[] = []
+        const controller = new AbortController()
+        // Emit first, then 25ms later emit second (within the 150ms window), then sleep.
+        // Trailing flush must deliver "second" before we abort (without waiting for exit).
+        const script =
+          'process.stdout.write("first\\n"); setTimeout(() => process.stdout.write("second\\n"), 25); setTimeout(() => {}, 30000);'
+        const command = PS.has(sh()) ? `& ${bin} -e ${evalarg(script)}` : `${bin} -e ${evalarg(script)}`
+
+        const result = await Effect.runPromise(
+          bash.execute(
+            {
+              command,
+              description: "Trailing throttle flush while running",
+            },
+            {
+              ...ctx,
+              abort: controller.signal,
+              metadata: (input) =>
+                Effect.sync(() => {
+                  const out = (input.metadata as { output?: string })?.output
+                  if (out) {
+                    updates.push(out)
+                    if (out.includes("second") && !controller.signal.aborted) {
+                      controller.abort()
+                    }
+                  }
+                }),
+            },
+          ),
+        )
+
+        expect(updates.some((u) => u.includes("first"))).toBe(true)
+        expect(updates.some((u) => u.includes("second"))).toBe(true)
+        expect(result.output).toContain("second")
+        expect(result.output).toContain("User aborted the command")
+      },
+    })
+  }, 15_000)
+
+  test("preserves exact head/tail/spill and multibyte UTF-8 boundaries across rolling compaction", async () => {
+    await Instance.provide({
+      directory: projectRoot,
+      fn: async () => {
+        const bash = await initBash()
+        // max_output_tokens = 64 => bytes = 256, halfBytes = 128, keep = 512.
+        // Write 3,000 chunks (> 1024 to exercise rolling head-index compaction) including
+        // 3-byte UTF-8 characters crossing the 128-byte head boundary.
+        const script = [
+          'process.stdout.write("a".repeat(127) + "中" + "HEAD_AFTER\\n");',
+          "for (let i = 1; i <= 2500; i++) process.stdout.write(`row-${i}-é\\n`);",
+        ].join(" ")
+        const command = PS.has(sh()) ? `& ${bin} -e ${evalarg(script)}` : `${bin} -e ${evalarg(script)}`
+
+        const result = await Effect.runPromise(
+          bash.execute(
+            {
+              command,
+              description: "Multibyte UTF-8 and rolling buffer spill",
+              max_output_tokens: 64,
+            },
+            ctx,
+          ),
+        )
+
+        mustTruncate(result)
+        const filepath = (result.metadata as { outputPath?: string }).outputPath
+        expect(filepath).toBeTruthy()
+
+        // Full archive on disk must contain the exact raw stream from byte 0 to the end.
+        const expectedHead = "a".repeat(127) + "中" + "HEAD_AFTER\n"
+        const expectedLines = Array.from({ length: 2500 }, (_, i) => `row-${i + 1}-é\n`).join("")
+        const expectedFull = expectedHead + expectedLines
+        const saved = await Filesystem.readText(filepath!)
+        expect(saved).toBe(expectedFull)
+
+        // Inline output must preserve valid UTF-8 head (stopped cleanly before '中', never skipping
+        // to glue later characters) and the final tail line.
+        expect(result.output).not.toContain("\uFFFD")
+        expect(result.output).toContain(
+          `Warning: truncated output (original token count: ${Math.ceil(Buffer.byteLength(expectedFull, "utf-8") / 4)})\n\n${"a".repeat(127)}\n…`,
+        )
+        expect(result.output).not.toContain("HEAD_AFTER")
+        expect(result.output).toContain("row-2500-é")
+        expect(result.output.endsWith(`Full output saved to: ${filepath}`)).toBe(true)
+      },
+    })
+  })
+})
+
 // Desktop turn-execution TP-R4-04b: real bash execution supplies the event owner.
 test("[TP-R4-04b] interactive bash publishes each real tool context without cross-session attribution", async () => {
   await using tmp = await tmpdir()
