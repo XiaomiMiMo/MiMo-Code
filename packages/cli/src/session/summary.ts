@@ -1,5 +1,5 @@
 import z from "zod"
-import { Effect, Layer, Context } from "effect"
+import { Cause, Deferred, Effect, Exit, Layer, Context } from "effect"
 import { Bus } from "@/bus"
 import { Snapshot } from "@/snapshot"
 import { Storage } from "@/storage"
@@ -57,47 +57,186 @@ export const layer = Layer.effect(
       return []
     })
 
-    const recordSessionDiff = Effect.fn("SessionSummary.recordSessionDiff")(function* (input: {
+    const recordSessionDiffForRange = Effect.fn("SessionSummary.recordSessionDiffForRange")(function* (input: {
       sessionID: SessionID
-      messages: MessageV2.WithParts[]
+      range: SnapshotRange | undefined
     }) {
       // Stored and broadcast after every step, so stats only: `diff` computes patches for the
       // recorded pair when asked (revert records a narrower range than the whole session).
-      const range = snapshotRange(input.messages)
-      const diffs = range ? yield* snapshot.diffFull(range.from, range.to, { patches: false }) : []
-      const record: Session.DiffRecord = range ? { diffs, range } : { diffs }
+      const diffs = input.range ? yield* snapshot.diffFull(input.range.from, input.range.to, { patches: false }) : []
+      const record: Session.DiffRecord = input.range ? { diffs, range: input.range } : { diffs }
       yield* Session.writeDiffRecord(storage, input.sessionID, record)
       yield* bus.publish(Session.Event.Diff, { sessionID: input.sessionID, diff: diffs })
       return diffs
     })
 
-    const summarize = Effect.fn("SessionSummary.summarize")(function* (input: {
+    const recordSessionDiff = Effect.fn("SessionSummary.recordSessionDiff")(function* (input: {
+      sessionID: SessionID
+      messages: MessageV2.WithParts[]
+    }) {
+      return yield* recordSessionDiffForRange({
+        sessionID: input.sessionID,
+        range: snapshotRange(input.messages),
+      })
+    })
+
+    const summarizeOnce = Effect.fn("SessionSummary.summarizeOnce")(function* (input: {
       sessionID: SessionID
       messageID: MessageID
     }) {
-      const all = yield* sessions.messages({ sessionID: input.sessionID, agentID: "main" })
-      if (!all.length) return
+      const data = yield* Effect.sync(() =>
+        MessageV2.snapshotSummaryData({ sessionID: input.sessionID, messageID: input.messageID }),
+      )
+      if (!data.hasMainMessages) return
 
-      const diffs = yield* recordSessionDiff({ sessionID: input.sessionID, messages: all })
+      const diffs = yield* recordSessionDiffForRange({ sessionID: input.sessionID, range: data.wholeRange })
       yield* sessions.setSummary({
         sessionID: input.sessionID,
         summary: diffTotals(diffs),
       })
 
-      const messages = all.filter(
-        (m) => m.info.id === input.messageID || (m.info.role === "assistant" && m.info.parentID === input.messageID),
-      )
-      const target = messages.find((m) => m.info.id === input.messageID)
-      if (!target || target.info.role !== "user") return
+      const target = data.target
+      if (!target) return
       // A session's first turn spans the same snapshot pair as the whole session: reuse its stats.
-      const whole = snapshotRange(all)
-      const own = snapshotRange(messages)
+      const whole = data.wholeRange
+      const own = data.ownRange
       const msgDiffs =
         whole && own && whole.from === own.from && whole.to === own.to
           ? diffs
-          : yield* computeDiff({ messages, patches: false })
-      target.info.summary = { ...target.info.summary, diffs: msgDiffs }
-      yield* sessions.updateMessage(target.info)
+          : own
+            ? yield* snapshot.diffFull(own.from, own.to, { patches: false })
+            : []
+      target.summary = { ...target.summary, diffs: msgDiffs }
+      yield* sessions.updateMessage(target)
+    })
+
+    type PassOutcome =
+      | { readonly kind: "succeeded"; readonly generation: number }
+      | { readonly kind: "failed"; readonly generation: number; readonly exit: Exit.Exit<void> }
+      | { readonly kind: "interrupted"; readonly generation: number }
+
+    type CoalesceState = {
+      running: boolean
+      done: Deferred.Deferred<PassOutcome>
+      generation: number
+      completedGeneration: number
+      lastFailure: { readonly generation: number; readonly exit: Exit.Exit<void> } | undefined
+      waiters: number
+      pendingMessageID: MessageID | undefined
+    }
+    const inflight = new Map<SessionID, CoalesceState>()
+
+    const cleanupIfIdle = (sessionID: SessionID, state: CoalesceState) => {
+      if (!state.running && state.waiters === 0) {
+        state.pendingMessageID = undefined
+        if (inflight.get(sessionID) === state) inflight.delete(sessionID)
+      }
+    }
+
+    const summarize = Effect.fn("SessionSummary.summarize")(function* (input: {
+      sessionID: SessionID
+      messageID: MessageID
+    }) {
+      const executeClaimed = (
+        state: CoalesceState,
+        fallbackMessageID: MessageID,
+        restore: <A, E, R>(effect: Effect.Effect<A, E, R>) => Effect.Effect<A, E, R>,
+        onClaimed?: () => void,
+      ) => {
+        const runMessageID = state.pendingMessageID ?? fallbackMessageID
+        state.pendingMessageID = undefined
+        state.running = true
+        const gen = ++state.generation
+        const done = Deferred.makeUnsafe<PassOutcome>()
+        state.done = done
+        onClaimed?.()
+        return restore(summarizeOnce({ sessionID: input.sessionID, messageID: runMessageID })).pipe(
+          Effect.onExit((exit) =>
+            Effect.sync(() => {
+              state.running = false
+              let outcome: PassOutcome
+              if (Exit.isSuccess(exit)) {
+                state.completedGeneration = gen
+                outcome = { kind: "succeeded", generation: gen }
+              } else if (Cause.hasInterruptsOnly(exit.cause)) {
+                if (state.waiters > 0 && state.pendingMessageID === undefined) {
+                  state.pendingMessageID = runMessageID
+                }
+                outcome = { kind: "interrupted", generation: gen }
+              } else {
+                state.lastFailure = { generation: gen, exit }
+                outcome = { kind: "failed", generation: gen, exit }
+              }
+              cleanupIfIdle(input.sessionID, state)
+              Deferred.doneUnsafe(done, Exit.succeed(outcome))
+            }),
+          ),
+        )
+      }
+
+      yield* Effect.uninterruptibleMask((restore) =>
+        Effect.suspend(() => {
+          let state = inflight.get(input.sessionID)
+          if (!state) {
+            state = {
+              running: false,
+              done: Deferred.makeUnsafe<PassOutcome>(),
+              generation: 0,
+              completedGeneration: 0,
+              lastFailure: undefined,
+              waiters: 0,
+              pendingMessageID: undefined,
+            }
+            inflight.set(input.sessionID, state)
+          }
+
+          if (!state.running) {
+            state.pendingMessageID = input.messageID
+            return executeClaimed(state, input.messageID, restore)
+          }
+
+          // Coalesce concurrent triggers per session with latest-wins semantics:
+          // run at most one trailing pass after the active pass completes.
+          state.pendingMessageID = input.messageID
+          const targetGen = state.generation + 1
+          state.waiters++
+          let waiting = true
+          const releaseWaiter = () => {
+            if (!waiting) return
+            waiting = false
+            state.waiters--
+            cleanupIfIdle(input.sessionID, state)
+          }
+
+          return Effect.gen(function* () {
+            while (true) {
+              if (state.completedGeneration >= targetGen) {
+                releaseWaiter()
+                return
+              }
+              if (state.lastFailure && state.lastFailure.generation >= targetGen) {
+                const failure = state.lastFailure.exit
+                releaseWaiter()
+                return yield* failure
+              }
+              if (!state.running) {
+                return yield* executeClaimed(state, input.messageID, restore, releaseWaiter)
+              }
+              const outcome = yield* restore(Deferred.await(state.done))
+              if (outcome.generation >= targetGen) {
+                if (outcome.kind === "succeeded") {
+                  releaseWaiter()
+                  return
+                }
+                if (outcome.kind === "failed") {
+                  releaseWaiter()
+                  return yield* outcome.exit
+                }
+              }
+            }
+          }).pipe(Effect.ensuring(Effect.sync(releaseWaiter)))
+        }),
+      )
     })
 
     // Summaries hold stats only; patches are computed on request for the same snapshot pair the

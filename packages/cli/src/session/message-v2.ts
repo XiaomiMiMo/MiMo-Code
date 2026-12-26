@@ -14,7 +14,7 @@ import {
 import { LSP } from "../lsp"
 import { Snapshot } from "@/snapshot"
 import { SyncEvent } from "../sync"
-import { Database, NotFoundError, and, desc, eq, inArray, lt, or, sql } from "@/storage"
+import { Database, NotFoundError, and, asc, desc, eq, inArray, lt, or, sql } from "@/storage"
 import { MessageTable, PartTable, SessionTable } from "./session.sql"
 import { ProviderError } from "@/provider"
 import { errorMessage } from "@/util/error"
@@ -1570,6 +1570,165 @@ export function retryParts(sessionID: SessionID, agentID: string, fromUserID: Me
       .all(),
   )
   return rows.map((row) => ({ ...row.data, id: row.id, sessionID: row.session_id, messageID: row.message_id }) as RetryPart)
+}
+
+/**
+ * Snapshot bounds and target user message for `SessionSummary.summarize`, read directly
+ * from SQLite without hydrating all messages and non-step parts of the session.
+ */
+export function snapshotSummaryData(input: { sessionID: SessionID; messageID: MessageID }): {
+  hasMainMessages: boolean
+  wholeRange: { from: string; to: string } | undefined
+  target: User | undefined
+  ownRange: { from: string; to: string } | undefined
+} {
+  return Database.use((db) => {
+    const firstMain = db
+      .select({ id: MessageTable.id })
+      .from(MessageTable)
+      .where(and(eq(MessageTable.session_id, input.sessionID), eq(MessageTable.agent_id, "main")))
+      .limit(1)
+      .get()
+
+    if (!firstMain) {
+      const exists = db
+        .select({ id: SessionTable.id })
+        .from(SessionTable)
+        .where(eq(SessionTable.id, input.sessionID))
+        .get()
+      if (!exists) throw new NotFoundError({ message: `Session not found: ${input.sessionID}` })
+      return {
+        hasMainMessages: false,
+        wholeRange: undefined,
+        target: undefined,
+        ownRange: undefined,
+      }
+    }
+
+    const snapshotExpr = sql<string | null>`json_extract(${PartTable.data}, '$.snapshot')`
+    const snapshotPartCond = (type: "step-start" | "step-finish") =>
+      and(
+        sql`json_extract(${PartTable.data}, '$.type') = ${type}`,
+        sql`typeof(${snapshotExpr}) = 'text' AND ${snapshotExpr} != ''`,
+      )
+
+    // Two-step lookup avoids a partial-sort TEMP B-TREE on part.id (which without
+    // sqlite_stat1 would scan the whole session when only one step exists).
+    const extractWholeSnapshot = (type: "step-start" | "step-finish", dir: "asc" | "desc") => {
+      const msgOrder =
+        dir === "asc"
+          ? [asc(MessageTable.time_created), asc(MessageTable.id)]
+          : [desc(MessageTable.time_created), desc(MessageTable.id)]
+      const msgRow = db
+        .select({ id: MessageTable.id })
+        .from(MessageTable)
+        .where(
+          and(
+            eq(MessageTable.session_id, input.sessionID),
+            eq(MessageTable.agent_id, "main"),
+            sql`EXISTS (SELECT 1 FROM ${PartTable} WHERE ${PartTable.message_id} = ${MessageTable.id} AND ${snapshotPartCond(type)})`,
+          ),
+        )
+        .orderBy(...msgOrder)
+        .limit(1)
+        .get()
+      if (!msgRow) return undefined
+      const partRow = db
+        .select({ snapshot: snapshotExpr })
+        .from(PartTable)
+        .where(and(eq(PartTable.message_id, msgRow.id), snapshotPartCond(type)))
+        .orderBy(dir === "asc" ? asc(PartTable.id) : desc(PartTable.id))
+        .limit(1)
+        .get()
+      return partRow?.snapshot ?? undefined
+    }
+
+    // Drive from turnIds and suppress message index-order selection via unary `+`
+    // so SQLite performs point lookups instead of scanning the session without sqlite_stat1.
+    const extractOwnSnapshot = (
+      type: "step-start" | "step-finish",
+      dir: "asc" | "desc",
+      messageIds: MessageID[],
+    ) => {
+      if (messageIds.length === 0) return undefined
+      const order =
+        dir === "asc"
+          ? [sql`+${MessageTable.time_created} ASC`, sql`+${MessageTable.id} ASC`, asc(PartTable.id)]
+          : [sql`+${MessageTable.time_created} DESC`, sql`+${MessageTable.id} DESC`, desc(PartTable.id)]
+      const row = db
+        .select({ snapshot: snapshotExpr })
+        .from(PartTable)
+        .innerJoin(MessageTable, eq(MessageTable.id, PartTable.message_id))
+        .where(
+          and(
+            inArray(PartTable.message_id, messageIds),
+            eq(MessageTable.session_id, input.sessionID),
+            eq(MessageTable.agent_id, "main"),
+            snapshotPartCond(type),
+          ),
+        )
+        .orderBy(...order)
+        .limit(1)
+        .get()
+      return row?.snapshot ?? undefined
+    }
+
+    const wholeFrom = extractWholeSnapshot("step-start", "asc")
+    const wholeTo = wholeFrom ? extractWholeSnapshot("step-finish", "desc") : undefined
+    const wholeRange = wholeFrom && wholeTo ? { from: wholeFrom, to: wholeTo } : undefined
+
+    const targetRow = db
+      .select()
+      .from(MessageTable)
+      .where(
+        and(
+          eq(MessageTable.id, input.messageID),
+          eq(MessageTable.session_id, input.sessionID),
+          eq(MessageTable.agent_id, "main"),
+        ),
+      )
+      .get()
+
+    const targetInfo = targetRow ? info(targetRow) : undefined
+    if (!targetInfo || targetInfo.role !== "user") {
+      return {
+        hasMainMessages: true,
+        wholeRange,
+        target: undefined,
+        ownRange: undefined,
+      }
+    }
+
+    const turnMessageRows = db
+      .select({ id: MessageTable.id })
+      .from(MessageTable)
+      .where(
+        and(
+          eq(MessageTable.session_id, input.sessionID),
+          eq(MessageTable.agent_id, "main"),
+          or(
+            eq(MessageTable.id, input.messageID),
+            and(
+              sql`json_extract(${MessageTable.data}, '$.role') = 'assistant'`,
+              sql`json_extract(${MessageTable.data}, '$.parentID') = ${input.messageID}`,
+            ),
+          ),
+        ),
+      )
+      .all()
+
+    const turnIds = turnMessageRows.map((row) => row.id)
+    const ownFrom = extractOwnSnapshot("step-start", "asc", turnIds)
+    const ownTo = ownFrom ? extractOwnSnapshot("step-finish", "desc", turnIds) : undefined
+    const ownRange = ownFrom && ownTo ? { from: ownFrom, to: ownTo } : undefined
+
+    return {
+      hasMainMessages: true,
+      wholeRange,
+      target: targetInfo,
+      ownRange,
+    }
+  })
 }
 
 export function parts(message_id: MessageID) {
