@@ -11,6 +11,7 @@ async function run(responses: Parameters<typeof startScriptedLLMServer>[0], cont
     const config = {
       model: "test/model",
       experimental: { continue_loop_on_deny: continueOnDeny },
+      permission: { bash: "ask" },
       provider: {
         test: {
           npm: "@ai-sdk/openai-compatible",
@@ -118,23 +119,23 @@ test("run identifies the actor for each message part in a shared session", async
 }, 40000)
 
 test("run exits unsuccessfully when auto-rejection stops the turn", async () => {
-  const args = JSON.stringify({ command: "rm example.tmp", description: "Remove a temporary file" })
-  const result = await run([{ lines: toolCallsResponse([{ id: "call_delete", name: "bash", args }]) }])
+  const args = JSON.stringify({ command: "printf example" })
+  const result = await run([{ lines: toolCallsResponse([{ id: "call_bash", name: "bash", args }]) }])
   expect(result.stderr).toContain("auto-rejecting")
   expect(result.events.some((event) => event.type === "tool_use" && event.part.state.status === "error")).toBe(true)
   expect(result.code).toBe(1)
 }, 40000)
 
 test("run accepts a final reply after recovering from auto-rejection", async () => {
-  const args = JSON.stringify({ command: "rm example.tmp", description: "Remove a temporary file" })
+  const args = JSON.stringify({ command: "printf example" })
   const result = await run(
     [
-      { lines: toolCallsResponse([{ id: "call_delete", name: "bash", args }]) },
-      { lines: textStopResponse("Skipped deletion") },
+      { lines: toolCallsResponse([{ id: "call_bash", name: "bash", args }]) },
+      { lines: textStopResponse("Skipped command") },
     ],
     true,
   )
   expect(result.stderr).toContain("auto-rejecting")
-  expect(result.events.some((event) => event.part?.text === "Skipped deletion")).toBe(true)
+  expect(result.events.some((event) => event.part?.text === "Skipped command")).toBe(true)
   expect(result.code).toBe(0)
 }, 40000)

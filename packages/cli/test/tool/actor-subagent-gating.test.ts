@@ -6,6 +6,7 @@ import { evaluate } from "../../src/permission/evaluate"
 import { ProviderID, ModelID } from "../../src/provider/schema"
 import * as CrossSpawnSpawner from "../../src/effect/cross-spawn-spawner"
 import { testEffect } from "../lib/effect"
+import { withEnv } from "../lib/env"
 import { provideTmpdirInstance } from "../fixture/fixture"
 import { Instance } from "../../src/project/instance"
 
@@ -93,6 +94,10 @@ describe("ToolRegistry.tools: actor tool subagent gating", () => {
       { config: { experimental: { enable_actor_tool: true } } },
     ),
   )
+})
+
+describe("ToolRegistry.tools: checkpoint writer", () => {
+  withEnv({ MIMOCODE_ENABLE_MEMORY: "1" })
 
   // checkpoint-writer is a fork agent: its LLM-visible tool schema must stay
   // byte-identical to the primary parent's captured ForkContext.tools or the
@@ -108,5 +113,4 @@ describe("ToolRegistry.tools: actor tool subagent gating", () => {
       { config: { experimental: { enable_actor_tool: true } } },
     ),
   )
-
 })
