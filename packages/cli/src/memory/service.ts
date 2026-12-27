@@ -1,6 +1,7 @@
 import { Context, Effect, Layer } from "effect"
 import path from "path"
 import os from "os"
+import { Flag } from "../flag/flag"
 import { Global } from "../global"
 import { Database } from "../storage"
 import { Config } from "../config"
@@ -47,6 +48,7 @@ export const layer: Layer.Layer<Service, never, Config.Service> = Layer.effect(
     })
 
     const reconcile = Effect.fn("Memory.reconcile")(function* () {
+      if (!Flag.MIMOCODE_ENABLE_MEMORY) return { indexed: 0, pruned: 0 }
       const cfg = yield* config.get()
       const cc = cfg.memory?.cc_index ? ccBase : undefined
       return yield* Effect.promise(() => reconcileMemory({ mimo: root, cc }))
@@ -59,6 +61,7 @@ export const layer: Layer.Layer<Service, never, Config.Service> = Layer.effect(
       type?: string
       limit?: number
     }) {
+      if (!Flag.MIMOCODE_ENABLE_MEMORY) return []
       // Lazy reconcile before search (covers off-tool writes); honour config flag.
       const cfg = yield* config.get()
       if (cfg.checkpoint?.memory_reconcile_on_search ?? true) {

@@ -1,3 +1,4 @@
+import { withEnv } from "../lib/env"
 import { describe, expect } from "bun:test"
 import path from "path"
 import { Cause, Effect, Exit, Layer } from "effect"
@@ -119,3 +120,5 @@ describe("assertWriteAllowed × memory write switch (W5)", () => {
     ),
   )
 })
+
+withEnv({ MIMOCODE_ENABLE_MEMORY: "1" })

@@ -1,11 +1,12 @@
 import { afterEach, beforeEach, describe, expect, test } from "bun:test"
+import { z } from "zod"
 import { Effect, Layer, ManagedRuntime } from "effect"
 import fs from "fs/promises"
 import os from "os"
 import path from "path"
+import { ToolResultError } from "../../src/tool/result-error"
+import { Flag } from "../../src/flag/flag"
 import { Shell } from "../../src/shell/shell"
-import { Bus } from "../../src/bus"
-import * as BashInteractive from "../../src/tool/bash-interactive"
 import { BashTool, DEFAULT_MAX_OUTPUT_TOKENS } from "../../src/tool/bash"
 import { Instance } from "../../src/project/instance"
 import { Filesystem } from "../../src/util"
@@ -173,6 +174,40 @@ const mustTruncate = (result: {
 }
 
 describe("tool.bash", () => {
+  test("exposes only command and optional limits without argument descriptions", async () => {
+    await Instance.provide({
+      directory: projectRoot,
+      fn: async () => {
+        const bash = await initBash()
+        const timeout = Flag.MIMOCODE_EXPERIMENTAL_BASH_DEFAULT_TIMEOUT_MS || 120_000
+        expect(bash.description).toBe(`Execute a command in a fresh ${sh()} shell on ${process.platform} (${process.arch}). Default timeout: ${timeout} ms.`)
+        const schema = z.toJSONSchema(bash.parameters)
+        expect(Object.keys(schema.properties ?? {})).toEqual(["command", "timeout", "max_output_tokens"])
+        expect(schema.required).toEqual(["command"])
+        expect(schema.additionalProperties).toBe(false)
+        expect(JSON.stringify(schema)).not.toContain('"description"')
+        for (const extra of [{ workdir: "." }, { interactive: true }, { description: "example" }, { timeout: -1 }, { max_output_tokens: 1.5 }]) {
+          const args = { command: "echo example", ...extra }
+          await expect(Effect.runPromise(bash.execute(args, ctx))).rejects.toThrow()
+        }
+      },
+    })
+  })
+
+  test.skipIf(process.platform === "win32")("starts a fresh shell in the session directory", async () => {
+    await using tmp = await tmpdir()
+    await fs.mkdir(path.join(tmp.path, "sub"))
+    await Instance.provide({
+      directory: tmp.path,
+      fn: async () => {
+        const bash = await initBash()
+        const run = (command: string) => Effect.runPromise(bash.execute({ command }, ctx))
+        expect((await run("cd sub && export MIMO_TEST_LOCAL=1 && pwd")).output.trim()).toBe(path.join(tmp.path, "sub"))
+        expect((await run('test -z "$MIMO_TEST_LOCAL" && pwd')).output.trim()).toBe(tmp.path)
+      },
+    })
+  })
+
   each("basic", async () => {
     await Instance.provide({
       directory: projectRoot,
@@ -182,7 +217,6 @@ describe("tool.bash", () => {
           bash.execute(
             {
               command: "echo test",
-              description: "Echo test message",
             },
             ctx,
           ),
@@ -227,7 +261,7 @@ describe("tool.bash git identity floor", () => {
         fn: async () => {
           const bash = await initBash()
           const result = await Effect.runPromise(
-            bash.execute({ command: printGitEnv, description: "print git env" }, ctx),
+            bash.execute({ command: printGitEnv }, ctx),
           )
           // The tmpdir git fixture sets user.name=Test / user.email=test@mimocode.test.
           expect(result.metadata.output).toContain("GIT_AUTHOR_NAME=Test")
@@ -262,7 +296,7 @@ describe("tool.bash git identity floor", () => {
             expect(Instance.worktree).toBe("/")
             const bash = await initBash()
             const result = await Effect.runPromise(
-              bash.execute({ command: printGitEnv, description: "print git env" }, ctx),
+              bash.execute({ command: printGitEnv }, ctx),
             )
             // There is no project repo to inherit from, so injecting anything would
             // override the config of whatever repo the command actually runs in
@@ -297,7 +331,7 @@ describe("tool.bash git identity floor", () => {
         fn: async () => {
           const bash = await initBash()
           const result = await Effect.runPromise(
-            bash.execute({ command: printGitEnv, description: "print git env" }, ctx),
+            bash.execute({ command: printGitEnv }, ctx),
           )
           // The one operator-set var wins over the floor.
           expect(result.metadata.output).toContain("GIT_AUTHOR_NAME=Operator")
@@ -327,7 +361,6 @@ describe("tool.bash permissions", () => {
           bash.execute(
             {
               command: "echo hello",
-              description: "Echo hello",
             },
             capture(requests),
           ),
@@ -350,7 +383,6 @@ describe("tool.bash permissions", () => {
           bash.execute(
             {
               command: "echo foo && echo bar",
-              description: "Echo twice",
             },
             capture(requests),
           ),
@@ -376,7 +408,6 @@ describe("tool.bash permissions", () => {
               bash.execute(
                 {
                   command: "Write-Host foo; if ($?) { Write-Host bar }",
-                  description: "Check PowerShell conditional",
                 },
                 capture(requests),
               ),
@@ -406,7 +437,6 @@ describe("tool.bash permissions", () => {
             bash.execute(
               {
                 command: `cat ${file}`,
-                description: "Read wildcard path",
               },
               capture(requests, err),
             ),
@@ -434,7 +464,6 @@ describe("tool.bash permissions", () => {
           bash.execute(
             {
               command: "rm victim.txt",
-              description: "Remove victim.txt",
             },
             capture(requests),
           ),
@@ -463,7 +492,6 @@ describe("tool.bash permissions", () => {
             bash.execute(
               {
                 command: "git reset --hard HEAD",
-                description: "Hard reset",
               },
               capture(requests, err),
             ),
@@ -488,7 +516,6 @@ describe("tool.bash permissions", () => {
           bash.execute(
             {
               command: "echo hello",
-              description: "Echo hello",
             },
             capture(requests),
           ),
@@ -514,7 +541,7 @@ describe("tool.bash permissions", () => {
         const requests: Array<Omit<Permission.Request, "id" | "sessionID" | "tool">> = []
         const result = await Effect.runPromise(
           bash.execute(
-            { command: `rm ${quote(path.join(scratch, "scratch.txt"))}`, description: "Remove scratch file" },
+            { command: `rm ${quote(path.join(scratch, "scratch.txt"))}` },
             capture(requests),
           ),
         )
@@ -542,7 +569,7 @@ describe("tool.bash permissions", () => {
             bash.execute(
               // $BUILD_DIR is unresolvable, so the target is UNKNOWN — and
               // unknown must never be treated as temp-scoped.
-              { command: "rm -rf $BUILD_DIR/*", description: "Remove build dir" },
+              { command: "rm -rf $BUILD_DIR/*" },
               capture(requests, err),
             ),
           ),
@@ -572,7 +599,6 @@ describe("tool.bash permissions", () => {
             bash.execute(
               {
                 command: `rm ${path.join(scratch, "scratch.txt")} ${path.join(tmp.path, "victim.txt")}`,
-                description: "Remove two files",
               },
               capture(requests, err),
             ),
@@ -600,7 +626,7 @@ describe("tool.bash permissions", () => {
         const requests: Array<Omit<Permission.Request, "id" | "sessionID" | "tool">> = []
         await expect(
           Effect.runPromise(
-            bash.execute({ command: "rm victim.txt", description: "Remove victim" }, capture(requests, err)),
+            bash.execute({ command: "rm victim.txt" }, capture(requests, err)),
           ),
         ).rejects.toThrow(err.message)
         expect(requests.find((r) => r.permission === "bash_delete")).toBeDefined()
@@ -621,7 +647,7 @@ describe("tool.bash permissions", () => {
           Effect.runPromise(
             bash.execute(
               // Acts on repository state, not on a path in temp — never exempt.
-              { command: "git stash drop", description: "Drop stash" },
+              { command: "git stash drop" },
               capture(requests, err),
             ),
           ),
@@ -641,7 +667,7 @@ describe("tool.bash permissions", () => {
         const requests: Array<Omit<Permission.Request, "id" | "sessionID" | "tool">> = []
         await expect(
           Effect.runPromise(
-            bash.execute({ command: `rm -rf ${os.tmpdir()}`, description: "Remove temp root" }, capture(requests, err)),
+            bash.execute({ command: `rm -rf ${os.tmpdir()}` }, capture(requests, err)),
           ),
         ).rejects.toThrow(err.message)
         expect(requests.find((r) => r.permission === "bash_delete")).toBeDefined()
@@ -669,7 +695,6 @@ describe("tool.bash permissions", () => {
                 bash.execute(
                   {
                     command: `echo $(cat "${file}")`,
-                    description: "Read nested bash file",
                   },
                   capture(requests),
                 ),
@@ -703,7 +728,6 @@ describe("tool.bash permissions", () => {
                   bash.execute(
                     {
                       command: `Copy-Item -PassThru "${process.env.WINDIR!.replaceAll("\\", "/")}/win.ini" ./out`,
-                      description: "Copy Windows ini",
                     },
                     capture(requests, err),
                   ),
@@ -732,7 +756,6 @@ describe("tool.bash permissions", () => {
                 bash.execute(
                   {
                     command: `Write-Output $(Get-Content ${file})`,
-                    description: "Read nested PowerShell file",
                   },
                   capture(requests),
                 ),
@@ -765,7 +788,6 @@ describe("tool.bash permissions", () => {
                   bash.execute(
                     {
                       command: 'Get-Content "C:../outside.txt"',
-                      description: "Read drive-relative file",
                     },
                     capture(requests, err),
                   ),
@@ -795,7 +817,6 @@ describe("tool.bash permissions", () => {
                   bash.execute(
                     {
                       command: 'Get-Content "$HOME/.ssh/config"',
-                      description: "Read home config",
                     },
                     capture(requests, err),
                   ),
@@ -826,7 +847,6 @@ describe("tool.bash permissions", () => {
                   bash.execute(
                     {
                       command: 'Get-Content "$PWD/../outside.txt"',
-                      description: "Read pwd-relative file",
                     },
                     capture(requests, err),
                   ),
@@ -856,7 +876,6 @@ describe("tool.bash permissions", () => {
                   bash.execute(
                     {
                       command: 'Get-Content "$PSHOME/outside.txt"',
-                      description: "Read pshome file",
                     },
                     capture(requests, err),
                   ),
@@ -891,7 +910,6 @@ describe("tool.bash permissions", () => {
                     bash.execute(
                       {
                         command: `Get-Content -Path "${root}$env:${key}\\Windows\\win.ini"`,
-                        description: "Read Windows ini with missing env",
                       },
                       capture(requests, err),
                     ),
@@ -923,7 +941,6 @@ describe("tool.bash permissions", () => {
                 bash.execute(
                   {
                     command: "Get-Content $env:WINDIR/win.ini",
-                    description: "Read Windows ini from env",
                   },
                   capture(requests),
                 ),
@@ -954,7 +971,6 @@ describe("tool.bash permissions", () => {
                   bash.execute(
                     {
                       command: `Get-Content -Path FileSystem::${process.env.WINDIR!.replaceAll("\\", "/")}/win.ini`,
-                      description: "Read Windows ini from FileSystem provider",
                     },
                     capture(requests, err),
                   ),
@@ -986,7 +1002,6 @@ describe("tool.bash permissions", () => {
                   bash.execute(
                     {
                       command: "Get-Content ${env:WINDIR}/win.ini",
-                      description: "Read Windows ini from braced env",
                     },
                     capture(requests, err),
                   ),
@@ -1016,7 +1031,6 @@ describe("tool.bash permissions", () => {
                 bash.execute(
                   {
                     command: "Set-Location C:/Windows",
-                    description: "Change location",
                   },
                   capture(requests),
                 ),
@@ -1047,7 +1061,6 @@ describe("tool.bash permissions", () => {
                 bash.execute(
                   {
                     command: "Write-Output ('a' * 3)",
-                    description: "Write repeated text",
                   },
                   capture(requests),
                 ),
@@ -1078,7 +1091,6 @@ describe("tool.bash permissions", () => {
             bash.execute(
               {
                 command: "cd ../",
-                description: "Change to parent directory",
               },
               capture(requests, err),
             ),
@@ -1090,7 +1102,7 @@ describe("tool.bash permissions", () => {
     })
   })
 
-  each("asks for external_directory permission when workdir is outside project", async () => {
+  each("asks for external_directory permission when cd target is outside project", async () => {
     await using tmp = await tmpdir({ git: true })
     await Instance.provide({
       directory: tmp.path,
@@ -1104,9 +1116,7 @@ describe("tool.bash permissions", () => {
           Effect.runPromise(
             bash.execute(
               {
-                command: "echo ok",
-                workdir: os.tmpdir(),
-                description: "Echo from temp dir",
+                command: `cd ${quote(os.tmpdir())}`,
               },
               capture(requests, err),
             ),
@@ -1120,7 +1130,7 @@ describe("tool.bash permissions", () => {
   })
 
   if (process.platform === "win32") {
-    test("normalizes external_directory workdir variants on Windows", async () => {
+    test("normalizes external_directory cd target variants on Windows", async () => {
       const err = new Error("stop after permission")
       await using outerTmp = await tmpdir()
       await using tmp = await tmpdir()
@@ -1136,9 +1146,7 @@ describe("tool.bash permissions", () => {
               Effect.runPromise(
                 bash.execute(
                   {
-                    command: "echo ok",
-                    workdir: dir,
-                    description: "Echo from external dir",
+                    command: `cd ${quote(dir)}`,
                   },
                   capture(requests, err),
                 ),
@@ -1158,7 +1166,7 @@ describe("tool.bash permissions", () => {
 
     if (bash) {
       test(
-        "uses Git Bash /tmp semantics for external workdir",
+        "uses Git Bash /tmp semantics for external cd target",
         withShell({ label: "bash", shell: bash }, async () => {
           await Instance.provide({
             directory: projectRoot,
@@ -1171,9 +1179,7 @@ describe("tool.bash permissions", () => {
                 Effect.runPromise(
                   bash.execute(
                     {
-                      command: "echo ok",
-                      workdir: "/tmp",
-                      description: "Echo from Git Bash tmp",
+                      command: `cd ${quote("/tmp")}`,
                     },
                     capture(requests, err),
                   ),
@@ -1204,7 +1210,6 @@ describe("tool.bash permissions", () => {
                   bash.execute(
                     {
                       command: "cat /tmp/opencode-does-not-exist",
-                      description: "Read Git Bash tmp file",
                     },
                     capture(requests, err),
                   ),
@@ -1241,7 +1246,6 @@ describe("tool.bash permissions", () => {
             bash.execute(
               {
                 command: `cat ${filepath}`,
-                description: "Read external file",
               },
               capture(requests, err),
             ),
@@ -1271,7 +1275,6 @@ describe("tool.bash permissions", () => {
           bash.execute(
             {
               command: `rm -rf ${path.join(tmp.path, "nested")}`,
-              description: "Remove nested dir",
             },
             capture(requests),
           ),
@@ -1293,7 +1296,6 @@ describe("tool.bash permissions", () => {
           bash.execute(
             {
               command: "git log --oneline -5",
-              description: "Git log",
             },
             capture(requests),
           ),
@@ -1316,7 +1318,6 @@ describe("tool.bash permissions", () => {
           bash.execute(
             {
               command: "cd .",
-              description: "Stay in current directory",
             },
             capture(requests),
           ),
@@ -1338,7 +1339,7 @@ describe("tool.bash permissions", () => {
         await expect(
           Effect.runPromise(
             bash.execute(
-              { command: "echo test > output.txt", description: "Redirect test output" },
+              { command: "echo test > output.txt" },
               capture(requests, err),
             ),
           ),
@@ -1357,7 +1358,7 @@ describe("tool.bash permissions", () => {
       fn: async () => {
         const bash = await initBash()
         const requests: Array<Omit<Permission.Request, "id" | "sessionID" | "tool">> = []
-        await Effect.runPromise(bash.execute({ command: "ls -la", description: "List" }, capture(requests)))
+        await Effect.runPromise(bash.execute({ command: "ls -la" }, capture(requests)))
         const bashReq = requests.find((r) => r.permission === "bash")
         expect(bashReq).toBeDefined()
         expect(bashReq!.always[0]).toBe("ls *")
@@ -1378,7 +1379,6 @@ describe("tool.bash abort", () => {
           bash.execute(
             {
               command: `echo before && sleep 30`,
-              description: "Long running command",
             },
             {
               ...ctx,
@@ -1401,24 +1401,50 @@ describe("tool.bash abort", () => {
     })
   }, 15_000)
 
+  test("distinguishes an explicit exit 124 from a timer expiry", async () => {
+    await Instance.provide({
+      directory: projectRoot,
+      fn: async () => {
+        const bash = await initBash()
+        const result = await Effect.runPromise(bash.execute({ command: "exit 124" }, ctx))
+        expect(result.metadata.exit).toBe(124)
+        expect(result.metadata).not.toHaveProperty("timedOut")
+      },
+    })
+  })
+
+  test.skipIf(process.platform === "win32")("distinguishes signal termination from a numeric exit and timeout", async () => {
+    await Instance.provide({
+      directory: projectRoot,
+      fn: async () => {
+        const bash = await initBash()
+        const run = (command: string) => Effect.runPromise(bash.execute({ command, timeout: 1500 }, ctx))
+        const killed = await run("echo before; kill -TERM $$")
+        expect(killed.metadata).toMatchObject({ exit: 143, signal: "SIGTERM" })
+        expect(killed.metadata).not.toHaveProperty("timedOut")
+        expect(killed.output).toContain("before")
+        expect(killed.output).toContain("SIGTERM")
+
+        const exited = await run("exit 143")
+        expect(exited.metadata.exit).toBe(143)
+        expect(exited.metadata).not.toHaveProperty("signal")
+        expect(exited.output).not.toContain("SIGTERM")
+      },
+    })
+  })
+
   test("terminates command on timeout", async () => {
     await Instance.provide({
       directory: projectRoot,
       fn: async () => {
         const bash = await initBash()
-        const result = await Effect.runPromise(
-          bash.execute(
-            {
-              command: `echo started && sleep 60`,
-              description: "Timeout test",
-              timeout: 500,
-            },
-            ctx,
-          ),
-        )
-        expect(result.output).toContain("started")
-        expect(result.output).toContain("bash tool terminated command after exceeding timeout")
-        expect(result.output).toContain("retry with a larger timeout value in milliseconds")
+        const result = Effect.runPromise(bash.execute({ command: "echo started && sleep 60", timeout: 500 }, ctx))
+        await expect(result).rejects.toBeInstanceOf(ToolResultError)
+        await expect(result).rejects.toThrow("started")
+        await expect(result).rejects.toMatchObject({
+          toolResultMetadata: { exit: 124, timedOut: true, timeoutMs: 500 },
+        })
+        await expect(result).rejects.toThrow("retry with a larger timeout value in milliseconds")
       },
     })
   }, 15_000)
@@ -1432,7 +1458,6 @@ describe("tool.bash abort", () => {
           bash.execute(
             {
               command: `echo stdout_msg && echo stderr_msg >&2`,
-              description: "Stderr test",
             },
             ctx,
           ),
@@ -1444,6 +1469,70 @@ describe("tool.bash abort", () => {
     })
   })
 
+  for (const label of ["bash", "zsh"]) {
+    const shell = Bun.which(label)
+    if (!shell || process.platform === "win32") continue
+    test(
+      `head preserves errexit in subshells and functions [${label}]`,
+      withShell({ label, shell }, async () => {
+        await Instance.provide({
+          directory: projectRoot,
+          fn: async () => {
+            const tool = await initBash()
+            for (const command of [
+              "set -e; (false; echo unexpected) | head -1; echo continued",
+              "(set -e; false; echo unexpected) | head -1",
+              "set -e; f() { false; echo unexpected; }; f | head -1; echo continued",
+              "f() { set -e; false; echo unexpected; }; f | head -1",
+            ]) {
+              const result = await Effect.runPromise(tool.execute({ command }, ctx))
+              expect(result.output).not.toContain("unexpected")
+              expect(result.output).not.toContain("continued")
+              expect(result.metadata.exit).toBe(1)
+            }
+          },
+        })
+      }),
+    )
+    test(
+      `pipefail preserves failures and expected pipeline exits [${label}]`,
+      withShell({ label, shell }, async () => {
+        await Instance.provide({
+          directory: projectRoot,
+          fn: async () => {
+            const tool = await initBash()
+            const run = (command: string) => Effect.runPromise(tool.execute({ command }, ctx))
+            const failed = await run("cd . && sh -c 'echo failed >&2; exit 7' 2>&1 | tail -5 && echo unexpected")
+            expect(failed.metadata.exit).toBe(7)
+            expect(failed.output).toContain("failed")
+            expect(failed.output).not.toContain("unexpected")
+            expect((await run("yes | head -1 && echo done")).output).toContain("done")
+            expect((await run("yes | cat | head -1")).metadata.exit).toBe(0)
+            expect((await run("cd . && yes | grep y 2>&1 | head -1")).metadata.exit).toBe(0)
+            expect((await run("(yes) | head -1")).metadata.exit).toBe(0)
+            expect((await run("yes | head -1 | sh -c 'exit 8'")).metadata.exit).toBe(8)
+            expect((await run("printf '你好' | grep missing 2>&1 | tail -1")).metadata.exit).toBe(0)
+            expect((await run("sh -c 'exit 141' | cat")).metadata.exit).toBe(141)
+            expect((await run("false | head -1")).metadata.exit).toBe(1)
+            expect((await run("cd . && grep missing /dev/null 2>&1 | head -5")).metadata.exit).toBe(0)
+            expect((await run("grep missing /dev/null | tail -5")).metadata.exit).toBe(0)
+            expect((await run("grep pipefail /dev/null | head -1")).metadata.exit).toBe(0)
+            expect((await run("grep missing /dev/null/example 2>&1 | head -5")).metadata.exit).toBe(2)
+            expect((await run("sh -c 'exit 9' | grep missing | head -5")).metadata.exit).toBe(9)
+            expect((await run("printf data | grep missing")).metadata.exit).toBe(1)
+            expect((await run("grep missing /dev/null")).metadata.exit).toBe(1)
+            expect((await run("false | tail -1 || echo recovered")).output).toContain("recovered")
+            expect((await run("set +o pipefail; false | tail -1")).metadata.exit).toBe(0)
+            expect((await run("set -o pipefail; grep missing /dev/null | tail -1")).metadata.exit).toBe(1)
+            expect((await run("printf '%s' 'grep missing | head -1'")).output).toContain("grep missing | head -1")
+            const statuses = label === "bash" ? "${PIPESTATUS[0]}" : "${pipestatus[1]}"
+            expect((await run(`grep missing /dev/null | tail -1; echo code=${statuses}`)).output).toContain("code=1")
+          },
+        })
+      }),
+    )
+  }
+
   test("returns non-zero exit code", async () => {
     await Instance.provide({
       directory: projectRoot,
@@ -1453,7 +1542,6 @@ describe("tool.bash abort", () => {
           bash.execute(
             {
               command: `exit 42`,
-              description: "Non-zero exit",
             },
             ctx,
           ),
@@ -1472,7 +1560,6 @@ describe("tool.bash abort", () => {
           bash.execute(
             {
               command: `echo first && sleep 0.05 && echo final_stdout && echo final_stderr >&2`,
-              description: "Capture output through process exit",
             },
             {
               ...ctx,
@@ -1499,7 +1586,6 @@ describe("tool.bash abort", () => {
           bash.execute(
             {
               command: `echo first && sleep 0.1 && echo second`,
-              description: "Streaming test",
             },
             {
               ...ctx,
@@ -1520,6 +1606,21 @@ describe("tool.bash abort", () => {
 })
 
 describe("tool.bash truncation", () => {
+  test("keeps a UTF-8 tail for a long line ending in a newline", async () => {
+    await Instance.provide({
+      directory: projectRoot,
+      fn: async () => {
+        const bash = await initBash()
+        const code = 'console.log("界".repeat(2000) + "END")'
+        const command = `${PS.has(sh()) ? "& " : ""}${bin} -e ${evalarg(code)}`
+        const result = await Effect.runPromise(bash.execute({ command, max_output_tokens: 100 }, ctx))
+        mustTruncate(result)
+        expect(result.output).toContain("界界END")
+        expect(result.output).not.toContain("�")
+      },
+    })
+  })
+
   test("does not truncate many short lines within the token budget", async () => {
     await Instance.provide({
       directory: projectRoot,
@@ -1530,7 +1631,6 @@ describe("tool.bash truncation", () => {
           bash.execute(
             {
               command: fill("lines", lineCount),
-              description: "Generate many short lines",
             },
             ctx,
           ),
@@ -1551,7 +1651,6 @@ describe("tool.bash truncation", () => {
           bash.execute(
             {
               command: fill("bytes", byteCount),
-              description: "Generate bytes exceeding limit",
             },
             ctx,
           ),
@@ -1575,7 +1674,6 @@ describe("tool.bash truncation", () => {
           bash.execute(
             {
               command: fill("bytes", 5000),
-              description: "Generate output exceeding token limit",
               max_output_tokens: 100,
             },
             ctx,
@@ -1602,7 +1700,6 @@ describe("tool.bash truncation", () => {
           bash.execute(
             {
               command: "echo hello",
-              description: "Echo hello",
             },
             ctx,
           ),
@@ -1623,7 +1720,6 @@ describe("tool.bash truncation", () => {
           bash.execute(
             {
               command: fill("lines", lineCount),
-              description: "Generate lines for file check",
             },
             ctx,
           ),
@@ -1659,7 +1755,6 @@ describe("tool.bash hotpath throttling and buffering", () => {
           bash.execute(
             {
               command,
-              description: "Burst 5000 tiny chunks",
             },
             {
               ...ctx,
@@ -1705,7 +1800,6 @@ describe("tool.bash hotpath throttling and buffering", () => {
           bash.execute(
             {
               command,
-              description: "Trailing throttle flush while running",
             },
             {
               ...ctx,
@@ -1750,7 +1844,6 @@ describe("tool.bash hotpath throttling and buffering", () => {
           bash.execute(
             {
               command,
-              description: "Multibyte UTF-8 and rolling buffer spill",
               max_output_tokens: 64,
             },
             ctx,
@@ -1797,7 +1890,6 @@ describe("tool.bash hotpath throttling and buffering", () => {
           bash.execute(
             {
               command: abortCmd,
-              description: "Abort consistency check",
             },
             {
               ...ctx,
@@ -1827,11 +1919,10 @@ describe("tool.bash hotpath throttling and buffering", () => {
         const timeoutCmd = PS.has(sh())
           ? `& ${bin} -e ${evalarg(timeoutScript)}`
           : `${bin} -e ${evalarg(timeoutScript)}`
-        const timeoutResult = await Effect.runPromise(
+        const timeoutResult = Effect.runPromise(
           bash.execute(
             {
               command: timeoutCmd,
-              description: "Timeout consistency check",
               timeout: 250,
             },
             {
@@ -1844,9 +1935,12 @@ describe("tool.bash hotpath throttling and buffering", () => {
             },
           ),
         )
-        expect(timeoutResult.output).toContain("exceeding timeout 250 ms")
-        expect(timeoutResult.metadata.output).toContain("before-timeout-2")
-        expect(timeoutUpdates.at(-1)).toBe(timeoutResult.metadata.output)
+        await expect(timeoutResult).rejects.toBeInstanceOf(ToolResultError)
+        await expect(timeoutResult).rejects.toThrow("exceeding timeout 250 ms")
+        expect(timeoutUpdates.at(-1)).toContain("before-timeout-2")
+        await expect(timeoutResult).rejects.toMatchObject({
+          toolResultMetadata: { output: timeoutUpdates.at(-1), exit: 124, timedOut: true, timeoutMs: 250 },
+        })
       },
     })
   }, 15_000)
@@ -1877,7 +1971,6 @@ describe("tool.bash hotpath throttling and buffering", () => {
             bash.execute(
               {
                 command,
-                description: "Spill wake and monotonic clock resilience",
                 max_output_tokens: 32,
               },
               {
@@ -1908,48 +2001,4 @@ describe("tool.bash hotpath throttling and buffering", () => {
       },
     })
   }, 15_000)
-})
-
-// Desktop turn-execution TP-R4-04b: real bash execution supplies the event owner.
-test("[TP-R4-04b] interactive bash publishes each real tool context without cross-session attribution", async () => {
-  await using tmp = await tmpdir()
-  await Instance.provide({
-    directory: tmp.path,
-    fn: async () => {
-      const seen: BashInteractive.InteractiveRequest[] = []
-      const unsubscribe = Bus.subscribe(BashInteractive.Event.Asked, async (event) => {
-        seen.push(event.properties)
-        await BashInteractive.reply({ id: event.properties.id, output: "Client declined interaction", exitCode: 1 })
-      })
-      try {
-        const tool = await initBash()
-        for (const name of ["a", "b"]) {
-          const source = {
-            sessionID: SessionID.make(`ses_${name}`),
-            messageID: MessageID.make(`msg_${name}`),
-            callID: `call_${name}`,
-          }
-          const result = await Effect.runPromise(
-            tool.execute(
-              { command: "echo example", description: "Interactive example", interactive: true },
-              { ...ctx, ...source },
-            ),
-          )
-          expect({
-            sessionID: seen.at(-1)?.sessionID,
-            messageID: seen.at(-1)?.messageID,
-            callID: seen.at(-1)?.callID,
-          }).toEqual(source)
-          expect(seen.at(-1)?.cwd).toBe(tmp.path)
-          expect(seen.at(-1)?.command).toBe("echo example")
-          expect(result.output).toBe("Client declined interaction")
-          expect(result.metadata.exit).toBe(1)
-        }
-        expect(seen).toHaveLength(2)
-        expect(seen[0]!.id).not.toBe(seen[1]!.id)
-      } finally {
-        unsubscribe()
-      }
-    },
-  })
 })

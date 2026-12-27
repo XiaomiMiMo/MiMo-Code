@@ -6,6 +6,9 @@ import { Session } from "../../src/session"
 import { SessionPrompt } from "../../src/session/prompt"
 import { Log } from "../../src/util"
 import { tmpdir } from "../fixture/fixture"
+import { withEnv } from "../lib/env"
+
+withEnv({ MIMOCODE_ENABLE_PLAN_MODE: "1" })
 
 void Log.init({ print: false })
 
@@ -125,7 +128,9 @@ describe("session.prompt plan reminder dedup", () => {
               // Entry turn: exactly one FULL reminder, no short one stacked on it.
               const entry = reminders(userMsgs[0])
               expect(entry).toHaveLength(1)
-              expect(entry[0].type === "text" && entry[0].text.includes("Plan mode is active")).toBe(true)
+              const text = entry[0].type === "text" ? entry[0].text : ""
+              expect(text).toContain("Plan mode is active")
+              expect(text).toContain("plan_exit")
 
               // Continuation turn ran two steps (tool call + final text) but
               // must carry exactly one short reminder.

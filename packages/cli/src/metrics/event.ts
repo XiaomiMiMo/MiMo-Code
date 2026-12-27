@@ -25,6 +25,8 @@ export const ToolCall = BusEvent.define(
     output_bytes: z.number(),
     tool_call_id: z.string(),
     tool_call_status: z.enum(["success", "error", "cancelled"]),
+    bash_exit_code: z.number().int().optional(),
+    bash_timed_out: z.boolean().optional(),
   }),
 )
 

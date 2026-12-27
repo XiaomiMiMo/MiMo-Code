@@ -61,7 +61,7 @@ async function until(check: () => boolean) {
 
 // [TP-R6-07] Upgrade real shipped SQL without changing source rows or fingerprints.
 describe("Chinese memory index migration", () => {
-  test("database startup returns before the backfill, which then completes in the background", async () => {
+  test.each(["0", "1"])("database startup runs background backfill only with memory enabled (%s)", async (enabled) => {
     await using tmp = await tmpdir()
     const dbPath = path.join(tmp.path, "engine.db")
     const sqlite = new BunDatabase(dbPath)
@@ -78,7 +78,7 @@ describe("Chinese memory index migration", () => {
       import { buildFtsQuery } from "./src/memory/fts-query"
       const db = Database.Client().$client
       const pendingAtOpen = db.prepare("SELECT * FROM memory_index_migration").all()
-      for (let i = 0; i < 500 && db.prepare("SELECT 1 FROM memory_index_migration").get(); i++) await Bun.sleep(10)
+      for (let i = 0; i < (process.env.MIMOCODE_ENABLE_MEMORY === "1" ? 500 : 20) && db.prepare("SELECT 1 FROM memory_index_migration").get(); i++) await Bun.sleep(10)
       console.log("startup-result:" + JSON.stringify({
         pendingAtOpen,
         hits: db.prepare("SELECT path FROM memory_fts_idx JOIN memory_fts ON memory_fts.id = memory_fts_idx.rowid WHERE memory_fts_idx MATCH ?").all(buildFtsQuery("项目知识")),
@@ -86,7 +86,7 @@ describe("Chinese memory index migration", () => {
         pending: db.prepare("SELECT * FROM memory_index_migration").all(),
       }))
       Database.close()
-    `], { cwd: path.resolve(import.meta.dir, "../.."), env: { ...process.env, MIMOCODE_DB: dbPath }, stdout: "pipe", stderr: "pipe" })
+    `], { cwd: path.resolve(import.meta.dir, "../.."), env: { ...process.env, MIMOCODE_DB: dbPath, MIMOCODE_ENABLE_MEMORY: enabled }, stdout: "pipe", stderr: "pipe" })
     const [output, error, code] = await Promise.all([
       new Response(child.stdout).text(), new Response(child.stderr).text(), child.exited,
     ])
@@ -95,9 +95,9 @@ describe("Chinese memory index migration", () => {
     expect(result).toBeDefined()
     expect(JSON.parse(result!.slice("startup-result:".length))).toEqual({
       pendingAtOpen: [{ version: 1, cursor: 0 }],
-      hits: [{ path: "/tmp/example/knowledge.md" }],
+      hits: enabled === "1" ? [{ path: "/tmp/example/knowledge.md" }] : [],
       row: { body: "把所有项目知识总结进一个文档", fingerprint: "unchanged", last_indexed_at: 123 },
-      pending: [],
+      pending: enabled === "1" ? [] : [{ version: 1, cursor: 0 }],
     })
   })
 

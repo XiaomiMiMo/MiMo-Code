@@ -1,3 +1,4 @@
+import { withEnv } from "../lib/env"
 import { describe, expect, test } from "bun:test"
 import path from "path"
 import * as fs from "fs/promises"
@@ -710,3 +711,5 @@ describe("tool.apply_patch memory-path-guard", () => {
     })
   })
 })
+
+withEnv({ MIMOCODE_ENABLE_MEMORY: "1" })

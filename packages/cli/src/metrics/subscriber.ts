@@ -39,6 +39,8 @@ export const subscribe = Effect.fn("Metrics.subscribe")(function* () {
           output_bytes: p.output_bytes,
           tool_call_id: p.tool_call_id,
           tool_call_status: p.tool_call_status,
+          bash_exit_code: p.bash_exit_code,
+          bash_timed_out: p.bash_timed_out,
         })
       }),
       svc.subscribeCallback(AgentRequest, (e) => {

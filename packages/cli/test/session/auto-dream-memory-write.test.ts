@@ -1,3 +1,4 @@
+import { withEnv } from "../lib/env"
 import { describe, expect } from "bun:test"
 import { Effect, Layer } from "effect"
 import { eq } from "drizzle-orm"
@@ -109,3 +110,5 @@ describe("shouldAutoDistill × memory write switch", () => {
     ),
   )
 })
+
+withEnv({ MIMOCODE_ENABLE_MEMORY: "1" })

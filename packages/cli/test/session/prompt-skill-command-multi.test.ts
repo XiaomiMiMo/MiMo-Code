@@ -438,6 +438,10 @@ describe("skill command with additional mentions", () => {
       ),
     30_000,
   )
+})
+
+describe("skill catalog inheritance with memory enabled", () => {
+  withEnv({ MIMOCODE_ENABLE_MEMORY: "1" })
 
   // [TP-R14-07] A full-context checkpoint writer reuses the frozen parent prefix.
   // Its own task reminder is a child-only suffix and must not trigger a second catalog.
@@ -491,7 +495,9 @@ describe("skill command with additional mentions", () => {
       ),
     30_000,
   )
+})
 
+describe("skill command visibility and invocation", () => {
   it.live(
     "does not catalog or auto-load skills denied by session permission",
     () =>

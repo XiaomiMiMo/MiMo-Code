@@ -61,10 +61,8 @@ async function bash(dir: string, command: string) {
   return await Instance.provide({
     directory: dir,
     fn: async () => {
-      // init() has to run INSIDE the Instance context: bashDescription() reads
-      // Instance.directory while assembling the tool description.
       const tool = await init()
-      const result = await Effect.runPromise(tool.execute({ command, description: "conflict probe" }, ctx))
+      const result = await Effect.runPromise(tool.execute({ command }, ctx))
       return result.output
     },
   })

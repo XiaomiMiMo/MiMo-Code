@@ -1,5 +1,5 @@
 import z from "zod"
-import { Effect } from "effect"
+import { Effect, Stream } from "effect"
 import { HttpClient, HttpClientRequest } from "effect/unstable/http"
 import * as Tool from "./tool"
 import TurndownService from "turndown"
@@ -11,31 +11,64 @@ const MAX_RESPONSE_SIZE = 5 * 1024 * 1024 // 5MB
 const DEFAULT_TIMEOUT = 30 * 1000 // 30 seconds
 const MAX_TIMEOUT = 120 * 1000 // 2 minutes
 
+const DEFAULT_FORMAT = "markdown"
 const parameters = z.object({
-  url: z.string().describe("The URL to fetch content from"),
-  format: z
-    .enum(["text", "markdown", "html"])
-    .default("markdown")
-    .describe("The format to return the content in (text, markdown, or html). Defaults to markdown."),
-  timeout: z.number().describe("Optional timeout in seconds (max 120)").optional(),
+  url: z.string(),
+  format: z.enum(["text", "markdown", "html"]).optional().meta({ default: DEFAULT_FORMAT }),
+  timeout: z.number().optional(),
 })
 
 export const WebFetchTool = Tool.define(
   "webfetch",
   Effect.gen(function* () {
     const http = yield* HttpClient.HttpClient
-    const httpOk = HttpClient.filterStatusOk(http)
+    const httpOk = HttpClient.withScope(HttpClient.filterStatusOk(http))
+    const download = (request: HttpClientRequest.HttpClientRequest) =>
+      Effect.scoped(
+        Effect.gen(function* () {
+          const response = yield* httpOk.execute(request)
+          const source = "source" in response ? response.source : undefined
+          if (source instanceof Response && source.url && source.url !== request.url) {
+            yield* Effect.promise(() => assertSafeUrl(source.url))
+          }
+
+          const tooLarge = () => Effect.fail(new Error("Response too large (exceeds 5MB limit)"))
+          if (Number(response.headers["content-length"]) > MAX_RESPONSE_SIZE) return yield* tooLarge()
+
+          const contentType = response.headers["content-type"] ?? ""
+          let body = Buffer.alloc(0)
+          let size = 0
+          if (response.status !== 204 && response.status !== 205) {
+            yield* Stream.runForEach(response.stream, (chunk) => {
+              const next = size + chunk.byteLength
+              if (next > MAX_RESPONSE_SIZE) return tooLarge()
+              // Bound storage even when the server sends many tiny chunks.
+              if (next > body.length) {
+                const capacity = Math.min(MAX_RESPONSE_SIZE, Math.max(next, body.length * 2, 8192))
+                const grown = Buffer.allocUnsafe(capacity)
+                body.copy(grown, 0, 0, size)
+                body = grown
+              }
+              body.set(chunk, size)
+              size = next
+              return Effect.void
+            })
+          }
+          return { body: body.subarray(0, size), contentType }
+        }),
+      )
 
     return {
       description: DESCRIPTION,
       parameters,
-      execute: (params: z.infer<typeof parameters>, ctx: Tool.Context) =>
+      execute: (params: z.input<typeof parameters>, ctx: Tool.Context) =>
         Effect.gen(function* () {
           if (!params.url.startsWith("http://") && !params.url.startsWith("https://")) {
             throw new Error("URL must start with http:// or https://")
           }
 
           yield* Effect.promise(() => assertSafeUrl(params.url))
+          const format = params.format ?? DEFAULT_FORMAT
 
           yield* ctx.ask({
             permission: "webfetch",
@@ -43,7 +76,7 @@ export const WebFetchTool = Tool.define(
             always: ["*"],
             metadata: {
               url: params.url,
-              format: params.format,
+              format,
               timeout: params.timeout,
             },
           })
@@ -52,7 +85,7 @@ export const WebFetchTool = Tool.define(
 
           // Build Accept header based on requested format with q parameters for fallbacks
           let acceptHeader = "*/*"
-          switch (params.format) {
+          switch (format) {
             case "markdown":
               acceptHeader = "text/markdown;q=1.0, text/x-markdown;q=0.9, text/plain;q=0.8, text/html;q=0.7, */*;q=0.1"
               break
@@ -77,14 +110,15 @@ export const WebFetchTool = Tool.define(
           const request = HttpClientRequest.get(params.url).pipe(HttpClientRequest.setHeaders(headers))
 
           // Retry with honest UA if blocked by Cloudflare bot detection (TLS fingerprint mismatch)
-          const response = yield* httpOk.execute(request).pipe(
+          const { body, contentType } = yield* download(request).pipe(
             Effect.catchIf(
               (err) =>
+                "reason" in err &&
                 err.reason._tag === "StatusCodeError" &&
                 err.reason.response.status === 403 &&
                 err.reason.response.headers["cf-mitigated"] === "challenge",
               () =>
-                httpOk.execute(
+                download(
                   HttpClientRequest.get(params.url).pipe(
                     HttpClientRequest.setHeaders({ ...headers, "User-Agent": "mimocode" }),
                   ),
@@ -93,29 +127,11 @@ export const WebFetchTool = Tool.define(
             Effect.timeoutOrElse({ duration: timeout, orElse: () => Effect.die(new Error("Request timed out")) }),
           )
 
-          // Block SSRF via redirect: if the response was redirected, validate final URL
-          const source = (response as any).source as Response | undefined
-          if (source?.url && source.url !== params.url) {
-            yield* Effect.promise(() => assertSafeUrl(source.url))
-          }
-
-          // Check content length
-          const contentLength = response.headers["content-length"]
-          if (contentLength && parseInt(contentLength) > MAX_RESPONSE_SIZE) {
-            throw new Error("Response too large (exceeds 5MB limit)")
-          }
-
-          const arrayBuffer = yield* response.arrayBuffer
-          if (arrayBuffer.byteLength > MAX_RESPONSE_SIZE) {
-            throw new Error("Response too large (exceeds 5MB limit)")
-          }
-
-          const contentType = response.headers["content-type"] || ""
           const mime = contentType.split(";")[0]?.trim().toLowerCase() || ""
           const title = `${params.url} (${contentType})`
 
           if (isImageAttachment(mime)) {
-            const base64Content = Buffer.from(arrayBuffer).toString("base64")
+            const base64Content = body.toString("base64")
             return {
               title,
               output: "Image fetched successfully",
@@ -130,10 +146,10 @@ export const WebFetchTool = Tool.define(
             }
           }
 
-          const content = new TextDecoder().decode(arrayBuffer)
+          const content = new TextDecoder().decode(body)
 
           // Handle content based on requested format and actual content type
-          switch (params.format) {
+          switch (format) {
             case "markdown":
               if (contentType.includes("text/html")) {
                 const markdown = convertHTMLToMarkdown(content)

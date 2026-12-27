@@ -79,9 +79,9 @@ export const layer = Layer.effect(
             [
               `<vision-capability>`,
               `The current model cannot interpret images.`,
-              `For visual analysis, switch to a model that supports image input or delegate to a vision-capable subagent. Pass the image file path so the subagent can \`read_image\` it.`,
+              `For visual analysis, switch to a model that supports image input or delegate to a vision-capable subagent if available. Pass the image file path so the subagent can \`read_image\` it.`,
               visionModels.length
-                ? `Configured vision candidates: ${visionModels.join(", ")}. See \`actor models --vision\` for the full list.`
+                ? `Configured vision candidates: ${visionModels.join(", ")}. If the actor tool is available, see \`actor models --vision\` for the full list.`
                 : `Configure a vision-capable model if needed.`,
               `Use OCR if you only need the text, or \`hexdump -C <path>\` to inspect the raw bytes.`,
             ].join("\n"),

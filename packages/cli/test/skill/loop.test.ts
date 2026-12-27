@@ -13,7 +13,7 @@ withEnv({
   MIMOCODE_ENABLE_CLAUDE_CODE_SKILLS: undefined,
   MIMOCODE_ENABLE_CODEX_SKILLS: undefined,
   MIMOCODE_ENABLE_OPENCODE_SKILLS: undefined,
-  MIMOCODE_DISABLE_BUILTIN_SKILLS: undefined,
+  MIMOCODE_DISABLE_BUILTIN_SKILLS: "false",
 })
 
 const it = testEffect(Layer.mergeAll(Skill.defaultLayer, CrossSpawnSpawner.defaultLayer))

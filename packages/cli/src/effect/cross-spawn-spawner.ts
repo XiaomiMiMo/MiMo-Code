@@ -93,6 +93,12 @@ const toPlatformError = (
   })
 }
 
+export class ProcessSignalError extends Error {
+  constructor(readonly signal: NodeJS.Signals) {
+    super(`Process interrupted due to receipt of signal: '${signal}'`)
+  }
+}
+
 type ExitSignal = Deferred.Deferred<readonly [code: number | null, signal: NodeJS.Signals | null]>
 
 export const make = Effect.gen(function* () {
@@ -421,7 +427,7 @@ export const make = Effect.gen(function* () {
               return Effect.fail(
                 toPlatformError(
                   "exitCode",
-                  new Error(`Process interrupted due to receipt of signal: '${signal}'`),
+                  signal ? new ProcessSignalError(signal) : new Error("Process exited without a status"),
                   command,
                 ),
               )

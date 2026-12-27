@@ -886,6 +886,9 @@ export const layer: Layer.Layer<Service, never, Bus.Service | Storage.Service | 
         }
         const current = row ? MessageV2.ToolPart.parse({ ...row.data, id: row.id, messageID: row.message_id, sessionID: row.session_id }) : undefined
         const next = update(current)
+        // Completion, stream replay and cleanup may all observe the same terminal part.
+        // Returning the original object signals that no update should be published.
+        if (next === current) return current
         if (!next) return
         if (next.id !== input.partID || next.sessionID !== input.sessionID || next.messageID !== input.messageID ||
           (current && current.callID !== next.callID)) throw new Error("Tool part identity changed")

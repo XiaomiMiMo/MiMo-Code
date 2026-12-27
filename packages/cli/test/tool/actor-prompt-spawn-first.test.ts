@@ -35,23 +35,12 @@ describe("actor tool prompt steers to spawn first", () => {
         expect(firstSpawn).toBeGreaterThanOrEqual(0)
         expect(firstSpawn).toBeLessThan(firstRun)
       })
-
-      test("uses spawn for the majority of examples", () => {
-        const spawnUses = prompt.match(/\bspawn\b/gi)?.length ?? 0
-        const runUses = prompt.match(/\brun\b/gi)?.length ?? 0
-        expect(spawnUses).toBeGreaterThan(runUses)
-      })
     })
   }
 
-  test("actor.txt keeps at most one run example, labelled as the exception", () => {
-    const examples = ACTOR_DESCRIPTION.slice(ACTOR_DESCRIPTION.indexOf("## Examples"))
-    expect(examples.length).toBeGreaterThan(0)
-    const runExamples = examples.match(/"action":"run"/g)?.length ?? 0
-    expect(runExamples).toBeLessThanOrEqual(1)
-    if (runExamples === 1) expect(examples).toMatch(/EXCEPTION/)
-    const spawnExamples = examples.match(/"action":"spawn"/g)?.length ?? 0
-    expect(spawnExamples).toBeGreaterThanOrEqual(3)
+  test("specifies the operation wrapper and ID source without sample calls", () => {
+    expect(ACTOR_DESCRIPTION).toContain("Wrap each action in an `operation` object")
+    expect(ACTOR_DESCRIPTION).toContain("Always use IDs returned by previous calls")
+    expect(ACTOR_DESCRIPTION).not.toMatch(/^## Examples|"operation"\s*:/m)
   })
-
 })

@@ -36,7 +36,7 @@ describe("/rebuild command", () => {
     expect(promptSrc).toContain("const rebuildFromCheckpoint = Effect.fn")
     expect(promptSrc).toContain("const rebuildEnsuringCheckpoint = Effect.fn")
     expect(promptSrc).toMatch(
-      /if\s*\(input\.command === Command\.Default\.REBUILD\)[\s\S]*?rebuildEnsuringCheckpoint\(/,
+      /if\s*\(Flag\.MIMOCODE_ENABLE_MEMORY && input\.command === Command\.Default\.REBUILD\)[\s\S]*?rebuildEnsuringCheckpoint\(/,
     )
     // (c) all three outcomes surfaced to the user
     expect(promptSrc).toContain("Context rebuilt from the latest checkpoint")

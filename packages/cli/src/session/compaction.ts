@@ -240,7 +240,7 @@ function isSyntheticOnlyUser(message: MessageV2.WithParts) {
 export function buildSummaryMessage(summary: string, trigger: CompactionTrigger, hasTail: boolean) {
   return [
     `<conversation-summary trigger="${trigger}">`,
-    "Earlier messages (including prior user prompts and inline attachments) have been compacted into the summary below. If you need exact earlier details or attachments, inspect session history with the `history` tool or read files by path.",
+    "Earlier messages (including prior user prompts and inline attachments) have been compacted into the summary below. If you need exact earlier details or attachments, read files by path or use the `history` tool if available.",
     hasTail
       ? "Complete API rounds that arrived while compaction was running follow this summary."
       : "No additional API rounds arrived while compaction was running.",
@@ -653,7 +653,7 @@ export const layer: Layer.Layer<
           })
           const text =
             (input.overflow
-              ? "The previous request exceeded the provider's context limit and the conversation was compacted. If you need to inspect user-provided files or media mentioned in the summary, read them by path or via the `history` tool; if an attachment is still too large to process, explain that to the user.\n\n"
+              ? "The previous request exceeded the provider's context limit and the conversation was compacted. If you need to inspect user-provided files or media mentioned in the summary, read them by path or use the `history` tool if available; if an attachment is still too large to process, explain that to the user.\n\n"
               : "") +
             "Continue if you have next steps, or stop and ask for clarification if you are unsure how to proceed."
           yield* session.updatePart({

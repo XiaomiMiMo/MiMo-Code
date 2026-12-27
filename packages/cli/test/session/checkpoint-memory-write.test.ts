@@ -1,3 +1,4 @@
+import { withEnv } from "../lib/env"
 import { describe, expect } from "bun:test"
 import { Deferred, Effect, Layer } from "effect"
 import * as fs from "fs/promises"
@@ -263,3 +264,5 @@ describe("the memory write switch leaves the READ path intact", () => {
     ),
   )
 })
+
+withEnv({ MIMOCODE_ENABLE_MEMORY: "1" })

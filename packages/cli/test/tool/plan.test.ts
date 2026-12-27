@@ -11,6 +11,9 @@ import { Truncate } from "../../src/tool"
 import { PlanExitTool } from "../../src/tool/plan"
 import { provideTmpdirInstance } from "../fixture/fixture"
 import { testEffect } from "../lib/effect"
+import { withEnv } from "../lib/env"
+
+withEnv({ MIMOCODE_ENABLE_PLAN_MODE: "1" })
 
 afterEach(async () => {
   await Instance.disposeAll()
@@ -68,6 +71,26 @@ describe("tool.plan", () => {
         expect(yield* question.list()).toEqual([])
         expect(yield* sessions.messages({ sessionID: info.id })).toEqual([])
       }).pipe(Effect.timeout("5 seconds")),
+    ),
+  )
+
+  it.live("approval adds a build turn for the approved plan", () =>
+    provideTmpdirInstance(
+      () =>
+        Effect.gen(function* () {
+          const sessions = yield* Session.Service
+          const question = yield* Question.Service
+          const info = yield* sessions.create({ title: "Test" })
+          const tool = yield* (yield* PlanExitTool).init()
+          const fiber = yield* tool.execute({}, ctx(info.id, "plan")).pipe(Effect.forkScoped)
+          const item = yield* pending(question)
+          yield* question.reply({ requestID: item.id, answers: [["Yes"]] })
+          expect((yield* Fiber.join(fiber)).metadata.switched).toBe(true)
+          const messages = yield* sessions.messages({ sessionID: info.id })
+          expect(messages).toHaveLength(1)
+          expect(messages[0].info).toMatchObject({ role: "user", agent: "build" })
+        }),
+      { config: { model: "test/model" } },
     ),
   )
 

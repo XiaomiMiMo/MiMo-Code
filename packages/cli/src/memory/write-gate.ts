@@ -1,3 +1,5 @@
+import { Flag } from "@/flag/flag"
+
 /**
  * Single read point for the memory write switch.
  *
@@ -20,7 +22,7 @@ export type MemoryWriteConfig = {
 /**
  * Whether NEW memory may be written. Reading is never affected by this switch.
  *
- * Default ENABLED — an absent config, an absent `memory` section, an absent
+ * With MIMOCODE_ENABLE_MEMORY set, default ENABLED — an absent config, an absent `memory` section, an absent
  * field, and an explicit `false` all mean writes proceed, so upgrading without
  * touching config keeps today's behavior.
  *
@@ -29,5 +31,5 @@ export type MemoryWriteConfig = {
  * killing memory writes.
  */
 export function isMemoryWriteEnabled(cfg: MemoryWriteConfig | undefined): boolean {
-  return cfg?.memory?.disable_write !== true
+  return Flag.MIMOCODE_ENABLE_MEMORY && cfg?.memory?.disable_write !== true
 }

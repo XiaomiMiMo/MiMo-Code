@@ -50,17 +50,7 @@ test("*: deny with no edit/write rule — write disabled (wildcard-match)", () =
   expect(disabled.has("edit")).toBe(true)
 })
 
-test("plan_exit is not disabled under default *: allow", () => {
+test("an explicit deny overrides wildcard allow only for the named tool", () => {
   const rs = ruleset({ "*": "allow", question: "deny" })
-  const disabled = Permission.disabled(["plan_exit", "question", "bash"], rs)
-  expect(disabled.has("plan_exit")).toBe(false)
-  expect(disabled.has("question")).toBe(true)
-  expect(disabled.has("bash")).toBe(false)
-})
-
-test("plan_exit disabled only by explicit deny", () => {
-  const rs = ruleset({ "*": "allow", plan_exit: "deny" })
-  const disabled = Permission.disabled(["plan_exit", "bash"], rs)
-  expect(disabled.has("plan_exit")).toBe(true)
-  expect(disabled.has("bash")).toBe(false)
+  expect([...Permission.disabled(["history", "question", "bash"], rs)]).toEqual(["question"])
 })

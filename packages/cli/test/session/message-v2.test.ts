@@ -297,6 +297,33 @@ function basePart(messageID: string, id: string) {
 }
 
 describe("session.message-v2.toModelMessage", () => {
+  test("only Bash observations with a known exit code get a metadata footer, once per replay", async () => {
+    const clipped = "Warning: truncated output\n\nFull output saved to: /tmp/example"
+    const cases = [
+      { tool: "bash", output: clipped, metadata: { exit: 7, truncated: true }, expected: clipped + "\n\nTool metadata: {'returncode': 7}" },
+      { tool: "bash", output: "(no output)", metadata: { exit: 0 }, expected: "(no output)\n\nTool metadata: {'returncode': 0}" },
+      { tool: "bash", output: "partial", metadata: { exit: null }, expected: "partial" },
+      { tool: "read", output: "text", metadata: { exit: 1 }, expected: "text" },
+    ]
+    const input: MessageV2.WithParts[] = [{
+      info: assistantInfo("a", "u"),
+      parts: cases.map(({ tool, output, metadata }, i) => ({
+        ...basePart("a", `part-${i}`),
+        type: "tool",
+        tool,
+        callID: `call-${i}`,
+        state: { status: "completed", title: tool, input: {}, output, metadata, time: { start: 0, end: 1 } },
+      })),
+    }]
+    for (const target of [model, openAICompatibleModel]) {
+      const messages = await MessageV2.toModelMessages(input, target)
+      const results = messages.flatMap((message) => message.role === "tool" ? message.content : [])
+      expect(results.map((part) => part.type === "tool-result" && part.output)).toEqual(
+        cases.map(({ expected }) => ({ type: "text", value: expected })),
+      )
+    }
+  })
+
   test("local binary and structured text references become paths instead of uploads", async () => {
     for (const mime of ["application/x-apple-diskimage", "application/vnd.openxmlformats-officedocument.wordprocessingml.document", "application/octet-stream", "text/csv", "application/json"]) {
       const messages = await MessageV2.toModelMessages([{ info: userInfo("local-file"), parts: [{ ...basePart("local-file", "binary"), type: "file", filename: "fixture file", mime, url: "file:///fixture/local%20file" }] }], model)

@@ -33,7 +33,9 @@ Memory files live under `~/.local/share/mimocode/memory/`:
 - `MIMOCODE_PURE` — run without external plugins (same as `mimo --pure`). Does **not** change models or Claude Code inheritance.
 - `MIMOCODE_DISABLE_LOG_ROTATION` — keep a single growing log file instead of rotating.
 - `MIMOCODE_TEXT_TOOL_CALL_RETRY_LIMIT` — retries when a model emits a tool call as prose markup instead of a structured call (default 2).
-- `MIMOCODE_EXPERIMENTAL_CRON` — scheduled prompts (cron/loop); **on by default**. `MIMOCODE_DISABLE_CRON` kills it at runtime. Tune loop keepalive with `MIMOCODE_LOOP_KEEPALIVE_BUDGET` (default 1) and `MIMOCODE_LOOP_KEEPALIVE_DELAY_S` (default 1200).
+- `MIMOCODE_ENABLE_HISTORY_TOOL=true` enables the `history` tool for searching past conversations.
+- `MIMOCODE_ENABLE_MEMORY_TOOL=true` enables the `memory` tool for searching saved memories. Both search tools are off by default. Storage is independent of these settings.
+- `MIMOCODE_EXPERIMENTAL_CRON=true` — scheduled prompts (cron/loop); **off by default**. `MIMOCODE_DISABLE_CRON` kills it at runtime. Tune loop keepalive with `MIMOCODE_LOOP_KEEPALIVE_BUDGET` (default 1) and `MIMOCODE_LOOP_KEEPALIVE_DELAY_S` (default 1200).
 - `MIMOCODE_EXPERIMENTAL_TOKEN_EFFICIENCY_HEURISTIC` — shape-based compaction of bash output to save tokens; off by default.
 - `MIMOCODE_MIMO_ONLY` — pure-MiMo mode: don't inherit Claude Code settings (CLAUDE.md, `~/.claude/CLAUDE.md`), don't read provider API keys from env, fall back to the mimo-auto model.
 - **External skill roots** — default load surface is `.mimocode` + open-standard `.agents`. Brand roots are opt-in: `MIMOCODE_ENABLE_CLAUDE_CODE_SKILLS`, `MIMOCODE_ENABLE_CODEX_SKILLS`, `MIMOCODE_ENABLE_OPENCODE_SKILLS`. Turn agents off with `MIMOCODE_DISABLE_AGENTS_SKILLS`. External scans skip dotted path segments under `skills/`.
@@ -148,6 +150,8 @@ The trigger is the model's prompt capacity (`limit.input` when the provider publ
 | Key | Purpose |
 |-----|---------|
 | `experimental.maxMode` | `max` agent runs N parallel reasoning candidates, judge picks winner (`candidates`, default 5) |
+| `experimental.enable_task_tool` | Expose persistent task management to the model (default off). Checkpoints still read existing tasks. |
+| `experimental.enable_actor_tool` | Enable autonomous delegation (default off). Explicit `@agent` requests and workflow execution remain available. |
 | `experimental.batch_tool` | Enable the batch tool |
 | `experimental.predict_next_prompt` | Inline ghost-text next-prompt prediction (default on) |
 | `experimental.continue_loop_on_deny` | Keep looping when a tool call is denied |

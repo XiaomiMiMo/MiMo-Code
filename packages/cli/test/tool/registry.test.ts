@@ -8,11 +8,15 @@ import { Instance } from "../../src/project/instance"
 import * as CrossSpawnSpawner from "../../src/effect/cross-spawn-spawner"
 import { ToolRegistry } from "../../src/tool"
 import { provideTmpdirInstance } from "../fixture/fixture"
+import { Agent } from "../../src/agent/agent"
+import { withEnv } from "../lib/env"
 import { testEffect } from "../lib/effect"
+
+withEnv({ MIMOCODE_ENABLE_PLAN_MODE: undefined })
 
 const node = CrossSpawnSpawner.defaultLayer
 
-const it = testEffect(Layer.mergeAll(ToolRegistry.defaultLayer, node))
+const it = testEffect(Layer.mergeAll(ToolRegistry.defaultLayer, Agent.defaultLayer, node))
 
 afterEach(async () => {
   await Instance.disposeAll()
@@ -60,13 +64,27 @@ describe("tool.registry", () => {
     }
   }
 
-  it.live("todowrite tool is not registered; task is", () =>
+  it.live("plan overrides cannot re-enable the disabled mode", () =>
+    provideTmpdirInstance(
+      () =>
+        Effect.gen(function* () {
+          expect(yield* (yield* Agent.Service).get("plan")).toBeUndefined()
+          expect(yield* (yield* ToolRegistry.Service).ids()).not.toContain("plan_exit")
+        }),
+      { config: { agent: { plan: { color: "primary" } } } },
+    ),
+  )
+
+  it.live("registers task and excludes plan mode and retired tools by default", () =>
     provideTmpdirInstance(() =>
       Effect.gen(function* () {
         const registry = yield* ToolRegistry.Service
         const ids = yield* registry.ids()
-        expect(ids).not.toContain("todowrite")
-        expect(ids).not.toContain("todo")
+        const agents = yield* Agent.Service
+        expect(yield* agents.get("plan")).toBeUndefined()
+        for (const id of ["todowrite", "todo", "plan_enter", "plan_exit", "notebook_edit"]) {
+          expect(ids).not.toContain(id)
+        }
         expect(ids).toContain("task")
       }),
     ),

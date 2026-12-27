@@ -133,7 +133,7 @@ describe("forkQuery (backing the /:sessionID/ask route)", () => {
         expect(forkActor).toBeDefined()
         const forkTools = forkActor!.tools
         expect(forkTools).toEqual(["read", "grep", "glob"])
-        for (const banned of ["write", "edit", "bash", "apply_patch", "notebook_edit"]) {
+        for (const banned of ["write", "edit", "bash", "apply_patch"]) {
           expect(forkTools).not.toContain(banned)
         }
       }),

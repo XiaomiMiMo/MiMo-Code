@@ -1,3 +1,4 @@
+import { withEnv } from "../lib/env"
 import { afterEach, describe, expect, test } from "bun:test"
 import { Deferred, Effect, Layer } from "effect"
 import * as fs from "fs/promises"
@@ -316,7 +317,47 @@ async function seedFinishedAssistant(sessionID: SessionID, parentID: MessageID, 
 // MessageV2.filterCompacted breaks at, so every pre-boundary message is dropped
 // with no summary at all. Degrading is therefore a real loss, not a cheaper
 // summary.
+describe("Auto context overflow with memory off", () => {
+  withEnv({ MIMOCODE_ENABLE_MEMORY: undefined, MIMOCODE_DISABLE_CHECKPOINT: undefined })
+
+  test("compacts automatically without creating a checkpoint or showing a checkpoint warning", async () => {
+    const llm = startLLM("post-compaction-reply")
+    try {
+      await using tmp = await tmpdir({
+        git: true,
+        init: (dir) => Bun.write(path.join(dir, "mimocode.json"), mimocodeConfig(llm.origin)),
+      })
+      await Instance.provide({
+        directory: tmp.path,
+        fn: () =>
+          run(
+            Effect.gen(function* () {
+              const prompt = yield* SessionPrompt.Service
+              const sessions = yield* Session.Service
+              const session = yield* sessions.create({ title: "memory off" })
+              const first = yield* Effect.promise(() => seedUserMessage(session.id, "earlier question"))
+              yield* Effect.promise(() => seedFinishedAssistant(session.id, first.id, 50_000))
+              yield* prompt.prompt({
+                sessionID: session.id,
+                parts: [{ type: "text", text: "next question" }],
+                agent: "build",
+              })
+              const parts = (yield* sessions.messages({ sessionID: session.id })).flatMap((m) => m.parts)
+              expect(parts.some((p) => p.type === "compaction" && p.projection?.trigger === "automatic")).toBe(true)
+              expect(parts.some((p) => p.type === "checkpoint")).toBe(false)
+              expect(parts.some((p) => p.type === "text" && p.text.includes("Checkpointing is off"))).toBe(false)
+              expect(yield* Effect.promise(() => Bun.file(checkpointPath(session.id)).exists())).toBe(false)
+            }),
+          ),
+      })
+    } finally {
+      await llm.stop()
+    }
+  }, 20_000)
+})
+
 describe("Auto context overflow: write a checkpoint before degrading to compaction", () => {
+  withEnv({ MIMOCODE_ENABLE_MEMORY: "1" })
   test(
     "checkpoint disabled + empty compaction summary restores the original context",
     async () => {

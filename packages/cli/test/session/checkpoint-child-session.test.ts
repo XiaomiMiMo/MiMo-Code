@@ -1,3 +1,4 @@
+import { withEnv } from "../lib/env"
 import { describe, expect } from "bun:test"
 import fs from "fs/promises"
 import path from "path"
@@ -559,3 +560,5 @@ describe("checkpoint writer child-session isolation", () => {
   )
 
 })
+
+withEnv({ MIMOCODE_ENABLE_MEMORY: "1" })

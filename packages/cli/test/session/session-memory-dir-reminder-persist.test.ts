@@ -1,3 +1,4 @@
+import { withEnv } from "../lib/env"
 import path from "path"
 import { describe, expect, test } from "bun:test"
 import { Effect, Layer } from "effect"
@@ -57,9 +58,10 @@ function chatToolCall(name: string, args: object) {
 
 // runLoop reloads msgs every step; the reminder must be persisted once on the
 // window's first user message, so later steps and turns leave history alone.
-describe("session.prompt memory paths reminder", () => {
+describe.each([false, true])("session.prompt memory enabled=%s", (enabled) => {
+  withEnv({ MIMOCODE_ENABLE_MEMORY: enabled ? "1" : undefined })
   test(
-    "multi-step turn plus a second turn persist exactly one reminder on the first user message",
+    "multi-step turns respect the memory setting in storage and outgoing prompts",
     async () => {
       const bodies: string[] = []
       const server = Bun.serve({
@@ -111,13 +113,14 @@ describe("session.prompt memory paths reminder", () => {
                 const reminders = users.map(
                   (m) => m.parts.filter((p) => p.type === "text" && p.synthetic === true && p.text.includes(marker)).length,
                 )
-                expect(reminders).toEqual([1, 0])
+                expect(reminders).toEqual([enabled ? 1 : 0, 0])
                 const projectLine = `- Project memory: ${memoryPath(Instance.current.project.id)}`
-                expect(users[0].parts.some((p) => p.type === "text" && p.text.includes(projectLine))).toBe(true)
+                expect(users[0].parts.some((p) => p.type === "text" && p.text.includes(projectLine))).toBe(enabled)
                 expect(bodies).toHaveLength(3)
                 for (const body of bodies) {
-                  expect(body).toContain(JSON.stringify(marker).slice(1, -1))
-                  expect(body).toContain(JSON.stringify(projectLine).slice(1, -1))
+                  expect(body.includes("# Memory system")).toBe(enabled)
+                  expect(body.includes(JSON.stringify(marker).slice(1, -1))).toBe(enabled)
+                  expect(body.includes(JSON.stringify(projectLine).slice(1, -1))).toBe(enabled)
                 }
               }),
             ),

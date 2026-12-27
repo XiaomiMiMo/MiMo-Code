@@ -18,7 +18,7 @@ const WRITE_SANDBOXED_AGENTS: ReadonlySet<string> = new Set(["dream", "distill"]
  * tools all funnel through the gate. `bash` is NOT covered here (a separate,
  * prompt-level discipline), matching the "trust the model, permission layer is
  * a backstop" stance — this closes the biggest tool-mediated gap: arbitrary
- * source-file writes via write/edit/apply_patch/notebook_edit.
+ * source-file writes via write/edit/apply_patch.
  */
 export function assertAgentWriteSandbox(input: {
   target: string

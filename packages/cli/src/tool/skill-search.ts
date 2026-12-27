@@ -9,11 +9,7 @@ import * as Tool from "./tool"
 import { renderSkillContent } from "./skill-content"
 
 const Parameters = z.object({
-  query: z
-    .string()
-    .describe(
-      "Rewritten skill query containing the action, input, desired output, and audience when those details are available.",
-    ),
+  query: z.string(),
 })
 
 export const SkillSearchTool = Tool.define(

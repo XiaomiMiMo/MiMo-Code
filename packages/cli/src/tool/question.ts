@@ -5,7 +5,7 @@ import { Question } from "../question"
 import DESCRIPTION from "./question.txt"
 
 const parameters = z.object({
-  questions: z.array(Question.Prompt.zod).describe("Questions to ask"),
+  questions: z.array(Question.Prompt.zod).min(1),
 })
 
 type Metadata = {

@@ -38,6 +38,7 @@ const it = testEffect(
 )
 
 const config = (url: string) => ({
+  experimental: { enable_actor_tool: true },
   enabled_providers: ["alibaba"],
   provider: { alibaba: { options: { apiKey: "test-key", baseURL: url } } },
   agent: { build: { model: "alibaba/qwen-plus" } },

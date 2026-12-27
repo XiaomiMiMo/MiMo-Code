@@ -1,6 +1,6 @@
 Request to exit plan mode and switch to build agent for implementation.
 
-This tool is always present regardless of current mode. It is only effective in plan mode — calling it from any other mode will return an error.
+Only call this tool in plan mode. Switching to build requires user approval.
 
 Call this tool:
 - After you have written a complete plan to the plan file

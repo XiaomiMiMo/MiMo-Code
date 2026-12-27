@@ -6,18 +6,10 @@ import type { Info } from "./agent"
  */
 export const SYSTEM_SPAWNED_AGENT_TYPES: ReadonlySet<string> = new Set(["checkpoint-writer", "dream", "distill"])
 
-/** Whether the `actor` tool is in an agent's schema: subagents don't get it,
- *  because they must not spawn further subagents, and neither does an agent whose
- *  toolAllowlist omits it (dream/distill). Read by ToolRegistry.available, which
- *  applies the mask. Accepts undefined because
- *  `Agent.Service.get` is typed `Info` but returns `agents[name]`, which is absent
- *  for a name no longer in config; an unresolvable agent keeps the tool, matching
- *  prior behavior.
- */
-export function hasActorTool(agent: Pick<Info, "name" | "mode" | "toolAllowlist"> | undefined) {
-  if (!agent) return true
-  if (agent.toolAllowlist && !agent.toolAllowlist.includes("actor")) return false
-  return agent.mode !== "subagent" || SYSTEM_SPAWNED_AGENT_TYPES.has(agent.name)
+/** Forked system actors retain the parent's schema for prefix-cache parity.
+ * Their actual tools are restricted by the runtime whitelist. */
+export function sendOnlyActor(agent: Pick<Info, "name" | "mode">) {
+  return agent.mode === "subagent" && !SYSTEM_SPAWNED_AGENT_TYPES.has(agent.name)
 }
 
 /** Background actor subagents still have an attached client to answer asks.

@@ -167,6 +167,8 @@ Press `Tab` to switch between primary agents. Build and Plan can switch at any t
 
 ### Persistent Memory
 
+Memory is off by default. Start with `MIMOCODE_ENABLE_MEMORY=1 mimocode` to enable memory search, prompt instructions, indexing and checkpoints. With memory off, context uses ordinary compaction and existing memory files are preserved. The tool flag alone cannot enable memory.
+
 Cross-session memory powered by SQLite FTS5 full-text search:
 
 - **Project memory** (`MEMORY.md`) — persistent project knowledge, rules, and architecture decisions
@@ -174,7 +176,7 @@ Cross-session memory powered by SQLite FTS5 full-text search:
 - **Scratch notes** (`notes.md`) — temporary note area for agents
 - **Task progress** (`tasks/<id>/progress.md`) — per-task logs
 
-Memory is injected automatically when a session resumes, so the agent does not need to relearn project context.
+When enabled, checkpoint rebuilds include project and global memory within the configured token budgets.
 
 ### Intelligent Context Management
 
@@ -254,7 +256,7 @@ MiMoCode ships with three built-in workflows:
 
 Skills are reusable instruction sets that teach agents how to handle specific tasks (e.g. generating PDFs, writing academic papers, searching arXiv). For a new task, MiMoCode searches available skills by exact name, localized alias, and BM25 relevance. High-confidence matches are loaded automatically; uncertain matches are ranked for the agent to assess. In the TUI, type `/` to browse the autocomplete list or invoke a skill directly with `/<skill-name>` — mentioning two or more skills in a single message auto-loads them and injects a multi-skill orchestration plan.
 
-MiMoCode bundles the following builtin skills, enabled by default (set `MIMOCODE_DISABLE_BUILTIN_SKILLS=true` to turn them all off):
+MiMoCode bundles the following builtin skills, disabled by default (set `MIMOCODE_DISABLE_BUILTIN_SKILLS=false` to enable them):
 
 **Development & delivery**
 
@@ -303,7 +305,7 @@ MiMoCode bundles the following builtin skills, enabled by default (set `MIMOCODE
 
 Some skills require task-specific tools described in their instructions.
 
-**Agent-CLI skills (off by default):** `claude-code`, `codex`, and `grok-build` drive the Claude Code, Codex, and Grok Build CLIs from the terminal. They are bundled but not loaded unless you set `MIMOCODE_ENABLE_AGENT_CLI_SKILLS=true`.
+**Agent-CLI skills (off by default):** `claude-code`, `codex`, and `grok-build` drive the Claude Code, Codex, and Grok Build CLIs from the terminal. After enabling builtin skills, also set `MIMOCODE_ENABLE_AGENT_CLI_SKILLS=true`.
 
 **Overriding a builtin skill:** Create a skill with the same `name` under the project (`.mimocode/skills/<name>/SKILL.md`) or personal (for example `~/.config/mimocode/skills/<name>/SKILL.md`) MiMoCode skills directory. Open-standard `.agents/skills/` in the project and `~/.agents/skills/` are compatible discovery roots. User skills discovered later in the scan order override builtins with the same name.
 
@@ -312,7 +314,7 @@ Some skills require task-specific tools described in their instructions.
 
 | Variable | Effect |
 |----------|--------|
-| `MIMOCODE_DISABLE_BUILTIN_SKILLS=true` | Disable all builtin skills |
+| `MIMOCODE_DISABLE_BUILTIN_SKILLS=false` | Enable builtin skills (default off) |
 | `MIMOCODE_DISABLE_OFFICIAL_SKILLS=true` | Disable only the office/media skills: `docx-official`, `pdf-official`, `pptx-official`, `xlsx-official`, `html-to-video-pipeline` |
 | `MIMOCODE_ENABLE_AGENT_CLI_SKILLS=true` | Opt in the agent-CLI skills `claude-code`, `codex`, and `grok-build` (default: off) |
 | `MIMOCODE_DISABLE_SLASH_SKILLS=true` | Hide skills from TUI `/` autocomplete without disabling them |
@@ -328,7 +330,7 @@ Some skills require task-specific tools described in their instructions.
 
 External scans never match dotted path segments under `skills/`.
 
-`MIMOCODE_DISABLE_BUILTIN_SKILLS` and `MIMOCODE_DISABLE_OFFICIAL_SKILLS` remove the corresponding skills from the agent's available skill list entirely — they will not appear in context and cannot be invoked. `MIMOCODE_DISABLE_SLASH_SKILLS` affects only TUI autocomplete; the skills remain available to agents.
+`MIMOCODE_DISABLE_BUILTIN_SKILLS=true` and `MIMOCODE_DISABLE_OFFICIAL_SKILLS=true` remove the corresponding skills from the agent's available skill list entirely — they will not appear in context and cannot be invoked. `MIMOCODE_DISABLE_SLASH_SKILLS` affects only TUI autocomplete; the skills remain available to agents.
 
 </details>
 
@@ -406,6 +408,8 @@ Custom providers must register at least one model in their `models` field to be 
 </details>
 
 ### Dream & Distill
+
+These commands require `MIMOCODE_ENABLE_MEMORY=1`.
 
 - **`/dream`** — scans recent session traces, extracts persistent knowledge into project memory, and removes outdated entries
 - **`/distill`** — discovers repeated manual workflows in recent work and packages high-confidence candidates into reusable skills, subagents, or commands

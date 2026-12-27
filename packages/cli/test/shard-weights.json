@@ -503,7 +503,6 @@
   "test/tool/memory-path-guard.test.ts": 0,
   "test/tool/memory-write-gate.test.ts": 1,
   "test/tool/memory.test.ts": 0.6,
-  "test/tool/notebook-edit.test.ts": 0.3,
   "test/tool/plan-enter-absent.test.ts": 0.3,
   "test/tool/plan.test.ts": 0.8,
   "test/tool/question.test.ts": 0.9,

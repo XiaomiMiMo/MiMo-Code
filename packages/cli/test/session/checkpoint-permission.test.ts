@@ -8,6 +8,7 @@ import { Global } from "../../src/global"
 import { Instance } from "../../src/project/instance"
 import { provideTmpdirInstance } from "../fixture/fixture"
 import { testEffect } from "../lib/effect"
+import { withEnv } from "../lib/env"
 import { askEditUnlessMemory } from "../../src/tool/external-directory"
 import type * as Tool from "../../src/tool/tool"
 import { SYSTEM_SPAWNED_AGENT_TYPES } from "../../src/agent/config"
@@ -42,6 +43,8 @@ function makeRecordingCtx(calls: string[]): Tool.Context {
 }
 
 describe("checkpoint writer permission invariants", () => {
+  withEnv({ MIMOCODE_ENABLE_MEMORY: "1" })
+
   // T13: pure static guard — detects accidental removal during refactors.
   // checkpoint-writer is the writer agent that prompt.ts/processor.ts inject
   // `interactive: false` for; dropping it from the set silently re-enables a

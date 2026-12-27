@@ -331,7 +331,7 @@ const InfoSchema = Schema.Struct({
     Schema.Struct({
       disable_write: Schema.optional(Schema.Boolean).annotate({
         description:
-          "Stop WRITING new memory. Default: false (memory is written). When true, no new memory is produced — session checkpoint.md, project MEMORY.md, notes.md and per-task progress.md are never written, the high-pressure 'save your learnings to memory' nudge is suppressed, and automatic dream/distill runs are skipped. Existing memory stays READABLE on demand: the builtin `memory` search tool keeps working and the files can still be read directly. What does stop is the AUTOMATIC injection — checkpoint rebuild is short-circuited to compaction while writing is off, and the memory dumps that a rebuild would have placed in context are only produced by that rebuild, so nothing is loaded on its own; an agent that wants memory has to search or read for it. Nothing is ever deleted — set it back to false to resume writing on top of the existing files.",
+          "Memory requires MIMOCODE_ENABLE_MEMORY=1. When enabled, disable_write defaults to false. When true, no new memory is produced — session checkpoint.md, project MEMORY.md, notes.md and per-task progress.md are never written, the high-pressure 'save your learnings to memory' nudge is suppressed, and automatic dream/distill runs are skipped. Existing memory stays READABLE on demand: the builtin `memory` search tool keeps working and the files can still be read directly. What does stop is the AUTOMATIC injection — checkpoint rebuild is short-circuited to compaction while writing is off, and the memory dumps that a rebuild would have placed in context are only produced by that rebuild, so nothing is loaded on its own; an agent that wants memory has to search or read for it. Nothing is ever deleted — set it back to false to resume writing on top of the existing files.",
       }),
       cc_index: Schema.optional(Schema.Boolean).annotate({
         description:
@@ -375,6 +375,12 @@ const InfoSchema = Schema.Struct({
   ).annotate({ description: "Voice input provider and model configuration." }),
   experimental: Schema.optional(
     Schema.Struct({
+      enable_task_tool: Schema.optional(Schema.Boolean).annotate({
+        description: "Expose the task tool to models (default off).",
+      }),
+      enable_actor_tool: Schema.optional(Schema.Boolean).annotate({
+        description: "Allow autonomous actor delegation (default on). Explicit @agent requests remain available.",
+      }),
       disable_paste_summary: Schema.optional(Schema.Boolean),
       batch_tool: Schema.optional(Schema.Boolean).annotate({ description: "Enable the batch tool" }),
       openTelemetry: Schema.optional(Schema.Boolean).annotate({

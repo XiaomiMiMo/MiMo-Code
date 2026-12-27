@@ -15,6 +15,7 @@ import { Database } from "../../src/storage"
 import * as CrossSpawnSpawner from "../../src/effect/cross-spawn-spawner"
 import { provideTmpdirInstance } from "../fixture/fixture"
 import { testEffect } from "../lib/effect"
+import { withEnv } from "../lib/env"
 
 afterEach(async () => {
   await Instance.disposeAll()
@@ -40,6 +41,8 @@ const it = testEffect(
 )
 
 describe("renderRebuildContext v3", () => {
+  withEnv({ MIMOCODE_ENABLE_MEMORY: "1" })
+
   it.live("returns empty when no memory or tasks", () =>
     provideTmpdirInstance(
       () =>

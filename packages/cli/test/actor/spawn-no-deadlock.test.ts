@@ -1,3 +1,4 @@
+import path from "node:path"
 import { NodeFileSystem } from "@effect/platform-node"
 import { FetchHttpClient } from "effect/unstable/http"
 import { afterEach, describe, expect } from "bun:test"
@@ -296,7 +297,7 @@ describe("spawn no-deadlock (F56)", () => {
     "checkpoint-writer settles (no hang) when session permission is '*':'ask' and a tool triggers an edit ask",
     () =>
       provideTmpdirServer(
-        Effect.fnUntraced(function* ({ llm }) {
+        Effect.fnUntraced(function* ({ dir, llm }) {
           const actor = yield* Actor.Service
           const session = yield* Session.Service
 
@@ -312,7 +313,7 @@ describe("spawn no-deadlock (F56)", () => {
           // ctx.ask({permission:"edit"}). Under "*":"ask" this would hang for a
           // normal agent; the fix denies it clean. Turn 2: a final text so that
           // if the tool-call path somehow returns control, the loop can end.
-          yield* llm.tool("write", { file_path: "notes.txt", content: "hello" })
+          yield* llm.tool("write", { file_path: path.join(dir, "notes.txt"), content: "hello" })
           yield* llm.text("done")
 
           // context:"none" keeps the test self-contained (no ForkContext capture).

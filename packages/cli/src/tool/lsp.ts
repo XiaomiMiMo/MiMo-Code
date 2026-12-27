@@ -30,10 +30,10 @@ export const LspTool = Tool.define(
     return {
       description: DESCRIPTION,
       parameters: z.object({
-        operation: z.enum(operations).describe("The LSP operation to perform"),
-        file_path: z.string().describe("Path to the file"),
-        line: z.number().int().min(1).describe("The line number (1-based, as shown in editors)"),
-        character: z.number().int().min(1).describe("The character offset (1-based, as shown in editors)"),
+        operation: z.enum(operations),
+        file_path: z.string(),
+        line: z.number().int().min(1),
+        character: z.number().int().min(1),
       }),
       execute: (
         args: { operation: (typeof operations)[number]; file_path: string; line: number; character: number },

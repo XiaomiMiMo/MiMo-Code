@@ -42,7 +42,7 @@ export function supportsMedia(model: Provider.Model | undefined, kind: MediaKind
 }
 
 const parameters = z.object({
-  file_path: z.string().describe("Path to the file"),
+  file_path: z.string(),
 })
 
 function define<ID extends string>(id: ID, kind: MediaKind) {
@@ -88,7 +88,7 @@ function define<ID extends string>(id: ID, kind: MediaKind) {
         }
         return [
           `Cannot read image "${name}" — the current model has no vision support.`,
-          `To inspect the image, switch to a model that supports image input or delegate to a vision-capable subagent. Find candidates with \`actor models --vision\`.`,
+          `To inspect the image, switch to a model that supports image input or delegate to a vision-capable subagent if available. If the actor tool is available, find candidates with \`actor models --vision\`.`,
           `Use OCR if you only need the text, or \`hexdump -C ${filepath}\` to inspect the raw bytes.`,
         ].join("\n")
       }

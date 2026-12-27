@@ -162,6 +162,8 @@ mimo attach http://127.0.0.1:4096
 
 ### 持久化记忆
 
+记忆默认关闭。使用 `MIMOCODE_ENABLE_MEMORY=1 mimocode` 启动可开启记忆搜索、提示词注入、索引和检查点。关闭时使用普通上下文压缩，保留已有记忆文件。单独开启工具开关无法启用记忆。
+
 基于 SQLite FTS5 全文搜索的跨会话记忆：
 
 - **项目记忆** (`MEMORY.md`) — 跨会话持久的项目知识、规则、架构决策
@@ -169,7 +171,7 @@ mimo attach http://127.0.0.1:4096
 - **笔记暂存** (`notes.md`) — Agent 临时记录区
 - **任务进展** (`tasks/<id>/progress.md`) — 逐任务日志
 
-记忆自动在会话恢复时注入上下文，agent 无需重新理解项目背景。
+开启后，从检查点重建上下文时会按配置的 token 预算注入项目记忆和全局记忆。
 
 ### 智能上下文管理
 
@@ -243,7 +245,7 @@ MiMoCode 内置三个 Workflow：
 
 技能（Skill）是可复用的指令集，教会 Agent 如何处理特定任务（如生成 PDF、写学术论文、搜索 arXiv）。面对新任务时，MiMoCode 会按准确名称、本地化别名和 BM25 相关性搜索可用技能；高置信度结果会自动加载，不确定的候选则交由 Agent 判断。在 TUI 中输入 `/` 可以浏览自动补全列表，也可以通过 `/<skill-name>` 直接调用 Skill——一条消息里提到两个及以上技能时会自动加载它们并注入多技能编排计划。
 
-MiMoCode 打包了以下内置技能，默认开启（设置 `MIMOCODE_DISABLE_BUILTIN_SKILLS=true` 可全部关闭）：
+MiMoCode 打包了以下内置技能，默认关闭（设置 `MIMOCODE_DISABLE_BUILTIN_SKILLS=false` 可开启）：
 
 **开发与交付**
 
@@ -292,7 +294,7 @@ MiMoCode 打包了以下内置技能，默认开启（设置 `MIMOCODE_DISABLE_B
 
 部分技能还需要其说明中列出的任务专用工具。
 
-**Agent CLI 技能（默认关闭）：** `claude-code`、`codex` 与 `grok-build` 用于从终端以 CLI 方式驱动 Claude Code、Codex 和 Grok Build。它们随包分发，但只有设置 `MIMOCODE_ENABLE_AGENT_CLI_SKILLS=true` 后才会加载。
+**Agent CLI 技能（默认关闭）：** `claude-code`、`codex` 与 `grok-build` 用于从终端以 CLI 方式驱动 Claude Code、Codex 和 Grok Build。开启内置技能后，还需设置 `MIMOCODE_ENABLE_AGENT_CLI_SKILLS=true` 后才会加载。
 
 **覆盖内置技能：** 在项目的 `.mimocode/skills/<name>/SKILL.md`，或个人技能目录（例如 `~/.config/mimocode/skills/<name>/SKILL.md`）里放同名技能即可。项目 `.agents/skills/` 与 `~/.agents/skills/` 这两处开放标准目录同样会扫到。扫描顺序靠后的用户技能会覆盖同名内置技能。
 
@@ -301,7 +303,7 @@ MiMoCode 打包了以下内置技能，默认开启（设置 `MIMOCODE_DISABLE_B
 
 | 变量 | 效果 |
 |------|------|
-| `MIMOCODE_DISABLE_BUILTIN_SKILLS=true` | 禁用所有内置技能 |
+| `MIMOCODE_DISABLE_BUILTIN_SKILLS=false` | 启用内置技能（默认关闭） |
 | `MIMOCODE_DISABLE_OFFICIAL_SKILLS=true` | 仅禁用办公/媒体类技能：`docx-official`、`pdf-official`、`pptx-official`、`xlsx-official`、`html-to-video-pipeline` |
 | `MIMOCODE_ENABLE_AGENT_CLI_SKILLS=true` | 打开 agent CLI 技能 `claude-code`、`codex`、`grok-build`（默认关） |
 | `MIMOCODE_DISABLE_SLASH_SKILLS=true` | 从 TUI 的 `/` 自动补全中隐藏 Skill，但不禁用它们 |
@@ -317,7 +319,7 @@ MiMoCode 打包了以下内置技能，默认开启（设置 `MIMOCODE_DISABLE_B
 
 外部扫描不匹配 `skills/` 下的点目录段。
 
-`MIMOCODE_DISABLE_BUILTIN_SKILLS` 与 `MIMOCODE_DISABLE_OFFICIAL_SKILLS` 会将对应技能从 Agent 可用技能列表中完全移除——不会出现在上下文中，也无法被调用。`MIMOCODE_DISABLE_SLASH_SKILLS` 仅影响 TUI 自动补全，Skill 对 Agent 仍然可用。
+`MIMOCODE_DISABLE_BUILTIN_SKILLS=true` 与 `MIMOCODE_DISABLE_OFFICIAL_SKILLS=true` 会将对应技能从 Agent 可用技能列表中完全移除——不会出现在上下文中，也无法被调用。`MIMOCODE_DISABLE_SLASH_SKILLS` 仅影响 TUI 自动补全，Skill 对 Agent 仍然可用。
 
 </details>
 
@@ -395,6 +397,8 @@ export PULSE_SERVER=tcp:127.0.0.1:4713
 </details>
 
 ### Dream & Distill
+
+这两个命令需要先设置 `MIMOCODE_ENABLE_MEMORY=1`。
 
 - **`/dream`** — 扫描近期会话轨迹，提取持久知识到项目记忆，清理过时条目
 - **`/distill`** — 发现近期工作中重复的手动工作流，将高置信度候选打包成可复用的 skill、subagent 或 command

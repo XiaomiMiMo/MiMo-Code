@@ -9,6 +9,7 @@ import { tmpdir } from "../fixture/fixture"
 import type { Permission } from "../../src/permission"
 import { SessionID, MessageID } from "../../src/session/schema"
 import { Global } from "../../src/global"
+import { withEnv } from "../lib/env"
 
 const baseCtx: Omit<Tool.Context, "ask"> = {
   sessionID: SessionID.make("ses_test"),
@@ -141,32 +142,6 @@ describe("tool.assertExternalDirectory", () => {
     expect(requests.length).toBe(0)
   })
 
-  test("does NOT ask for paths under the memory root (defers to memory-path-guard)", async () => {
-    const { requests, ctx } = makeCtx()
-
-    const memTarget = path.join(
-      Global.Path.data,
-      "memory",
-      "sessions",
-      "ses_test",
-      "tasks",
-      "T3",
-      "progress.md",
-    )
-
-    await withProjectAndOutside(async ({ project }) => {
-      await Instance.provide({
-        directory: project, // memTarget is OUTSIDE the project dir on purpose
-        fn: async () => {
-          await assertExternalDirectory(ctx, memTarget)
-        },
-      })
-    })
-
-    // memory region is governed by memory-path-guard, not external_directory
-    expect(requests.length).toBe(0)
-  })
-
   test("does NOT ask for paths under an app-managed worktree base", async () => {
     const { requests, ctx } = makeCtx()
 
@@ -293,3 +268,22 @@ describe("tool.assertExternalDirectory", () => {
     })
   }
 })
+
+for (const enabled of [false, true]) {
+  describe(`tool.assertExternalDirectory with memory ${enabled ? "enabled" : "disabled"}`, () => {
+    withEnv({ MIMOCODE_ENABLE_MEMORY: enabled ? "1" : "0" })
+
+    test("only defers to the memory path guard when it is active", async () => {
+      const { requests, ctx } = makeCtx()
+      const target = path.join(Global.Path.data, "memory", "sessions", "ses_test", "tasks", "T3", "progress.md")
+      await withProjectAndOutside(async ({ project }) => {
+        await Instance.provide({
+          directory: project,
+          fn: () => assertExternalDirectory(ctx, target),
+        })
+      })
+      expect(requests).toHaveLength(enabled ? 0 : 1)
+      if (!enabled) expect(requests[0].permission).toBe("external_directory")
+    })
+  })
+}

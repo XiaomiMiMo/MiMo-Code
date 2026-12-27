@@ -7,9 +7,9 @@ import { withCheckpointDescription } from "./checkpoint-description"
 import * as Tool from "./tool"
 
 const parameters = z.object({
-  operation: z.enum(["search"]).default("search").describe("Memory operation to perform"),
-  query: z.string().describe("Search query (BM25 over markdown bodies)"),
-  scope: z.enum(["global", "projects", "sessions", "cc"]).optional().describe("Filter by memory scope"),
+  operation: z.enum(["search"]).default("search"),
+  query: z.string(),
+  scope: z.enum(["global", "projects", "sessions", "cc"]).optional(),
   scope_id: z.string().optional().describe("Filter by scope id (e.g., session id, task id, project id hash)"),
   type: z.string().optional().describe("Filter by memory type (pinned, snapshot, learning, progress, free, ...)"),
   limit: z.number().optional().describe("Max results (default 10)"),

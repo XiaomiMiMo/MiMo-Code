@@ -1,5 +1,6 @@
 import { describe, expect } from "bun:test"
 import { Effect, Fiber, Layer } from "effect"
+import z from "zod"
 import { QuestionTool } from "../../src/tool/question"
 import { Question } from "../../src/question"
 import { SessionID, MessageID } from "../../src/session/schema"
@@ -34,6 +35,20 @@ const pending = Effect.fn("QuestionToolTest.pending")(function* (question: Quest
 })
 
 describe("tool.question", () => {
+  it.live("rejects empty question lists before creating a pending request", () =>
+    provideTmpdirInstance(() =>
+      Effect.gen(function* () {
+        const question = yield* Question.Service
+        const tool = yield* (yield* QuestionTool).init()
+        expect(z.toJSONSchema(tool.parameters).properties?.questions).toMatchObject({ minItems: 1 })
+        expect(tool.parameters.safeParse({ questions: [] }).success).toBe(false)
+        const result = yield* Effect.exit(tool.execute({ questions: [] }, ctx))
+        expect(result._tag).toBe("Failure")
+        expect(yield* question.list()).toEqual([])
+      }),
+    ),
+  )
+
   it.live("should successfully execute with valid question parameters", () =>
     provideTmpdirInstance(() =>
       Effect.gen(function* () {
