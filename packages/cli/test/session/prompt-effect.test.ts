@@ -6013,12 +6013,11 @@ unix(
   30_000,
 )
 
-// skip (was unix-only): flaky timing race — 150ms sleep insufficient on slow CI runners
-it.live.skip(
-  "cancel finalizes interrupted bash tool output through normal truncation",
+unix(
+  "cancel keeps the archived Bash output accessible without claiming completion",
   () =>
     provideTmpdirServer(
-      ({ dir, llm }) =>
+      ({ llm }) =>
         Effect.gen(function* () {
           const prompt = yield* SessionPrompt.Service
           const sessions = yield* Session.Service
@@ -6042,21 +6041,35 @@ it.live.skip(
 
           const run = yield* prompt.loop({ sessionID: chat.id }).pipe(Effect.forkChild)
           yield* llm.wait(1)
-          yield* Effect.sleep(150)
+          yield* Effect.gen(function* () {
+            while (true) {
+              const messages = yield* sessions.messages({ sessionID: chat.id })
+              const tool = toolPart(messages.flatMap((message) => message.parts))
+              if (tool?.state.status === "running" && tool.state.metadata?.output?.includes("03999")) return
+              yield* Effect.sleep(20)
+            }
+          }).pipe(Effect.timeout(10_000))
           yield* prompt.cancel(chat.id)
 
           const exit = yield* Fiber.await(run)
           expect(Exit.isSuccess(exit)).toBe(true)
           if (Exit.isFailure(exit)) return
 
-          const tool = completedTool(exit.value.parts)
+          const tool = errorTool(exit.value.parts)
           if (!tool) return
 
-          expect(tool.state.metadata.truncated).toBe(true)
-          expect(typeof tool.state.metadata.outputPath).toBe("string")
-          expect(tool.state.output).toContain("Warning: truncated output")
-          expect(tool.state.output).toMatch(/Full output saved to:\s+\S+/)
-          expect(tool.state.output).not.toContain("Tool execution aborted")
+          expect(tool.state.metadata).toMatchObject({ interrupted: true, truncated: true })
+          const file = tool.state.metadata?.outputPath
+          if (typeof file !== "string") throw new Error("Missing interrupted Bash log")
+          const log = yield* Effect.promise(() => Bun.file(file).text())
+          expect(log.length).toBe(428_000)
+          expect(log.endsWith("03999\n")).toBe(true)
+          const model = yield* (yield* ProviderSvc.Service).getModel(ref.providerID, ref.modelID)
+          const request = JSON.stringify(yield* MessageV2.toModelMessagesEffect([exit.value], model))
+          expect(request).toContain("03999")
+          expect(request).toContain("Command interrupted")
+          expect(request).toContain(`Partial output saved to: ${file}`)
+          expect(request).not.toContain("'returncode': 0")
         }),
       { git: true, config: providerCfg },
     ),

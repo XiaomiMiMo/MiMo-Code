@@ -3,6 +3,7 @@ import { childProcessEnv } from "@/util/child-process-env"
 import os from "os"
 import { ProcessSignalError } from "@/effect/cross-spawn-spawner"
 import { createWriteStream, existsSync, realpathSync } from "node:fs"
+import { finished as streamFinished } from "node:stream/promises"
 import * as Tool from "./tool"
 import path from "path"
 import DESCRIPTION from "./bash.txt"
@@ -23,7 +24,7 @@ import { BashArity } from "@/permission/arity"
 import * as Truncate from "./truncate"
 import { Plugin } from "@/plugin"
 import { Git } from "@/git"
-import { Deferred, Effect, Fiber, Stream } from "effect"
+import { Cause, Deferred, Effect, Exit, Fiber, Stream } from "effect"
 import { ChildProcess } from "effect/unstable/process"
 import { ChildProcessSpawner } from "effect/unstable/process/ChildProcessSpawner"
 import { PlatformError } from "effect/PlatformError"
@@ -729,6 +730,7 @@ export const BashTool = Tool.define(
       let previewTruncated = false
       let file = ""
       let sink: ReturnType<typeof createWriteStream> | undefined
+      let flushed: Promise<Error | undefined> | undefined
       let cut = false
       let expired = false
       let aborted = false
@@ -901,6 +903,10 @@ export const BashTool = Tool.define(
                         file = next
                         cut = true
                         sink = createWriteStream(next, { flags: "a" })
+                        flushed = streamFinished(sink, { cleanup: true }).then(
+                          () => undefined,
+                          (cause: unknown) => cause instanceof Error ? cause : new Error("Bash log write failed", { cause }),
+                        )
                         full = ""
                         fullBytes = 0
                       }),
@@ -959,7 +965,32 @@ export const BashTool = Tool.define(
           yield* Fiber.join(metadataFlusher)
           return exit.code
         }),
-      ).pipe(Effect.orDie)
+      ).pipe(
+        // Closing the tool scope can interrupt this fiber before the normal
+        // result path runs. Drain the archive after all writers have stopped.
+        Effect.onExit((exit) =>
+          Effect.gen(function* () {
+            const interrupted = Exit.isFailure(exit) && Cause.hasInterrupts(exit.cause)
+            const pending = flushed
+            if (sink && pending) {
+              sink.end()
+              const error = yield* Effect.promise(() => pending)
+              if (error && !interrupted) yield* Effect.die(error)
+              if (error) file = ""
+            }
+            if (!interrupted || !total) return
+            const saved = file ? `\n\nPartial output saved to: ${file}` : ""
+            yield* ctx.metadata({
+              metadata: {
+                description: input.description,
+                output: `${buildPreview()}\n\n<bash_metadata>\nCommand interrupted\n</bash_metadata>${saved}`,
+                ...(file ? { truncated: true, outputPath: file } : {}),
+              },
+            })
+          }),
+        ),
+        Effect.orDie,
+      )
 
       last = buildPreview()
 
@@ -1068,16 +1099,6 @@ export const BashTool = Tool.define(
         output,
       })
       if (cut && file) output += `\n\nFull output saved to: ${file}`
-      if (sink) {
-        const stream = sink
-        yield* Effect.promise(
-          () =>
-            new Promise<void>((resolve) => {
-              stream.end(() => resolve())
-              stream.on("error", () => resolve())
-            }),
-        )
-      }
 
       const metadata = {
         output: last || preview(output),
