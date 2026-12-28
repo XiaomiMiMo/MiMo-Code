@@ -29,65 +29,8 @@ export function shouldExtractBuiltinSkill(
   return true
 }
 
-const DOCUMENT_SKILL_TRIGGERS: Array<{
-  skill: string
-  mimes: readonly string[]
-  filenameRe: RegExp
-}> = [
-  {
-    skill: "pdf-official",
-    mimes: ["application/pdf"],
-    filenameRe: /\.pdf$/i,
-  },
-  {
-    skill: "docx-official",
-    mimes: [
-      "application/vnd.openxmlformats-officedocument.wordprocessingml.document",
-      "application/vnd.openxmlformats-officedocument.wordprocessingml.template",
-      "application/msword",
-    ],
-    filenameRe: /\.(docx|dotx)$/i,
-  },
-  {
-    skill: "xlsx-official",
-    mimes: [
-      "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
-      "application/vnd.openxmlformats-officedocument.spreadsheetml.template",
-      "application/vnd.ms-excel",
-      "application/vnd.ms-excel.sheet.macroenabled.12",
-      "text/csv",
-      "text/tab-separated-values",
-    ],
-    filenameRe: /\.(xlsx|xlsm|xltx|csv|tsv)$/i,
-  },
-  {
-    skill: "pptx-official",
-    mimes: [
-      "application/vnd.openxmlformats-officedocument.presentationml.presentation",
-      "application/vnd.ms-powerpoint",
-    ],
-    filenameRe: /\.pptx$/i,
-  },
-]
-
 export function builtinSkillRoot() {
   return path.join(GlobalPath.data, "builtin_skills", InstallationVersion, "skills")
-}
-
-export function matchDocumentSkills(candidates: Array<{ mime?: string; filename?: string }>): string[] {
-  const hits = new Set<string>()
-  for (const candidate of candidates) {
-    for (const trigger of DOCUMENT_SKILL_TRIGGERS) {
-      if (candidate.mime && trigger.mimes.includes(candidate.mime)) {
-        hits.add(trigger.skill)
-        continue
-      }
-      if (candidate.filename && trigger.filenameRe.test(candidate.filename)) {
-        hits.add(trigger.skill)
-      }
-    }
-  }
-  return DOCUMENT_SKILL_TRIGGERS.filter((t) => hits.has(t.skill)).map((t) => t.skill)
 }
 
 function safeLoadBuiltinBundle() {
