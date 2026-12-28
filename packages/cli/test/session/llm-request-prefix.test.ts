@@ -47,7 +47,9 @@ async function withServices(
 }
 
 describe("buildLLMRequestPrefix", () => {
-  test.skip("two consecutive calls with identical inputs produce deep-equal output", async () => {
+  const ref = { providerID: ProviderID.make("test"), modelID: ModelID.make("test") }
+
+  test("two consecutive calls with identical inputs produce deep-equal output", async () => {
     await using tmp = await tmpdir({ git: true })
     await withServices(tmp.path, async (rt) => {
       // Create a session
@@ -63,10 +65,9 @@ describe("buildLLMRequestPrefix", () => {
             role: "user",
             time: { created: Date.now() },
             agent: "build",
-            model: { providerID: ProviderID.make("test"), modelID: ModelID.make("test") },
+            model: ref,
             tools: {},
-            mode: "",
-          } as unknown as MessageV2.Info),
+          }),
         ),
       )
       await rt.runPromise(
@@ -84,10 +85,7 @@ describe("buildLLMRequestPrefix", () => {
       const msgs = await rt.runPromise(SessionNs.Service.use((svc) => svc.messages({ sessionID: session.id })))
 
       // Use a fake model so no real provider config is required
-      const model = ProviderTest.model({
-        id: ModelID.make("gpt-5.2"),
-        providerID: ProviderID.make("openai"),
-      })
+      const model = ProviderTest.model({ id: ref.modelID, providerID: ref.providerID })
       const agent = makeAgent()
 
       // Call twice with identical inputs
@@ -116,29 +114,28 @@ describe("buildLLMRequestPrefix", () => {
     })
   })
 
-  test.skip("inheritedMessages grows monotonically and prefix-aligns as msgs grow", async () => {
+  test("inheritedMessages grows monotonically and prefix-aligns as msgs grow", async () => {
     await using tmp = await tmpdir({ git: true })
     await withServices(tmp.path, async (rt) => {
       const session = await rt.runPromise(SessionNs.Service.use((svc) => svc.create({})))
 
-      // Build 3 messages (user + asst + asst) so msgs has length 3 at end
+      const parentID = MessageID.ascending()
       for (let i = 0; i < 3; i++) {
-        const id = MessageID.ascending()
-        const role = i === 0 ? "user" : "assistant"
-        await rt.runPromise(
-          SessionNs.Service.use((svc) =>
-            svc.updateMessage({
-              id,
-              sessionID: session.id,
-              role,
-              time: { created: Date.now() + i },
-              agent: "build",
-              model: { providerID: ProviderID.make("test"), modelID: ModelID.make("test") },
-              tools: {},
-              mode: "",
-            } as unknown as MessageV2.Info),
-          ),
-        )
+        const id = i === 0 ? parentID : MessageID.ascending()
+        const base = { id, sessionID: session.id, time: { created: Date.now() + i }, agent: "build" }
+        const info: MessageV2.Info = i === 0
+          ? { ...base, role: "user", model: ref }
+          : {
+              ...base,
+              ...ref,
+              role: "assistant",
+              parentID,
+              mode: "build",
+              path: { cwd: tmp.path, root: tmp.path },
+              cost: 0,
+              tokens: { input: i, output: i, reasoning: 0, cache: { read: 0, write: 0 } },
+            }
+        await rt.runPromise(SessionNs.Service.use((svc) => svc.updateMessage(info)))
         await rt.runPromise(
           SessionNs.Service.use((svc) =>
             svc.updatePart({
@@ -154,7 +151,7 @@ describe("buildLLMRequestPrefix", () => {
 
       const allMsgs = await rt.runPromise(SessionNs.Service.use((svc) => svc.messages({ sessionID: session.id })))
       const agent = makeAgent()
-      const model = ProviderTest.model()
+      const model = ProviderTest.model({ id: ref.modelID, providerID: ref.providerID })
 
       // Simulate three runLoop iterations: msgs grows 1 → 2 → 3
       const r1 = await rt.runPromise(
