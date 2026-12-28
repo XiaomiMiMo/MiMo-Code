@@ -1631,6 +1631,7 @@ describe("tool.bash truncation", () => {
           expect(modest.output).toBe("a".repeat(40_000))
           expect(modest.metadata.truncated).toBe(false)
           expect((await Effect.runPromise(bash.execute({ command, max_output_tokens: 20_000 }, narrow))).output).toBe(full)
+          expect((await Effect.runPromise(bash.execute({ command }, { ...ctx, remainingContext: 200_000 }))).output).toBe(full)
           expect((await Effect.runPromise(bash.execute({ command }, { ...ctx, remainingContext: 900_000 }))).output).toBe(full)
 
           const storage = await runtime.runPromise(Effect.service(Truncate.Service))

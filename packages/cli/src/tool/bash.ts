@@ -310,7 +310,7 @@ function preview(text: string) {
 // Leave room for other tools and subsequent steps without shrinking ordinary
 // source listings below an 8K preview. This applies to new successes only.
 function previewTokens(remaining: number) {
-  return Math.min(DEFAULT_MAX_OUTPUT_TOKENS, Math.max(8_192, Math.floor(remaining / 32)))
+  return Math.min(DEFAULT_MAX_OUTPUT_TOKENS, Math.max(8_192, Math.floor(remaining / 8)))
 }
 
 function headBytes(text: string, maxBytes: number) {
