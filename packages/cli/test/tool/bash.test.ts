@@ -1627,6 +1627,9 @@ describe("tool.bash truncation", () => {
           expect(await Filesystem.readText(file)).toBe(full)
           expect(result.output.endsWith(`Full output saved to: ${file}`)).toBe(true)
           expect(result.output.length).toBeLessThan(full.length)
+          const modest = await Effect.runPromise(bash.execute({ command: fill("bytes", 40_000) }, narrow))
+          expect(modest.output).toBe("a".repeat(40_000))
+          expect(modest.metadata.truncated).toBe(false)
           expect((await Effect.runPromise(bash.execute({ command, max_output_tokens: 20_000 }, narrow))).output).toBe(full)
           expect((await Effect.runPromise(bash.execute({ command }, { ...ctx, remainingContext: 900_000 }))).output).toBe(full)
 

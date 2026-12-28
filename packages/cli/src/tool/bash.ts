@@ -977,8 +977,7 @@ export const BashTool = Tool.define(
         if (item) tailParts.push(item.text)
       }
       const raw = tailParts.join("")
-      // Decide after exit so failures keep their full diagnostic budget. Only
-      // spill a new file when the saving also covers its marker and path.
+      // Decide after exit so failures keep their full diagnostic budget.
       const target =
         code === 0 &&
         input.maxOutputTokens == null &&
@@ -988,7 +987,9 @@ export const BashTool = Tool.define(
         !BashTokenEfficient.shouldSkip(input.command)
           ? previewTokens(ctx.remainingContext) * 4
           : bytes
-      const limit = total > target + 1024 ? target : bytes
+      // Cover the marker and path. Require at least 25% savings before
+      // moving an otherwise inline result to a new archive.
+      const limit = total > target + 1024 && (total > bytes || target * 4 <= total * 3) ? target : bytes
       let end = tail(raw, limit)
       if (!file && end.cut) {
         // An optional preview must not fail a successful command when storage
