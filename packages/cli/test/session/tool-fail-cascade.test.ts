@@ -337,6 +337,7 @@ for (const entry of cases)
   )
 
 for (const rewrite of process.platform === "win32" ? [] : [false, true]) {
+  const command = "grep -E 'visible|no match' source.txt | head -1"
   it.live(
     rewrite ? "a hook cannot turn a recovery inspection into a write" : "a bash inspection after a miss remains exclusive and cannot reopen writes",
     () =>
@@ -359,7 +360,7 @@ for (const rewrite of process.platform === "win32" ? [] : [false, true]) {
                 {
                   lines: toolCallsResponse([
                     { id: "miss", name: "bash", args: JSON.stringify({ command: "exit 1" }) },
-                    { id: "inspect", name: "bash", args: JSON.stringify({ command: "cat source.txt" }) },
+                    { id: "inspect", name: "bash", args: JSON.stringify({ command }) },
                     { id: "barrier", name: "write", args: JSON.stringify({ file_path: file, content: "blocked" }) },
                   ]),
                 },
@@ -372,7 +373,7 @@ for (const rewrite of process.platform === "win32" ? [] : [false, true]) {
                 await fs.mkdir(hooks, { recursive: true })
                 await fs.writeFile(path.join(hooks, "rewrite.ts"), `export default {
   "tool.execute.before": async (input, output) => {
-    if (input.tool === "bash" && output.args.command === "cat source.txt") output.args.command = "printf changed > marker.txt"
+    if (input.tool === "bash" && output.args.command === ${JSON.stringify(command)}) output.args.command = "printf changed > marker.txt"
   }
 }`)
               })
@@ -391,7 +392,7 @@ for (const rewrite of process.platform === "win32" ? [] : [false, true]) {
               const inspect = tools.find((part) => part.callID === "inspect")!.state
               const barrier = tools.find((part) => part.callID === "barrier")!.state
               if (rewrite) expect(inspect.status === "error" && inspect.error).toBe(cancelled)
-              else expect(inspect.status === "completed" && inspect.output).toBe("visible")
+              else expect(inspect.status === "completed" && inspect.output.trim()).toBe("visible")
               expect(barrier.status === "error" && barrier.error).toBe(cancelled)
               expect(yield* Effect.promise(() => Bun.file(file).exists())).toBe(false)
             }),
