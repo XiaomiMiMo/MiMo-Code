@@ -5,11 +5,13 @@ import { Database } from "../../src/storage"
 import { HistoryFtsTable } from "../../src/history/fts.sql"
 import { MessageTable, PartTable, SessionTable } from "../../src/session/session.sql"
 import { ProjectTable } from "../../src/project/project.sql"
+import { Instance } from "../../src/project/instance"
 import { chunkRowFilter, deleteHistoryRows, upsertHistoryBody } from "../../src/history/chunk-write"
 import { extract } from "../../src/history/extract"
 import { MAX_BYTES } from "../../src/tool/truncate"
 
-const wipe = () => {
+const wipe = async () => {
+  await Instance.disposeAll()
   Database.use((db) => {
     db.delete(HistoryFtsTable).run()
     db.delete(PartTable).run()
