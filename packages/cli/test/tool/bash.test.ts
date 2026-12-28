@@ -1606,6 +1606,20 @@ describe("tool.bash abort", () => {
 })
 
 describe("tool.bash truncation", () => {
+  test("retains complete trailing lines including empty lines at the byte boundary", async () => {
+    await Instance.provide({
+      directory: projectRoot,
+      fn: async () => {
+        const bash = await initBash()
+        const code = 'process.stdout.write("x".repeat(100) + "\\n界\\n\\nend")'
+        const command = `${PS.has(sh()) ? "& " : ""}${bin} -e ${evalarg(code)}`
+        const result = await Effect.runPromise(bash.execute({ command, max_output_tokens: 4 }, ctx))
+        mustTruncate(result)
+        expect(result.output).toContain("tokens truncated…\n界\n\nend\n\nFull output saved to:")
+      },
+    })
+  })
+
   test("keeps a UTF-8 tail for a long line ending in a newline", async () => {
     await Instance.provide({
       directory: projectRoot,

@@ -323,26 +323,24 @@ function tail(text: string, maxBytes: number) {
   }
 
   const lines = text.split("\n")
-  const out: string[] = []
+  let first = lines.length
   let bytes = 0
-  for (let i = lines.length - 1; i >= 0; i--) {
-    const size = Buffer.byteLength(lines[i], "utf-8") + (out.length > 0 ? 1 : 0)
+  while (first > 0) {
+    const line = lines[first - 1]
+    const size = Buffer.byteLength(line, "utf-8") + (first < lines.length ? 1 : 0)
     if (bytes + size > maxBytes) {
+      if (bytes > 0) break
       // A final newline alone is not a useful tail. Keep the suffix of the long line.
-      if (out.length === 0 || (out.length === 1 && out[0] === "")) {
-        const buf = Buffer.from(lines[i].replace(/\r$/, ""), "utf-8")
-        let start = Math.max(0, buf.length - maxBytes)
-        out.length = 0
-        while (start < buf.length && (buf[start] & 0xc0) === 0x80) start++
-        out.unshift(buf.subarray(start).toString("utf-8"))
-      }
-      break
+      const buf = Buffer.from(line.replace(/\r$/, ""), "utf-8")
+      let start = Math.max(0, buf.length - maxBytes)
+      while (start < buf.length && (buf[start] & 0xc0) === 0x80) start++
+      return { text: buf.subarray(start).toString("utf-8"), cut: true }
     }
-    out.unshift(lines[i])
+    first--
     bytes += size
   }
   return {
-    text: out.join("\n"),
+    text: lines.slice(first).join("\n"),
     cut: true,
   }
 }
