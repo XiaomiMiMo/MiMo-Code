@@ -126,6 +126,32 @@ describe("tool.gate execution", () => {
 })
 
 describe("tool.gate", () => {
+  test.each([1, 2])("bash exit %i preserves reads only up to the first barrier", async (exit) => {
+    const gate = new ToolGate()
+    const command = await gate.enter("bash", "command")
+    const read = gate.enter("read", "read")
+    const write = gate.enter("write", "write")
+    const following = gate.enter("grep", "following")
+    gate.fail("bash", exit)
+    expect(gate.runningCount).toBe(1)
+    gate.leave(command)
+    gate.leave(await read)
+    await expect(write).rejects.toThrow("cancelled")
+    await expect(following).rejects.toThrow("cancelled")
+    await expect(gate.enter("read", "late")).rejects.toThrow("cancelled")
+    expect(gate.runningCount).toBe(0)
+    expect(gate.queuedCount).toBe(0)
+  })
+
+  test("another failure closes a batch previously restricted to reads", async () => {
+    const gate = new ToolGate()
+    gate.fail("bash", 1)
+    gate.leave(await gate.enter("grep", "late"))
+    gate.fail("bash")
+    gate.fail("bash", 2)
+    await expect(gate.enter("read", "blocked")).rejects.toThrow("cancelled")
+  })
+
   test("read/grep/glob enter concurrently without leave", async () => {
     const gate = new ToolGate()
     const tokens = await Promise.all([gate.enter("read", "r1"), gate.enter("grep", "g1"), gate.enter("glob", "gl1")])

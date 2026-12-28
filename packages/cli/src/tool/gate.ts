@@ -60,7 +60,7 @@ export class ToolGate {
   private readonly queue: Waiter[] = []
   private readonly running = new Map<string, GateRequest>()
   private seq = 0
-  private failed = false
+  private failure?: "command" | "closed"
   private readonly cancelled = new Set<string>()
   private readonly cascade = !Flag.MIMOCODE_DISABLE_FAIL_CASCADE
 
@@ -115,7 +115,7 @@ export class ToolGate {
         reject(new DOMException("Aborted", "AbortError"))
         return
       }
-      if (this.failed) {
+      if (this.failure === "closed") {
         this.cancelled.add(callID)
         reject(new FailCascadeError())
         return
@@ -141,10 +141,18 @@ export class ToolGate {
     return { token, ready }
   }
 
-  /** Close this batch before releasing the failed tool's slot. */
-  fail(tool: string): void {
-    if (!this.cascade || PARALLEL_READONLY_TOOLS.has(tool) || this.failed) return
-    this.failed = true
+  /** An ordinary command failure may be followed by inspections up to the first barrier. */
+  fail(tool: string, exit?: number): void {
+    if (!this.cascade || PARALLEL_READONLY_TOOLS.has(tool) || this.failure === "closed") return
+    if (tool === "bash" && (exit === 1 || exit === 2)) {
+      this.failure = "command"
+      return
+    }
+    this.close()
+  }
+
+  private close(): void {
+    this.failure = "closed"
     this.queue.splice(0).forEach((waiter) => {
       this.cancelled.add(waiter.request.callID)
       waiter.cancel(new FailCascadeError())
@@ -183,6 +191,10 @@ export class ToolGate {
     while (this.queue.length > 0) {
       const head = this.queue[0]
       if (!head) return
+      if (this.failure === "command" && !PARALLEL_READONLY_TOOLS.has(head.request.tool)) {
+        this.close()
+        return
+      }
       const blocked = [...this.running.values()].some((active) => !compatible(head.request, active))
       if (blocked) return
       this.queue.shift()

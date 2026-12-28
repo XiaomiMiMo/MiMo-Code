@@ -2011,7 +2011,7 @@ NOTE: At any point in time through this workflow you should feel free to ask the
                 // These tools report failures as structured results rather than throwing.
                 const commandFailed =
                   item.id === "bash" && typeof output.metadata.exit === "number" && output.metadata.exit !== 0
-                if (commandFailed) gate.fail(gateTool)
+                if (commandFailed) gate.fail(gateTool, output.metadata.exit)
                 if (item.id === "workflow" && args.operation === "run" && output.metadata.status === "failed") {
                   gate.fail(gateTool)
                 }
