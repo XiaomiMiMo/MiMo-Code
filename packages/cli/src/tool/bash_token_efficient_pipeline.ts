@@ -87,7 +87,7 @@ export type CleanPipeline = {
   run: (text: string, options?: CleanOptions) => CleanResult
 }
 
-function shouldSkip(command: string | undefined): boolean {
+export function shouldSkip(command: string | undefined): boolean {
   if (process.env["MIMOCODE_BASH_RAW"] === "1") return true
   if (!command) return false
   return SKIP_MARKERS.some((mark) => command.includes(mark))

@@ -55,7 +55,7 @@ import { SessionPrune } from "./prune"
 import { SessionCheckpoint } from "./checkpoint"
 import { isBoundaryUser, isRebuildBoundary } from "./tail-digest"
 import { SessionCompaction } from "./compaction"
-import { usable, isOverflow as overflowCheck } from "./overflow"
+import { contextTokens, usable, isOverflow as overflowCheck } from "./overflow"
 import { Config } from "@/config"
 import { isMemoryWriteEnabled } from "@/memory/write-gate"
 import { NotFoundError, Database, eq, and, inArray, isNull } from "@/storage"
@@ -1756,6 +1756,7 @@ NOTE: At any point in time through this workflow you should feel free to ask the
     const resolveTools = Effect.fn("SessionPrompt.resolveTools")(function* (input: {
       agent: Agent.Info
       model: Provider.Model
+      remainingContext?: number
       session: Session.Info
       tools?: Record<string, boolean>
       processor: Pick<SessionProcessor.Handle, "message" | "updateToolCall" | "completeToolCall" | "toolGate" | "executeTool" | "registerTool">
@@ -1858,6 +1859,7 @@ NOTE: At any point in time through this workflow you should feel free to ask the
 
       const context = (args: any, options: ToolExecutionOptions): Tool.Context => ({
         sessionID: input.session.id,
+        remainingContext: input.remainingContext,
         abort: options.abortSignal!,
         messageID: input.processor.message.id,
         callID: options.toolCallId,
@@ -5738,14 +5740,12 @@ NOTE: At any point in time through this workflow you should feel free to ask the
               .pipe(Effect.ignore)
           }
 
-          if (
-            !skipOverflowCheck &&
-            !usageRecovered &&
-            !isBoundedComputation &&
-            lastFinished &&
-            lastFinished.summary !== true &&
-            overflowCheck({ cfg: yield* config.get(), tokens: lastFinished.tokens, model })
-          ) {
+          const previous =
+            !skipOverflowCheck && !usageRecovered && !isBoundedComputation && !lastFinished?.summary
+              ? lastFinished
+              : undefined
+          const stepConfig = yield* config.get()
+          if (previous && overflowCheck({ cfg: stepConfig, tokens: previous.tokens, model })) {
             // Subagent overflow → per-actor compaction (lossy LLM summarization
             // scoped to the actor's (sessionID, agent_id) slice). Subagents
             // don't have checkpoints, so checkpoint+discard does not apply.
@@ -5841,6 +5841,7 @@ NOTE: At any point in time through this workflow you should feel free to ask the
             // proceed. The provider-signalled overflow handler below is the
             // backstop if the request is actually rejected.
           }
+          const used = previous && contextTokens(previous.tokens)
           skipOverflowCheck = false
 
           // `agent` resolved at iteration start via resolveStoredAgent (historical
@@ -5862,7 +5863,7 @@ NOTE: At any point in time through this workflow you should feel free to ask the
           // trailing-assistant repair stays in transform.ts. Spans re-apply
           // on every later request until the feature is off; user speech does
           // not clear them.
-          const streakCfg = (yield* config.get()).experimental?.loop_streak_recovery
+          const streakCfg = stepConfig.experimental?.loop_streak_recovery
           if (streakCfg?.enabled) {
             const existingCrops = extractAllCrops(msgs)
             if (existingCrops.length > 0) {
@@ -5987,6 +5988,16 @@ NOTE: At any point in time through this workflow you should feel free to ask the
                   agent,
                   session,
                   model,
+                  remainingContext:
+                    previous &&
+                    used != null &&
+                    used > 0 &&
+                    previous.parentID === lastUser.id &&
+                    previous.modelID === model.id &&
+                    previous.providerID === model.providerID &&
+                    stepConfig.compaction?.auto !== false
+                      ? usable({ cfg: stepConfig, model }) - used
+                      : undefined,
                   tools: lastUser.tools,
                   processor: handle,
                   mentionedAgents: Tool.mentionedAgents(msgs),

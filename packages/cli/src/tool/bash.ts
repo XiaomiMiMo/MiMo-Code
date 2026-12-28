@@ -306,6 +306,12 @@ function preview(text: string) {
   return "...\n\n" + text.slice(-MAX_METADATA_LENGTH)
 }
 
+// Leave room for other tools and subsequent steps without shrinking ordinary
+// source listings below an 8K preview. This applies to new successes only.
+function previewTokens(remaining: number) {
+  return Math.min(DEFAULT_MAX_OUTPUT_TOKENS, Math.max(8_192, Math.floor(remaining / 32)))
+}
+
 function headBytes(text: string, maxBytes: number) {
   const buf = Buffer.from(text, "utf-8")
   if (buf.length <= maxBytes) return text
@@ -698,12 +704,12 @@ export const BashTool = Tool.define(
         cwd: string
         env: NodeJS.ProcessEnv
         timeout: number
-        maxOutputTokens: number
+        maxOutputTokens?: number
         description: string
       },
       ctx: Tool.Context,
     ) {
-      const bytes = input.maxOutputTokens * 4
+      const bytes = (input.maxOutputTokens ?? DEFAULT_MAX_OUTPUT_TOKENS) * 4
       const halfBytes = Math.floor(bytes / 2)
       const keep = bytes * 2
       let full = ""
@@ -970,7 +976,19 @@ export const BashTool = Tool.define(
         if (item) tailParts.push(item.text)
       }
       const raw = tailParts.join("")
-      const end = tail(raw, bytes)
+      // Decide after exit so failures keep their full diagnostic budget. Only
+      // spill a new file when the saving also covers its marker and path.
+      const target =
+        code === 0 &&
+        input.maxOutputTokens == null &&
+        ctx.remainingContext != null &&
+        ctx.remainingContext > 0 &&
+        !Flag.MIMOCODE_EXPERIMENTAL_TOKEN_EFFICIENCY &&
+        !BashTokenEfficient.shouldSkip(input.command)
+          ? previewTokens(ctx.remainingContext) * 4
+          : bytes
+      const limit = total > target + 1024 ? target : bytes
+      const end = tail(raw, limit)
       if (end.cut) cut = true
       if (!file && end.cut) {
         file = yield* trunc.write(raw)
@@ -1016,9 +1034,11 @@ export const BashTool = Tool.define(
       if (emptyOutput) output = "(no output)"
 
       if (cut && file) {
-        const suffix = tail(raw, bytes - firstBytes).text
-        const shown = firstBytes + Buffer.byteLength(suffix, "utf-8")
-        output = `Warning: truncated output (original token count: ${Math.ceil(total / 4)})\n\n${first}\n…${Math.ceil((total - shown) / 4)} tokens truncated…\n${suffix}`
+        const prefix = firstBytes > limit / 2 ? headBytes(first, limit / 2) : first
+        const prefixBytes = Buffer.byteLength(prefix, "utf-8")
+        const suffix = tail(raw, limit - prefixBytes).text
+        const shown = prefixBytes + Buffer.byteLength(suffix, "utf-8")
+        output = `Warning: truncated output (original token count: ${Math.ceil(total / 4)})\n\n${prefix}\n…${Math.ceil((total - shown) / 4)} tokens truncated…\n${suffix}`
       }
 
       if (meta.length > 0) {
@@ -1123,7 +1143,7 @@ export const BashTool = Tool.define(
                   cwd,
                   env: yield* shellEnv(ctx, cwd),
                   timeout,
-                  maxOutputTokens: params.max_output_tokens ?? DEFAULT_MAX_OUTPUT_TOKENS,
+                  maxOutputTokens: params.max_output_tokens,
                   description: params.command.split("\n", 1)[0].slice(0, 80),
                 },
                 ctx,

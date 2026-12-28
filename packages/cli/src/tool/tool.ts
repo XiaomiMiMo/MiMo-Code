@@ -21,6 +21,8 @@ export type DynamicDescription = (agent: Agent.Info) => Effect.Effect<string>
 
 export type Context<M extends Metadata = Metadata> = {
   sessionID: SessionID
+  /** Approximate tokens until automatic compaction, from the previous step of this turn. */
+  remainingContext?: number
   messageID: MessageID
   agent: string
   actorID?: string

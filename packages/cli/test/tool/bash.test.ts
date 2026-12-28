@@ -1606,6 +1606,43 @@ describe("tool.bash abort", () => {
 })
 
 describe("tool.bash truncation", () => {
+  test("a tight context shortens only default success previews and saves the original", async () => {
+    const raw = process.env.MIMOCODE_BASH_RAW
+    const cleaner = Flag.MIMOCODE_EXPERIMENTAL_TOKEN_EFFICIENCY
+    delete process.env.MIMOCODE_BASH_RAW
+    Flag.MIMOCODE_EXPERIMENTAL_TOKEN_EFFICIENCY = false
+    try {
+      await Instance.provide({
+        directory: projectRoot,
+        fn: async () => {
+          const bash = await initBash()
+          const narrow = { ...ctx, remainingContext: 12_000 }
+          const command = fill("bytes", 50_000)
+          const full = "a".repeat(50_000)
+          const result = await Effect.runPromise(bash.execute({ command }, narrow))
+          mustTruncate(result)
+          const file = result.metadata.outputPath
+          if (typeof file !== "string") throw new Error("missing complete output")
+          expect(await Filesystem.readText(file)).toBe(full)
+          expect(result.output.endsWith(`Full output saved to: ${file}`)).toBe(true)
+          expect(result.output.length).toBeLessThan(full.length)
+          expect((await Effect.runPromise(bash.execute({ command, max_output_tokens: 20_000 }, narrow))).output).toBe(full)
+          expect((await Effect.runPromise(bash.execute({ command }, { ...ctx, remainingContext: 900_000 }))).output).toBe(full)
+          if (process.platform !== "win32") {
+            const failed = await Effect.runPromise(bash.execute({ command: command + "; exit 1" }, narrow))
+            expect(failed.metadata.exit).toBe(1)
+            expect(failed.output).toBe(full)
+            expect((await Effect.runPromise(bash.execute({ command: command + " # raw" }, narrow))).output).toBe(full)
+          }
+        },
+      })
+    } finally {
+      Flag.MIMOCODE_EXPERIMENTAL_TOKEN_EFFICIENCY = cleaner
+      if (raw == null) delete process.env.MIMOCODE_BASH_RAW
+      else process.env.MIMOCODE_BASH_RAW = raw
+    }
+  })
+
   test("retains complete trailing lines including empty lines at the byte boundary", async () => {
     await Instance.provide({
       directory: projectRoot,
