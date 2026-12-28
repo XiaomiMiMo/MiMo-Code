@@ -1976,6 +1976,103 @@ describe("ProviderTransform.message - image sniff, transcode, and ImageInputErro
     )[0]
     expect(untrusted).toEqual({ type: "file", mediaType: "image/png", filename: "bad.png", data: corruptMid })
   })
+
+  test("header pass-through handles GIF/WebP and falls back for oversized, tiny (<30B), and missing-MIME images", () => {
+    const gifValid = Buffer.concat([
+      Buffer.from("GIF89a", "ascii"),
+      Buffer.from([0x04, 0x00, 0x04, 0x00, 0x00, 0x00, 0x00]),
+      Buffer.alloc(24, 0x00),
+    ])
+    const gifBase64 = gifValid.toString("base64")
+
+    const webpValid = Buffer.alloc(32)
+    webpValid.write("RIFF", 0, "ascii")
+    webpValid.writeUInt32LE(24, 4)
+    webpValid.write("WEBP", 8, "ascii")
+    webpValid.write("VP8X", 12, "ascii")
+    webpValid.writeUInt32LE(10, 16)
+    webpValid.writeUIntLE(15, 24, 3) // width = 16
+    webpValid.writeUIntLE(15, 27, 3) // height = 16
+    const webpBase64 = webpValid.toString("base64")
+
+    const tinyGif = Buffer.concat([
+      Buffer.from("GIF89a", "ascii"),
+      Buffer.from([0x01, 0x00, 0x01, 0x00, 0x00, 0x00, 0x00, 0x3b]),
+    ]) // 14 bytes (<30 bytes header threshold)
+    const tinyGifBase64 = tinyGif.toString("base64")
+
+    const png = new PNG({ width: 4, height: 4 })
+    png.data.fill(180)
+    const pngBase64 = PNG.sync.write(png).toString("base64")
+
+    const widePng = new PNG({ width: 2200, height: 100 })
+    widePng.data.fill(120)
+    const widePngBase64 = PNG.sync.write(widePng).toString("base64")
+
+    const verified = new Set([gifBase64, webpBase64, tinyGifBase64, pngBase64, widePngBase64])
+
+    const passedGif = (
+      ProviderTransform.message(
+        [{ role: "user", content: [{ type: "file", mediaType: "image/gif", filename: "a.gif", data: gifBase64 }] }] as any[],
+        vision,
+        {},
+        verified,
+      )[0].content as any[]
+    )[0]
+    expect(passedGif).toEqual({ type: "file", mediaType: "image/gif", filename: "a.gif", data: gifBase64 })
+
+    const passedWebp = (
+      ProviderTransform.message(
+        [{ role: "user", content: [{ type: "file", mediaType: "image/webp", filename: "a.webp", data: webpBase64 }] }] as any[],
+        vision,
+        {},
+        verified,
+      )[0].content as any[]
+    )[0]
+    expect(passedWebp).toEqual({ type: "file", mediaType: "image/webp", filename: "a.webp", data: webpBase64 })
+
+    // Tiny (<30B) GIF safely bypasses header shortcut and still passes full prepareImage path.
+    const passedTinyGif = (
+      ProviderTransform.message(
+        [{ role: "user", content: [{ type: "file", mediaType: "image/gif", filename: "tiny.gif", data: tinyGifBase64 }] }] as any[],
+        vision,
+        {},
+        verified,
+      )[0].content as any[]
+    )[0]
+    expect(passedTinyGif).toEqual({ type: "file", mediaType: "image/gif", filename: "tiny.gif", data: tinyGifBase64 })
+
+    // Missing claimedMime bypasses header shortcut and rewrites to the sniffed image/png MIME.
+    const missingMime = (
+      ProviderTransform.message(
+        [{ role: "user", content: [{ type: "image", image: pngBase64 }] }] as any[],
+        vision,
+        {},
+        verified,
+      )[0].content as any[]
+    )[0]
+    expect(missingMime.type).toBe("image")
+    expect(missingMime.mediaType).toBe("image/png")
+
+    // Oversized dimension (>2000px) on Anthropic must bypass header pass-through and recompress.
+    const anthropicVision = {
+      ...vision,
+      providerID: "anthropic",
+      id: "anthropic/claude-sonnet-4-5",
+      api: { ...vision.api, npm: "@ai-sdk/anthropic", id: "claude-sonnet-4-5" },
+    } as any
+    const compressedWide = (
+      ProviderTransform.message(
+        [{ role: "user", content: [{ type: "file", mediaType: "image/png", filename: "wide.png", data: widePngBase64 }] }] as any[],
+        anthropicVision,
+        {},
+        verified,
+      )[0].content as any[]
+    )[0]
+    expect(compressedWide.type).toBe("file")
+    expect(compressedWide.mediaType).toBe("image/jpeg")
+    expect(compressedWide.data).not.toBe(widePngBase64)
+  })
 })
 
 describe("ProviderTransform.message - anthropic empty content filtering", () => {

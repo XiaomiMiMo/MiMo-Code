@@ -1127,7 +1127,13 @@ export const toModelMessagesEffect = Effect.fnUntraced(function* (
    * a single activity-log user message (see tail-digest.ts). Off by default so
    * checkpoint writers / compaction / title generation keep full fidelity.
    */
-  options?: { stripMedia?: boolean; collapseCheckpointTail?: boolean; languageProvider?: string },
+  options?: {
+    stripMedia?: boolean
+    collapseCheckpointTail?: boolean
+    languageProvider?: string
+    trustedUrls?: Set<string>
+    verifiedRawBase64?: Set<string>
+  },
 ) {
   const result: UIMessage[] = []
   const toolNames = new Set<string>()
@@ -1135,6 +1141,7 @@ export const toModelMessagesEffect = Effect.fnUntraced(function* (
     hydrateMedia(
       compactionProjection(options?.collapseCheckpointTail ? collapseCheckpointTail(input) : input),
       options?.stripMedia,
+      options?.trustedUrls,
     ),
   )
   const projection = source
@@ -1147,8 +1154,8 @@ export const toModelMessagesEffect = Effect.fnUntraced(function* (
     )
     .at(-1)
 
-  const toModelOutput = (options: { toolCallId: string; input: unknown; output: unknown }) => {
-    const output = options.output
+  const toModelOutput = (params: { toolCallId: string; input: unknown; output: unknown }) => {
+    const output = params.output
     if (typeof output === "string") {
       return { type: "text", value: output }
     }
@@ -1166,7 +1173,7 @@ export const toModelMessagesEffect = Effect.fnUntraced(function* (
         attachments?: Array<{ mime: string; url: string; filename?: string }>
       }
       const attachments = (outputObject.attachments ?? []).flatMap((attachment) => {
-        const inline = inlineToolAttachment(attachment)
+        const inline = inlineToolAttachment(attachment, options?.trustedUrls, options?.verifiedRawBase64)
         return inline ? [{ ...attachment, ...inline }] : []
       })
 
@@ -1308,6 +1315,7 @@ export const toModelMessagesEffect = Effect.fnUntraced(function* (
             attachment,
             allowNative: input.allowNative,
             languageProvider: options?.languageProvider,
+            trustedUrls: options?.trustedUrls,
           })
           if (route === "native") native.push(attachment)
           if (route === "synthetic") {
@@ -1504,7 +1512,13 @@ export const toModelMessagesEffect = Effect.fnUntraced(function* (
 export function toModelMessages(
   input: WithParts[],
   model: Provider.Model,
-  options?: { stripMedia?: boolean; collapseCheckpointTail?: boolean; languageProvider?: string },
+  options?: {
+    stripMedia?: boolean
+    collapseCheckpointTail?: boolean
+    languageProvider?: string
+    trustedUrls?: Set<string>
+    verifiedRawBase64?: Set<string>
+  },
 ): Promise<ModelMessage[]> {
   return Effect.runPromise(toModelMessagesEffect(input, model, options).pipe(Effect.provide(EffectLogger.layer)))
 }

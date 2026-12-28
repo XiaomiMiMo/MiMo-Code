@@ -62,6 +62,8 @@ export const buildLLMRequestPrefix = Effect.fn("Session.buildLLMRequestPrefix")(
    * `z.toJSONSchema` work on every step.
    */
   includeTools?: boolean
+  trustedUrls?: Set<string>
+  verifiedRawBase64?: Set<string>
 }) {
   const llm = yield* LLM.Service
   const toolRegistry = yield* ToolRegistry.Service
@@ -72,6 +74,8 @@ export const buildLLMRequestPrefix = Effect.fn("Session.buildLLMRequestPrefix")(
   const inheritedMessages = yield* MessageV2.toModelMessagesEffect(input.msgs, input.model, {
     collapseCheckpointTail: input.collapseCheckpointTail,
     languageProvider: input.languageProvider,
+    trustedUrls: input.trustedUrls,
+    verifiedRawBase64: input.verifiedRawBase64,
   })
 
   // Find the last user message; required for system "user.system" pass-through

@@ -2036,28 +2036,47 @@ export default async () => ({ "chat.params": async () => {
     })
   })
 
-  test("omits request.body from start-step events and clears trustedInlineUrls", async () => {
+  test("omits request.body from start-step events and keeps caller trusted sets intact across retries", async () => {
     const server = state.server
     if (!server) throw new Error("Server not initialized")
 
-    const source = await loadFixture("alibaba", "qwen-plus")
-    const request = waitRequest(
-      "/chat/completions",
+    const pngBase64 =
+      "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8z8BQDwAEhQGAhKmMIQAAAABJRU5ErkJggg=="
+    const pngDataUrl = `data:image/png;base64,${pngBase64}`
+
+    const source = await loadFixture("openai", "gpt-5")
+    const req1 = waitRequest(
+      "/responses",
+      new Response(JSON.stringify({ error: { message: "transient overload" } }), {
+        status: 503,
+        headers: { "Content-Type": "application/json", "retry-after-ms": "1" },
+      }),
+    )
+    const req2 = waitRequest(
+      "/responses",
       createEventResponse([
         {
-          id: "chatcmpl-strip-req-body",
-          object: "chat.completion.chunk",
-          created: Math.floor(Date.now() / 1000),
-          model: source.model.id,
-          choices: [{ index: 0, delta: { role: "assistant", content: "ok" }, finish_reason: null }],
+          type: "response.created",
+          response: { id: "resp-strip-req-body", created_at: Math.floor(Date.now() / 1000), model: source.model.id },
         },
         {
-          id: "chatcmpl-strip-req-body",
-          object: "chat.completion.chunk",
-          created: Math.floor(Date.now() / 1000),
-          model: source.model.id,
-          choices: [{ index: 0, delta: {}, finish_reason: "stop" }],
-          usage: { prompt_tokens: 10, completion_tokens: 1, total_tokens: 11 },
+          type: "response.output_item.added",
+          output_index: 0,
+          item: { id: "msg-strip-req-body", type: "message", role: "assistant", content: [] },
+        },
+        {
+          type: "response.output_text.delta",
+          item_id: "msg-strip-req-body",
+          output_index: 0,
+          content_index: 0,
+          delta: "ok",
+        },
+        {
+          type: "response.completed",
+          response: {
+            id: "resp-strip-req-body",
+            usage: { input_tokens: 10, output_tokens: 1, total_tokens: 11 },
+          },
         },
       ]),
     )
@@ -2100,7 +2119,8 @@ export default async () => ({ "chat.params": async () => {
           agent: agent.name,
           model: { providerID: ProviderID.make(providerID), modelID: resolved.id },
         } satisfies MessageV2.User
-        const trustedInlineUrls = new Set(["data:image/png;base64,Zm9v"])
+        const trustedInlineUrls = new Set([pngDataUrl])
+        const verifiedRawBase64 = new Set([pngBase64])
         const startStepRequests: Array<unknown> = []
 
         await llm.runPromise((svc) =>
@@ -2111,9 +2131,19 @@ export default async () => ({ "chat.params": async () => {
               model: resolved,
               agent,
               system: ["You are a helpful assistant."],
-              messages: [{ role: "user", content: "Hello" }],
+              messages: [
+                {
+                  role: "user",
+                  content: [
+                    { type: "text", text: "describe" },
+                    { type: "file", mediaType: "image/png", filename: "dot.png", data: pngDataUrl },
+                  ],
+                },
+              ],
               tools: {},
+              retries: 1,
               trustedInlineUrls,
+              verifiedRawBase64,
             })
             .pipe(
               Stream.runForEach((event) =>
@@ -2124,10 +2154,14 @@ export default async () => ({ "chat.params": async () => {
             ),
         )
 
-        await request
+        const [first, second] = await Promise.all([req1, req2])
+        expect(JSON.stringify(first.body)).toContain(pngBase64)
+        expect(JSON.stringify(second.body)).toContain(pngBase64)
         expect(startStepRequests.length).toBe(1)
         expect((startStepRequests[0] as { body?: unknown } | undefined)?.body).toBeUndefined()
-        expect(trustedInlineUrls.size).toBe(0)
+        // LLM.stream must treat caller-owned trust sets as read-only so retries and concurrent callers keep them.
+        expect(trustedInlineUrls.has(pngDataUrl)).toBe(true)
+        expect(verifiedRawBase64.has(pngBase64)).toBe(true)
       },
     })
   })

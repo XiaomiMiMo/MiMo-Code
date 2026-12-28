@@ -250,11 +250,16 @@ export type StreamInput = {
   /** Authoritative per-attempt stream timing (captured directly around `doStream`, before local tool execution). */
   onTiming?: (timing: StreamTiming) => void
   /**
-   * Transient set of `data:<mime>;base64,...` URLs freshly produced by `AttachmentBlob`
-   * during this step. Consumed and cleared immediately before streaming begins so
-   * `unwrapInlineDataUrls` can skip redundant full-string scans without retaining strings.
+   * Caller-owned set of `data:<mime>;base64,...` URLs freshly produced by `AttachmentBlob`
+   * during this step. Read-only inside `LLM.stream` so retries and concurrent callers
+   * (such as MaxMode candidates) can safely share it; lifecycle cleanup belongs to the caller.
    */
-  trustedInlineUrls?: Set<string>
+  trustedInlineUrls?: ReadonlySet<string>
+  /**
+   * Caller-owned set of already-verified raw base64 payloads (for example from tool-result
+   * attachments converted in `toModelMessagesEffect`). Read-only inside `LLM.stream`.
+   */
+  verifiedRawBase64?: ReadonlySet<string>
 }
 
 export type StreamRequest = StreamInput & {
@@ -744,9 +749,8 @@ const live: Layer.Layer<
       const executionScope = !input.ephemeral && (!input.agentID || input.agentID === "main")
         && execution?.sessionID === input.sessionID && execution.userMessageID === input.user.id
         ? { executionAttempt: execution.attempt, directory: execution.directory } : {}
-      const verifiedRawBase64 = new Set<string>()
+      const verifiedRawBase64 = new Set<string>(input.verifiedRawBase64)
       const unwrappedMessages = unwrapInlineDataUrls(messages, input.trustedInlineUrls, verifiedRawBase64)
-      input.trustedInlineUrls?.clear()
       const result = streamText({
         experimental_include: { requestBody: false },
         onError({ error }) {
@@ -921,12 +925,8 @@ const live: Layer.Layer<
                 // the whole transform, including the empty-content invariant, the
                 // moment a non-streaming call is added here.
                 if (args.type === "generate" || args.type === "stream") {
-                  try {
-                    // @ts-expect-error
-                    args.params.prompt = ProviderTransform.message(args.params.prompt, input.model, options, verifiedRawBase64)
-                  } finally {
-                    verifiedRawBase64.clear()
-                  }
+                  // @ts-expect-error
+                  args.params.prompt = ProviderTransform.message(args.params.prompt, input.model, options, verifiedRawBase64)
                 }
                 return args.params
               },
@@ -943,7 +943,7 @@ const live: Layer.Layer<
           },
         },
       })
-      return { result }
+      return { result, verifiedRawBase64 }
     })
 
     const stream: Interface["stream"] = (input) => {
@@ -959,6 +959,7 @@ const live: Layer.Layer<
                 (ctrl) => Effect.sync(() => ctrl.abort()),
               )
               const result = yield* run({ ...input, abort: ctrl.signal, dropAssistantPrefill })
+              yield* Effect.addFinalizer(() => Effect.sync(() => result.verifiedRawBase64.clear()))
 
               // Restore canonical tool IDs before session processing and persistence.
               // The reactive prefill retry remains scoped to request failures.

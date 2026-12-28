@@ -60,6 +60,8 @@ export type MaxStepInput = {
   /** Model-visible subset of the execute-bearing tool registry. */
   activeTools?: string[]
   agentID?: string
+  trustedInlineUrls?: ReadonlySet<string>
+  verifiedRawBase64?: ReadonlySet<string>
   /**
    * Tool-choice from the per-step args. Accepted (so the same processArgs object
    * can be spread in) but unused: candidates always run propose-only and the
@@ -158,6 +160,8 @@ export const runCandidate = (input: MaxStepInput, index: number): Effect.Effect<
       tools: schemaOnly,
       activeTools: input.activeTools,
       agentID: input.agentID,
+      trustedInlineUrls: input.trustedInlineUrls,
+      verifiedRawBase64: input.verifiedRawBase64,
       quietRetryDiagnostics: true,
       retryScope: "max-candidate",
       onTiming: (timing) => {
@@ -401,6 +405,8 @@ export const runMaxStep = (input: MaxStepInput): Effect.Effect<SessionProcessor.
         activeTools: input.activeTools,
         model: input.model,
         agentID: input.agentID,
+        trustedInlineUrls: input.trustedInlineUrls,
+        verifiedRawBase64: input.verifiedRawBase64,
       })
     }
 

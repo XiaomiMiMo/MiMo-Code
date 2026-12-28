@@ -4402,8 +4402,9 @@ NOTE: At any point in time through this workflow you should feel free to ask the
               cancelled || interrupted ? "cancelled" : failed || finalIsError ? "error" : "completed"
             yield* Effect.all(
               [
-                plugin
-                  .trigger(
+                Effect.gen(function* () {
+                  if (!(yield* plugin.hasHook("session.post"))) return
+                  yield* plugin.trigger(
                     "session.post",
                     {
                       sessionID,
@@ -4418,7 +4419,7 @@ NOTE: At any point in time through this workflow you should feel free to ask the
                     },
                     {},
                   )
-                  .pipe(Effect.ignore),
+                }).pipe(Effect.ignore),
                 mcp
                   .clients(mcpContext)
                   .pipe(
@@ -6044,6 +6045,7 @@ NOTE: At any point in time through this workflow you should feel free to ask the
                 // and hydrated base64 strings can be released before streaming begins.
                 const rawMsgs = msgs
                 const trustedInlineUrls = new Set<string>()
+                const verifiedRawBase64 = new Set<string>()
                 let hydratedMsgs: MessageV2.WithParts[] | undefined = yield* Effect.promise(() =>
                   isForkAgent
                     ? Promise.all(
@@ -6068,6 +6070,7 @@ NOTE: At any point in time through this workflow you should feel free to ask the
                   const forkCtx = forkCtxEffect ? yield* forkCtxEffect : undefined
                   if (!forkCtx) {
                     trustedInlineUrls.clear()
+                    verifiedRawBase64.clear()
                     hydratedMsgs = undefined
                     yield* slog.warn("fork agent runLoop: missing forkContext, failing actor", {
                       sessionID,
@@ -6081,15 +6084,19 @@ NOTE: At any point in time through this workflow you should feel free to ask the
                     // wrappers re-label as success.
                     return yield* Effect.fail(new Error("missing fork context"))
                   }
-                  const ownNew = hydratedMsgs.filter(
+                  let ownNew: MessageV2.WithParts[] | undefined = hydratedMsgs.filter(
                     (m) => m.info.id > forkCtx.watermarkMsgID && m.info.agentID === lastUser.agentID,
                   )
-                  const ownNewModelMsgs = yield* MessageV2.toModelMessagesEffect(ownNew, model, {
+                  let ownNewModelMsgs: ModelMessage[] | undefined = yield* MessageV2.toModelMessagesEffect(ownNew, model, {
                     languageProvider: (yield* provider.getLanguage(model)).provider,
+                    trustedUrls: trustedInlineUrls,
+                    verifiedRawBase64,
                   })
+                  ownNew = undefined
                   const prebuiltSystem = forkCtx.system
                   lastSystemPrompt = prebuiltSystem
                   let modelMsgs: ModelMessage[] | undefined = [...forkCtx.inheritedMessages, ...ownNewModelMsgs]
+                  ownNewModelMsgs = undefined
                   // additions is empty for fork agents: system is taken verbatim from
                   // forkCtx.system. Passed as `system` to handle.process for logging/replay.
                   const additions: string[] = []
@@ -6137,6 +6144,7 @@ NOTE: At any point in time through this workflow you should feel free to ask the
                       )
                     }
                     trustedInlineUrls.clear()
+                    verifiedRawBase64.clear()
                     hydratedMsgs = undefined
                     modelMsgs = undefined
                     return "break" as const
@@ -6176,38 +6184,46 @@ NOTE: At any point in time through this workflow you should feel free to ask the
                     toolChoice: isLastStep ? "none" : format.type === "json_schema" ? "required" : undefined,
                     agentID: lastUser.agentID,
                     trustedInlineUrls,
+                    verifiedRawBase64,
                   })
                   modelMsgs = undefined
                   const result = yield* forkStepEffect.pipe(
-                    Effect.ensuring(Effect.sync(() => trustedInlineUrls.clear())),
+                    Effect.ensuring(
+                      Effect.sync(() => {
+                        trustedInlineUrls.clear()
+                        verifiedRawBase64.clear()
+                      }),
+                    ),
                     Effect.onExit((exit) =>
-                      preStepTrajectory
-                        ? plugin
-                            .trigger(
-                              "session.userQuery.post",
-                              {
-                                sessionID,
-                                agentID: resolvedAgentID,
-                                step,
-                                messageID: lastUser.id,
-                                query,
-                                assistantMessageID: handle.message.id,
-                                finish: handle.message.finish,
-                                error: Exit.isFailure(exit)
-                                  ? Cause.pretty(exit.cause)
-                                  : sessionErrorText(handle.message.error),
-                                finalText: assistantFinalText(handle.message, MessageV2.parts(handle.message.id)),
-                                trajectory: withAssistantTrajectory(
-                                  preStepTrajectory,
-                                  handle.message,
-                                  MessageV2.parts(handle.message.id),
-                                ),
-                                systemPrompt: lastSystemPrompt,
-                              },
-                              {},
+                      Effect.gen(function* () {
+                        if (!preStepTrajectory && !(yield* plugin.hasHook("session.userQuery.post"))) return
+                        const trajectory = preStepTrajectory
+                          ? withAssistantTrajectory(
+                              preStepTrajectory,
+                              handle.message,
+                              MessageV2.parts(handle.message.id),
                             )
-                            .pipe(Effect.ignore)
-                        : Effect.void,
+                          : trajectoryForStep(rawMsgs, handle.message)
+                        yield* plugin.trigger(
+                          "session.userQuery.post",
+                          {
+                            sessionID,
+                            agentID: resolvedAgentID,
+                            step,
+                            messageID: lastUser.id,
+                            query,
+                            assistantMessageID: handle.message.id,
+                            finish: handle.message.finish,
+                            error: Exit.isFailure(exit)
+                              ? Cause.pretty(exit.cause)
+                              : sessionErrorText(handle.message.error),
+                            finalText: assistantFinalText(handle.message, MessageV2.parts(handle.message.id)),
+                            trajectory,
+                            systemPrompt: lastSystemPrompt,
+                          },
+                          {},
+                        )
+                      }).pipe(Effect.ignore),
                     ),
                   )
 
@@ -6354,6 +6370,8 @@ NOTE: At any point in time through this workflow you should feel free to ask the
                   // tool_results never look like a live transcript (anti-hallucination).
                   collapseCheckpointTail: true,
                   includeTools: false,
+                  trustedUrls: trustedInlineUrls,
+                  verifiedRawBase64,
                 }).pipe(
                   Effect.provideService(LLM.Service, llm),
                   Effect.provideService(ToolRegistry.Service, registry),
@@ -6406,6 +6424,7 @@ NOTE: At any point in time through this workflow you should feel free to ask the
                   toolChoice: isLastStep ? ("none" as const) : format.type === "json_schema" ? ("required" as const) : undefined,
                   agentID: lastUser.agentID,
                   trustedInlineUrls,
+                  verifiedRawBase64,
                 }
                 modelMsgs = undefined
 
@@ -6448,6 +6467,7 @@ NOTE: At any point in time through this workflow you should feel free to ask the
                     )
                   }
                   trustedInlineUrls.clear()
+                  verifiedRawBase64.clear()
                   hydratedMsgs = undefined
                   processArgs = undefined
                   return "break" as const
@@ -6494,35 +6514,42 @@ NOTE: At any point in time through this workflow you should feel free to ask the
                 processArgs = undefined
 
                 const result = yield* stepEffect.pipe(
-                  Effect.ensuring(Effect.sync(() => trustedInlineUrls.clear())),
+                  Effect.ensuring(
+                    Effect.sync(() => {
+                      trustedInlineUrls.clear()
+                      verifiedRawBase64.clear()
+                    }),
+                  ),
                   Effect.onExit((exit) =>
-                    preStepTrajectory
-                      ? plugin
-                          .trigger(
-                            "session.userQuery.post",
-                            {
-                              sessionID,
-                              agentID: resolvedAgentID,
-                              step,
-                              messageID: lastUser.id,
-                              query,
-                              assistantMessageID: handle.message.id,
-                              finish: handle.message.finish,
-                              error: Exit.isFailure(exit)
-                                ? Cause.pretty(exit.cause)
-                                : sessionErrorText(handle.message.error),
-                              finalText: assistantFinalText(handle.message, MessageV2.parts(handle.message.id)),
-                              trajectory: withAssistantTrajectory(
-                                preStepTrajectory,
-                                handle.message,
-                                MessageV2.parts(handle.message.id),
-                              ),
-                              systemPrompt: lastSystemPrompt,
-                            },
-                            {},
+                    Effect.gen(function* () {
+                      if (!preStepTrajectory && !(yield* plugin.hasHook("session.userQuery.post"))) return
+                      const trajectory = preStepTrajectory
+                        ? withAssistantTrajectory(
+                            preStepTrajectory,
+                            handle.message,
+                            MessageV2.parts(handle.message.id),
                           )
-                          .pipe(Effect.ignore)
-                      : Effect.void,
+                        : trajectoryForStep(rawMsgs, handle.message)
+                      yield* plugin.trigger(
+                        "session.userQuery.post",
+                        {
+                          sessionID,
+                          agentID: resolvedAgentID,
+                          step,
+                          messageID: lastUser.id,
+                          query,
+                          assistantMessageID: handle.message.id,
+                          finish: handle.message.finish,
+                          error: Exit.isFailure(exit)
+                            ? Cause.pretty(exit.cause)
+                            : sessionErrorText(handle.message.error),
+                          finalText: assistantFinalText(handle.message, MessageV2.parts(handle.message.id)),
+                          trajectory,
+                          systemPrompt: lastSystemPrompt,
+                        },
+                        {},
+                      )
+                    }).pipe(Effect.ignore),
                   ),
                 )
 
