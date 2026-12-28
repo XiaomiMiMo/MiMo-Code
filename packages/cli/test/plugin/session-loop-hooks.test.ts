@@ -3,6 +3,7 @@ import { pathToFileURL } from "url"
 import { afterEach, describe, expect, test } from "bun:test"
 import { Effect, Exit, Layer } from "effect"
 import { Instance } from "../../src/project/instance"
+import { Plugin } from "../../src/plugin"
 import { Session } from "../../src/session"
 import { SessionPrompt } from "../../src/session/prompt"
 import { Log } from "../../src/util"
@@ -15,9 +16,12 @@ afterEach(async () => {
   await Instance.disposeAll()
 })
 
-function run<A, E>(fx: Effect.Effect<A, E, SessionPrompt.Service | Session.Service>) {
+function run<A, E>(fx: Effect.Effect<A, E, SessionPrompt.Service | Session.Service | Plugin.Service>) {
   return Effect.runPromise(
-    fx.pipe(Effect.scoped, Effect.provide(Layer.mergeAll(SessionPrompt.defaultLayer, Session.defaultLayer))),
+    fx.pipe(
+      Effect.scoped,
+      Effect.provide(Layer.mergeAll(SessionPrompt.defaultLayer, Session.defaultLayer, Plugin.defaultLayer)),
+    ),
   )
 }
 
@@ -152,6 +156,178 @@ describe("SessionPrompt session loop hooks", () => {
         expect(events[4]).toMatch(/^post:completed:hook answer:\d+$/)
         expect(Number(events[4]?.split(":").pop())).toBeGreaterThan(0)
         expect(stub.captures.length).toBe(1)
+      } finally {
+        await stub.stop()
+      }
+    },
+    { timeout: 30_000 },
+  )
+
+  test(
+    "userQuery.post preserves experimental.chat.messages.transform mutations while summarizing inline media",
+    async () => {
+      const stub = startScriptedLLMServer([{ lines: textStopResponse("transform answer") }])
+      try {
+        await using tmp = await tmpdir({ git: true })
+        const capturePath = path.join(tmp.path, "post-trajectory.json")
+        const file = path.join(tmp.path, "plugin.ts")
+        await Bun.write(
+          file,
+          [
+            "import * as fs from 'fs/promises'",
+            `const CAPTURE = ${JSON.stringify(capturePath)}`,
+            "export default async () => ({",
+            '  "experimental.chat.messages.transform": async (_input, output) => {',
+            "    for (const msg of output.messages) {",
+            "      if (msg.info.role !== 'user') continue",
+            "      msg.parts = msg.parts.map((part) =>",
+            "        part.type === 'text' ? { ...part, text: `${part.text} [transformed]` } : part,",
+            "      )",
+            "    }",
+            "  },",
+            '  "session.userQuery.post": async (input) => {',
+            "    await fs.writeFile(CAPTURE, JSON.stringify(input.trajectory))",
+            "  },",
+            "})",
+            "",
+          ].join("\n"),
+        )
+        await Bun.write(
+          path.join(tmp.path, "mimocode.json"),
+          JSON.stringify({
+            $schema: "https://opencode.ai/config.json",
+            plugin: [pathToFileURL(file).href],
+            enabled_providers: ["alibaba"],
+            provider: {
+              alibaba: { options: { apiKey: "test-key", baseURL: `${stub.origin}/v1` } },
+            },
+            agent: { build: { model: "alibaba/qwen-plus" } },
+          }),
+        )
+
+        const png1x1 =
+          "data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8z8BQDwAEhQGAhKmMIQAAAABJRU5ErkJggg=="
+
+        await Instance.provide({
+          directory: tmp.path,
+          fn: () =>
+            run(
+              Effect.gen(function* () {
+                const plugin = yield* Plugin.Service
+                expect(yield* plugin.hasHook("session.userQuery.post")).toBe(true)
+                expect(yield* plugin.hasHook("session.llm.request")).toBe(false)
+                const sessions = yield* Session.Service
+                const prompt = yield* SessionPrompt.Service
+                const session = yield* sessions.create({ title: "transform-trajectory" })
+                yield* prompt.prompt({
+                  sessionID: session.id,
+                  agent: "build",
+                  parts: [
+                    { type: "text", text: "inspect" },
+                    { type: "file", mime: "image/png", filename: "shot.png", url: png1x1 },
+                  ],
+                })
+              }),
+            ),
+        })
+
+        const trajectory = JSON.parse(await Bun.file(capturePath).text()) as Array<{
+          role: string
+          parts: Array<{ type: string; text?: string; url?: string }>
+        }>
+        const userEntry = trajectory.find((m) => m.role === "user")
+        const assistantEntry = trajectory.find((m) => m.role === "assistant")
+        expect(userEntry?.parts.some((p) => p.type === "text" && p.text === "inspect [transformed]")).toBe(true)
+        expect(userEntry?.parts.some((p) => p.type === "file" && p.url === "[data-url:image/png:shot.png]")).toBe(true)
+        expect(assistantEntry?.parts.some((p) => p.type === "text" && p.text === "transform answer")).toBe(true)
+      } finally {
+        await stub.stop()
+      }
+    },
+    { timeout: 30_000 },
+  )
+
+  test(
+    "userQuery.post still fires for a file hook hot-reloaded mid-step and summarizes stored media",
+    async () => {
+      const fs = await import("fs/promises")
+      await using tmp = await tmpdir({
+        git: true,
+        init: async (dir) => {
+          await fs.mkdir(path.join(dir, ".mimocode", "hooks"), { recursive: true })
+        },
+      })
+      const capturePath = path.join(tmp.path, "late-post-trajectory.json")
+      const stub = startScriptedLLMServer([
+        {
+          lines: textStopResponse("late hook answer"),
+          beforeReply: async () => {
+            await Bun.write(
+              path.join(tmp.path, ".mimocode", "hooks", "late-post.ts"),
+              [
+                "import * as fs from 'fs/promises'",
+                `const CAPTURE = ${JSON.stringify(capturePath)}`,
+                "export default {",
+                '  "session.userQuery.post": async (input) => {',
+                "    await fs.writeFile(CAPTURE, JSON.stringify({ finalText: input.finalText, trajectory: input.trajectory }))",
+                "  },",
+                "}",
+                "",
+              ].join("\n"),
+            )
+            // Wait past FILE_HOOK_CHECK_INTERVAL_MS (500ms) so freshFileHooks picks up the new file at step exit.
+            await Bun.sleep(650)
+          },
+        },
+      ])
+      try {
+        await Bun.write(
+          path.join(tmp.path, "mimocode.json"),
+          JSON.stringify({
+            $schema: "https://opencode.ai/config.json",
+            enabled_providers: ["alibaba"],
+            provider: {
+              alibaba: { options: { apiKey: "test-key", baseURL: `${stub.origin}/v1` } },
+            },
+            agent: { build: { model: "alibaba/qwen-plus" } },
+          }),
+        )
+
+        const png1x1 =
+          "data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8z8BQDwAEhQGAhKmMIQAAAABJRU5ErkJggg=="
+
+        await Instance.provide({
+          directory: tmp.path,
+          fn: () =>
+            run(
+              Effect.gen(function* () {
+                const plugin = yield* Plugin.Service
+                expect(yield* plugin.hasHook("session.userQuery.post")).toBe(false)
+                const sessions = yield* Session.Service
+                const prompt = yield* SessionPrompt.Service
+                const session = yield* sessions.create({ title: "hot-reload-post" })
+                yield* prompt.prompt({
+                  sessionID: session.id,
+                  agent: "build",
+                  parts: [
+                    { type: "text", text: "check late hook" },
+                    { type: "file", mime: "image/png", filename: "late.png", url: png1x1 },
+                  ],
+                })
+                expect(yield* plugin.hasHook("session.userQuery.post")).toBe(true)
+              }),
+            ),
+        })
+
+        const captured = JSON.parse(await Bun.file(capturePath).text()) as {
+          finalText?: string
+          trajectory: Array<{ role: string; parts: Array<{ type: string; text?: string; url?: string }> }>
+        }
+        expect(captured.finalText).toBe("late hook answer")
+        const userEntry = captured.trajectory.find((m) => m.role === "user")
+        const assistantEntry = captured.trajectory.find((m) => m.role === "assistant")
+        expect(userEntry?.parts.some((p) => p.type === "file" && p.url === "[data-url:image/png:late.png]")).toBe(true)
+        expect(assistantEntry?.parts.some((p) => p.type === "text" && p.text === "late hook answer")).toBe(true)
       } finally {
         await stub.stop()
       }

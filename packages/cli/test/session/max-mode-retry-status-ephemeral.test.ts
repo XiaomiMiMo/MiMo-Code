@@ -1,7 +1,7 @@
 import { describe, expect, test } from "bun:test"
 import { Effect } from "effect"
 import * as Stream from "effect/Stream"
-import { runCandidate, judge, type MaxStepInput } from "../../src/session/max-mode"
+import { runCandidate, runMaxStep, judge, type MaxStepInput } from "../../src/session/max-mode"
 import type { LLM } from "../../src/session/llm"
 
 /**
@@ -66,5 +66,50 @@ describe("max-mode ensemble stream input contract", () => {
     expect(judgeCall?.quietRetryDiagnostics).toBe(true)
     expect(judgeCall?.retryScope).toBe("max-judge")
     expect(judgeCall?.ephemeral).toBeFalsy()
+  })
+
+  test("forwards read-only trustedInlineUrls and verifiedRawBase64 to candidates and fallback process", async () => {
+    const trustedInlineUrls = new Set(["data:image/png;base64,Zm9v"])
+    const verifiedRawBase64 = new Set(["Zm9v"])
+
+    const { llm, calls } = captureLLM()
+    await Effect.runPromise(
+      runCandidate(
+        {
+          ...baseInput(llm),
+          trustedInlineUrls,
+          verifiedRawBase64,
+        },
+        0,
+      ),
+    )
+    expect(calls).toHaveLength(1)
+    expect(calls[0]?.trustedInlineUrls).toBe(trustedInlineUrls)
+    expect(calls[0]?.verifiedRawBase64).toBe(verifiedRawBase64)
+
+    const fallbackCalls: LLM.StreamInput[] = []
+    const failingLLM = {
+      buildSystemArray: () => Effect.succeed([]),
+      stream: () => Stream.fail(new Error("candidate failed")),
+    } as unknown as LLM.Interface
+    await Effect.runPromise(
+      runMaxStep({
+        ...baseInput(failingLLM),
+        candidates: 2,
+        trustedInlineUrls,
+        verifiedRawBase64,
+        handle: {
+          process: (input: LLM.StreamInput) => {
+            fallbackCalls.push(input)
+            return Effect.succeed("stop")
+          },
+        } as any,
+      }),
+    )
+    expect(fallbackCalls).toHaveLength(1)
+    expect(fallbackCalls[0]?.trustedInlineUrls).toBe(trustedInlineUrls)
+    expect(fallbackCalls[0]?.verifiedRawBase64).toBe(verifiedRawBase64)
+    expect(trustedInlineUrls.size).toBe(1)
+    expect(verifiedRawBase64.size).toBe(1)
   })
 })

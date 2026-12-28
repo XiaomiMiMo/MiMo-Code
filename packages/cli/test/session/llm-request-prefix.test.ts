@@ -197,4 +197,65 @@ describe("buildLLMRequestPrefix", () => {
       expect(r3.inheritedMessages.slice(0, r2.inheritedMessages.length)).toEqual(r2.inheritedMessages)
     })
   })
+
+  test("includeTools: false returns identical system and messages while skipping tool schema generation", async () => {
+    await using tmp = await tmpdir({ git: true })
+    await withServices(tmp.path, async (rt) => {
+      const session = await rt.runPromise(SessionNs.Service.use((svc) => svc.create({})))
+      const userID = MessageID.ascending()
+      await rt.runPromise(
+        SessionNs.Service.use((svc) =>
+          svc.updateMessage({
+            id: userID,
+            sessionID: session.id,
+            role: "user",
+            time: { created: Date.now() },
+            agent: "build",
+            model: { providerID: ProviderID.make("test"), modelID: ModelID.make("test") },
+            tools: {},
+            mode: "",
+          } as unknown as MessageV2.Info),
+        ),
+      )
+      await rt.runPromise(
+        SessionNs.Service.use((svc) =>
+          svc.updatePart({
+            id: PartID.ascending(),
+            sessionID: session.id,
+            messageID: userID,
+            type: "text",
+            text: "prefix without tools",
+          }),
+        ),
+      )
+      const msgs = await rt.runPromise(SessionNs.Service.use((svc) => svc.messages({ sessionID: session.id })))
+      const agent = makeAgent()
+      const model = ProviderTest.model()
+
+      const full = await rt.runPromise(
+        buildLLMRequestPrefix({
+          sessionID: session.id,
+          agent,
+          model,
+          msgs,
+          additions: ["extra-system"],
+        }),
+      )
+      const withoutTools = await rt.runPromise(
+        buildLLMRequestPrefix({
+          sessionID: session.id,
+          agent,
+          model,
+          msgs,
+          additions: ["extra-system"],
+          includeTools: false,
+        }),
+      )
+
+      expect(Object.keys(full.tools).length).toBeGreaterThan(0)
+      expect(withoutTools.tools).toEqual({})
+      expect(withoutTools.system).toEqual(full.system)
+      expect(withoutTools.inheritedMessages).toEqual(full.inheritedMessages)
+    })
+  })
 })

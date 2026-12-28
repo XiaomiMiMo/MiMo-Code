@@ -147,34 +147,49 @@ export function externalize<T extends { mime: string; url: string }>(file: T, ro
   return { ...file, url: put(bytes, root) }
 }
 
-function inline<T extends { mime: string; url: string }>(file: T, bytes: Buffer | undefined): T {
-  return bytes ? { ...file, url: `data:${file.mime};base64,${bytes.toString("base64")}` } : file
+function inline<T extends { mime: string; url: string }>(
+  file: T,
+  bytes: Buffer | undefined,
+  trustedUrls?: Set<string>,
+): T {
+  if (!bytes) return file
+  const url = `data:${file.mime};base64,${bytes.toString("base64")}`
+  if (bytes.length > 0) trustedUrls?.add(url)
+  return { ...file, url }
 }
 
 /**
  * Inverse of `externalize`. A reference whose blob is missing or corrupt stays a
  * reference; callers check `isBlobUrl` on the result to tell it apart.
  */
-export function hydrate<T extends { mime: string; url: string }>(file: T, root = ROOT): T {
+export function hydrate<T extends { mime: string; url: string }>(
+  file: T,
+  root = ROOT,
+  trustedUrls?: Set<string>,
+): T {
   const sha = referenceOf(file.url)
   if (!sha) return file
   const target = blobPath(sha, root)
   try {
     const stat = fs.statSync(target)
-    return inline(file, verifiedBytes(sha, fs.readFileSync(target), stat, target))
+    return inline(file, verifiedBytes(sha, fs.readFileSync(target), stat, target), trustedUrls)
   } catch {
     return file
   }
 }
 
 /** `hydrate` without blocking the event loop on the read. */
-export async function hydrateAsync<T extends { mime: string; url: string }>(file: T, root = ROOT): Promise<T> {
+export async function hydrateAsync<T extends { mime: string; url: string }>(
+  file: T,
+  root = ROOT,
+  trustedUrls?: Set<string>,
+): Promise<T> {
   const sha = referenceOf(file.url)
   if (!sha) return file
   const target = blobPath(sha, root)
   try {
     const stat = await fs.promises.stat(target)
-    return inline(file, verifiedBytes(sha, await fs.promises.readFile(target), stat, target))
+    return inline(file, verifiedBytes(sha, await fs.promises.readFile(target), stat, target), trustedUrls)
   } catch {
     return file
   }
@@ -402,7 +417,7 @@ export function hydratePart<P extends object>(part: P, root = ROOT): P {
 export async function hydrateFilesAsync<P extends object>(
   part: P,
   root = ROOT,
-  options?: { media?: boolean; toolOutput?: boolean },
+  options?: { media?: boolean; toolOutput?: boolean; trustedUrls?: Set<string> },
 ): Promise<P> {
   const hydrateMediaFiles = options?.media ?? true
   const hydrateToolOutput = options?.toolOutput ?? true
@@ -421,7 +436,7 @@ export async function hydrateFilesAsync<P extends object>(
   if (files.length === 0 && !outputRef) return part
 
   const [loadedEntries, hydratedOutput] = await Promise.all([
-    Promise.all(files.map(async (file) => [file, await hydrateAsync(file, root)] as const)),
+    Promise.all(files.map(async (file) => [file, await hydrateAsync(file, root, options?.trustedUrls)] as const)),
     outputRef ? readTextAsync(outputRef, root) : Promise.resolve(undefined),
   ])
 

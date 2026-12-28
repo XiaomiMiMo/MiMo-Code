@@ -64,7 +64,7 @@ export function isValidInlineBase64(value: string, start: number): boolean {
   return true
 }
 
-function inlineBase64Start(attachment: ToolAttachment): number {
+function inlineBase64Start(attachment: ToolAttachment, trustedUrls?: ReadonlySet<string>): number {
   const cached = inlineStartCache.get(attachment)
   if (cached && cached.url === attachment.url && cached.mime === attachment.mime) {
     return cached.start
@@ -73,12 +73,12 @@ function inlineBase64Start(attachment: ToolAttachment): number {
   const url = attachment.url
   if (url.length >= 14 && url.slice(0, 5).toLowerCase() === "data:") {
     const comma = url.indexOf(",")
-    if (comma >= 13 && comma <= 256) {
+    if (comma >= 13 && comma <= 256 && comma + 1 < url.length) {
       const header = url.slice(5, comma)
       if (header.slice(-7).toLowerCase() === ";base64") {
         const mime = header.slice(0, -7)
         if (mime && !mime.includes(";") && mime.toLowerCase() === attachment.mime.toLowerCase()) {
-          if (isValidInlineBase64(url, comma + 1)) {
+          if (trustedUrls?.has(url) || isValidInlineBase64(url, comma + 1)) {
             start = comma + 1
           }
         }
@@ -172,10 +172,11 @@ export function routeToolAttachment(input: {
   attachment: ToolAttachment
   allowNative: boolean
   languageProvider?: string
+  trustedUrls?: ReadonlySet<string>
 }): ToolAttachmentRoute {
   if (!modelAcceptsMime(input.model, input.attachment.mime)) return "placeholder"
   let inline: boolean | undefined
-  const isInline = () => (inline ??= inlineBase64Start(input.attachment) !== -1)
+  const isInline = () => (inline ??= inlineBase64Start(input.attachment, input.trustedUrls) !== -1)
   if (input.allowNative && providerAcceptsNative(input.model, input.attachment, isInline, input.languageProvider)) {
     return "native"
   }
@@ -183,11 +184,17 @@ export function routeToolAttachment(input: {
   return "placeholder"
 }
 
-export function inlineToolAttachment(attachment: ToolAttachment) {
-  const start = inlineBase64Start(attachment)
+export function inlineToolAttachment(
+  attachment: ToolAttachment,
+  trustedUrls?: ReadonlySet<string>,
+  verifiedRawBase64?: Set<string>,
+) {
+  const start = inlineBase64Start(attachment, trustedUrls)
   if (start === -1) return undefined
+  const data = attachment.url.slice(start)
+  verifiedRawBase64?.add(data)
   return {
-    data: attachment.url.slice(start),
+    data,
     mediaType: attachment.mime,
   }
 }

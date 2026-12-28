@@ -358,6 +358,29 @@ describe("stored media stay off machine-specific surfaces", () => {
     expect(JSON.stringify(part)).toContain("[data-url:image/png:a.png]")
     expect(JSON.stringify(part)).not.toContain("mimo-blob:")
   })
+
+  test("hydrate and hydrateAsync record freshly materialized data URLs in trustedUrls only for verified blobs", async () => {
+    const root = AttachmentBlob.ROOT
+    const stored = AttachmentBlob.externalize({ mime: "image/png", url: PNG_URL }, root)
+    const missing = { mime: "image/png", url: "mimo-blob://sha256/" + "0".repeat(64) }
+    const remote = { mime: "image/png", url: "https://example.com/a.png" }
+
+    const syncTrusted = new Set<string>()
+    const syncOut = AttachmentBlob.hydrate(stored, root, syncTrusted)
+    AttachmentBlob.hydrate(missing, root, syncTrusted)
+    AttachmentBlob.hydrate(remote, root, syncTrusted)
+    expect(syncOut.url).toBe(PNG_URL)
+    expect(syncTrusted.has(PNG_URL)).toBe(true)
+    expect(syncTrusted.size).toBe(1)
+
+    const asyncTrusted = new Set<string>()
+    const asyncOut = await AttachmentBlob.hydrateAsync(stored, root, asyncTrusted)
+    await AttachmentBlob.hydrateAsync(missing, root, asyncTrusted)
+    await AttachmentBlob.hydrateAsync(remote, root, asyncTrusted)
+    expect(asyncOut.url).toBe(PNG_URL)
+    expect(asyncTrusted.has(PNG_URL)).toBe(true)
+    expect(asyncTrusted.size).toBe(1)
+  })
 })
 
 const it = testEffect(Layer.mergeAll(SessionNs.defaultLayer, SessionPrompt.defaultLayer, CrossSpawnSpawner.defaultLayer))

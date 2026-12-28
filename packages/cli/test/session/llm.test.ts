@@ -108,6 +108,28 @@ describe("session.llm.unwrapInlineDataUrls", () => {
     expect(parts[1]).toEqual({ type: "file", data: "YmFy", mediaType: "image/webp" })
     expect(parts[2]).toEqual({ type: "image", image: "YmFy", mediaType: "image/jpeg" })
   })
+
+  test("populates verifiedRawBase64 and still rejects untrusted large payloads with a mid-string invalid character", () => {
+    const trustedUrl = `data:image/png;base64,${"AAAA".repeat(2048)}`
+    const corruptedMid = `data:image/png;base64,${"AAAA".repeat(1024)}!AAA${"AAAA".repeat(1023)}`
+    const trustedUrls = new Set([trustedUrl])
+    const verified = new Set<string>()
+    const messages: ModelMessage[] = [
+      {
+        role: "user",
+        content: [
+          { type: "file", data: trustedUrl, mediaType: "image/png" },
+          { type: "file", data: corruptedMid, mediaType: "image/png" },
+        ],
+      },
+    ]
+    const out = LLM.unwrapInlineDataUrls(messages, trustedUrls, verified)
+    const parts = out[0]!.content as Array<Record<string, unknown>>
+    expect(parts[0]).toEqual({ type: "file", data: "AAAA".repeat(2048), mediaType: "image/png" })
+    expect(parts[1]).toEqual({ type: "file", data: corruptedMid, mediaType: "image/png" })
+    expect(verified.has("AAAA".repeat(2048))).toBe(true)
+    expect(verified.size).toBe(1)
+  })
 })
 
 describe("session.llm.hasToolCalls", () => {
@@ -2010,6 +2032,136 @@ export default async () => ({ "chat.params": async () => {
         expect(config?.temperature).toBe(0.3)
         expect(config?.topP).toBe(0.8)
         expect(config?.maxOutputTokens).toBe(ProviderTransform.maxOutputTokens(resolved))
+      },
+    })
+  })
+
+  test("omits request.body from start-step events and keeps caller trusted sets intact across retries", async () => {
+    const server = state.server
+    if (!server) throw new Error("Server not initialized")
+
+    const pngBase64 =
+      "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8z8BQDwAEhQGAhKmMIQAAAABJRU5ErkJggg=="
+    const pngDataUrl = `data:image/png;base64,${pngBase64}`
+
+    const source = await loadFixture("openai", "gpt-5")
+    const req1 = waitRequest(
+      "/responses",
+      new Response(JSON.stringify({ error: { message: "transient overload" } }), {
+        status: 503,
+        headers: { "Content-Type": "application/json", "retry-after-ms": "1" },
+      }),
+    )
+    const req2 = waitRequest(
+      "/responses",
+      createEventResponse([
+        {
+          type: "response.created",
+          response: { id: "resp-strip-req-body", created_at: Math.floor(Date.now() / 1000), model: source.model.id },
+        },
+        {
+          type: "response.output_item.added",
+          output_index: 0,
+          item: { id: "msg-strip-req-body", type: "message", role: "assistant", content: [] },
+        },
+        {
+          type: "response.output_text.delta",
+          item_id: "msg-strip-req-body",
+          output_index: 0,
+          content_index: 0,
+          delta: "ok",
+        },
+        {
+          type: "response.completed",
+          response: {
+            id: "resp-strip-req-body",
+            usage: { input_tokens: 10, output_tokens: 1, total_tokens: 11 },
+          },
+        },
+      ]),
+    )
+
+    const providerID = source.provider.id
+    const { model } = source
+    await using tmp = await tmpdir({
+      init: async (dir) => {
+        await Filesystem.write(
+          path.join(dir, "mimocode.json"),
+          JSON.stringify({
+            $schema: "https://opencode.ai/config.json",
+            enabled_providers: [providerID],
+            provider: {
+              [providerID]: {
+                options: { apiKey: "test-key", baseURL: `${server.url.origin}` },
+              },
+            },
+          }),
+        )
+      },
+    })
+
+    await Instance.provide({
+      directory: tmp.path,
+      fn: async () => {
+        const resolved = await getModel(ProviderID.make(providerID), ModelID.make(model.id))
+        const sessionID = SessionID.make("session-strip-req-body")
+        const agent = {
+          name: "test",
+          mode: "primary",
+          options: {},
+          permission: [{ permission: "*", pattern: "*", action: "allow" }],
+        } satisfies Agent.Info
+        const user = {
+          id: MessageID.make("user-strip-req-body"),
+          sessionID,
+          role: "user",
+          time: { created: Date.now() },
+          agent: agent.name,
+          model: { providerID: ProviderID.make(providerID), modelID: resolved.id },
+        } satisfies MessageV2.User
+        const trustedInlineUrls = new Set([pngDataUrl])
+        const verifiedRawBase64 = new Set([pngBase64])
+        const startStepRequests: Array<unknown> = []
+
+        await llm.runPromise((svc) =>
+          svc
+            .stream({
+              user,
+              sessionID,
+              model: resolved,
+              agent,
+              system: ["You are a helpful assistant."],
+              messages: [
+                {
+                  role: "user",
+                  content: [
+                    { type: "text", text: "describe" },
+                    { type: "file", mediaType: "image/png", filename: "dot.png", data: pngDataUrl },
+                  ],
+                },
+              ],
+              tools: {},
+              retries: 1,
+              trustedInlineUrls,
+              verifiedRawBase64,
+            })
+            .pipe(
+              Stream.runForEach((event) =>
+                Effect.sync(() => {
+                  if (event.type === "start-step") startStepRequests.push(event.request)
+                }),
+              ),
+            ),
+        )
+
+        const [first, second] = await Promise.all([req1, req2])
+        expect(JSON.stringify(first.body)).toContain(pngBase64)
+        expect(JSON.stringify(second.body)).toContain(pngBase64)
+        expect(startStepRequests.length).toBe(1)
+        expect((startStepRequests[0] as { body?: unknown } | undefined)?.body).toBeUndefined()
+        // LLM.stream must treat caller-owned trust sets as read-only so retries and concurrent callers keep them.
+        expect(trustedInlineUrls.has(pngDataUrl)).toBe(true)
+        expect(verifiedRawBase64.has(pngBase64)).toBe(true)
       },
     })
   })

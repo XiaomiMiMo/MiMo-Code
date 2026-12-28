@@ -758,6 +758,7 @@ export const handle = Effect.fn("MCP.sampling.handle")(function* (input: HandleI
       // just one of them.
       providerSignal = input.signal ? AbortSignal.any([fiberSignal, input.signal]) : fiberSignal
       const stream = streamText({
+        experimental_include: { requestBody: false },
         model: language,
         system: input.params.systemPrompt,
         messages: converted.messages,

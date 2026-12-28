@@ -247,4 +247,87 @@ describe("session tool attachment routing", () => {
       }),
     ).toBe("screenshot.png")
   })
+
+  test("records verified raw base64 payloads for native tool-result attachments end-to-end", async () => {
+    const { MessageV2 } = await import("../../src/session/message-v2")
+    const { MessageID, PartID, SessionID } = await import("../../src/session/schema")
+
+    const rawBase64 =
+      "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8z8BQDwAEhQGAhKmMIQAAAABJRU5ErkJggg=="
+    const dataUrl = `data:image/png;base64,${rawBase64}`
+    const trustedUrls = new Set([dataUrl])
+    const verifiedRawBase64 = new Set<string>()
+    const model = makeModel({ npm: "@ai-sdk/anthropic", id: "claude-sonnet-4-5", image: true })
+    const sessionID = SessionID.make("ses_tool_verified")
+    const userMsgID = MessageID.make("msg_u1")
+    const asstMsgID = MessageID.make("msg_a1")
+
+    const modelMsgs = await MessageV2.toModelMessages(
+      [
+        {
+          info: {
+            id: userMsgID,
+            sessionID,
+            role: "user",
+            time: { created: 1 },
+            agent: "build",
+            model: { providerID: model.providerID, modelID: model.id },
+          },
+          parts: [{ id: PartID.make("p_u1"), sessionID, messageID: userMsgID, type: "text", text: "open image" }],
+        },
+        {
+          info: {
+            id: asstMsgID,
+            sessionID,
+            role: "assistant",
+            parentID: userMsgID,
+            time: { created: 2 },
+            modelID: model.id,
+            providerID: model.providerID,
+            mode: "build",
+            agent: "build",
+            path: { cwd: "/tmp/example", root: "/tmp/example" },
+            cost: 0,
+            tokens: { input: 0, output: 0, reasoning: 0, cache: { read: 0, write: 0 } },
+          },
+          parts: [
+            {
+              id: PartID.make("p_t1"),
+              sessionID,
+              messageID: asstMsgID,
+              type: "tool",
+              callID: "call_img",
+              tool: "read",
+              state: {
+                status: "completed",
+                input: { filePath: "/tmp/example/shot.png" },
+                output: "Read image",
+                title: "shot.png",
+                metadata: {},
+                time: { start: 2, end: 3 },
+                attachments: [
+                  {
+                    id: PartID.make("p_f1"),
+                    sessionID,
+                    messageID: asstMsgID,
+                    type: "file",
+                    mime: "image/png",
+                    filename: "shot.png",
+                    url: dataUrl,
+                  },
+                ],
+              },
+            },
+          ],
+        },
+      ],
+      model,
+      { trustedUrls, verifiedRawBase64 },
+    )
+
+    expect(verifiedRawBase64.has(rawBase64)).toBe(true)
+    const toolMsg = modelMsgs.find((m) => m.role === "tool")
+    expect(toolMsg).toBeDefined()
+    expect(JSON.stringify(toolMsg)).toContain(rawBase64)
+  })
 })
