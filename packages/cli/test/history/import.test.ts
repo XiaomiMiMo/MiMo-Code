@@ -12,13 +12,15 @@ import { HistoryFtsTable, HistoryIndexMigrationTable } from "../../src/history/f
 import { ExternalImportTable } from "../../src/session/external-import.sql"
 import { MessageTable, PartTable, SessionTable } from "../../src/session/session.sql"
 import { ProjectTable } from "../../src/project/project.sql"
+import { Instance } from "../../src/project/instance"
 import { stopIndexMigration } from "../../src/history/migration"
 import { tmpdir } from "../fixture/fixture"
 import * as QueueSync from "../../src/inbox/sync"
 import { MessageID, SessionID } from "../../src/session/schema"
 
 const files: string[] = []
-beforeEach(() => {
+beforeEach(async () => {
+  await Instance.disposeAll()
   const db = Database.Client()
   stopIndexMigration(db)
   db.delete(ExternalImportTable).run()

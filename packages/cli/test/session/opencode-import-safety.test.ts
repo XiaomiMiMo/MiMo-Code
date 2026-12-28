@@ -7,12 +7,14 @@ import * as QueueSync from "../../src/inbox/sync"
 import { MessageID, SessionID } from "../../src/session/schema"
 import { SessionTable } from "../../src/session/session.sql"
 import { stopIndexMigration } from "../../src/history/migration"
+import { Instance } from "../../src/project/instance"
 import { tmpdir } from "../fixture/fixture"
 
 const tables = ["project", "session", "message", "part", "history_fts", "external_import", "inbox", "inbox_lane_state", "inbox_session_epoch"]
 const queueTables = ["inbox", "inbox_lane_state", "inbox_session_epoch"]
 
-beforeEach(() => {
+beforeEach(async () => {
+  await Instance.disposeAll()
   const db = Database.Client()
   stopIndexMigration(db)
   for (const table of [...tables].reverse()) db.$client.exec(`DELETE FROM ${table}`)

@@ -1,7 +1,7 @@
 // An embedding host that renders a conversation before the engine has created its
 // session brings its own `ses_` id, so the row is never rewritten after the fact.
 // Spec: docs/compose/spec/client-supplied-session-id.md
-import { describe, expect, test } from "bun:test"
+import { afterEach, describe, expect, test } from "bun:test"
 import { Cause, Effect } from "effect"
 import { Instance } from "../../src/project/instance"
 import { Session } from "../../src/session"
@@ -10,6 +10,8 @@ import { Identifier } from "../../src/id/id"
 import { SessionID } from "../../src/session/schema"
 import { AppRuntime } from "../../src/effect/app-runtime"
 import { tmpdir } from "../fixture/fixture"
+
+afterEach(() => Instance.disposeAll())
 
 const run = AppRuntime.runPromise
 
@@ -69,7 +71,7 @@ describe("client-supplied session id", () => {
         const create = () =>
           app.request("/session", {
             method: "POST",
-            headers: { "content-type": "application/json" },
+            headers: { "content-type": "application/json", "x-mimocode-directory": tmp.path },
             body: JSON.stringify({ id: supplied }),
           })
         expect((await create()).status).toBe(200)
