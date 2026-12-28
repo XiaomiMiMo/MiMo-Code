@@ -26,6 +26,7 @@ import { Git } from "@/git"
 import { Deferred, Effect, Fiber, Stream } from "effect"
 import { ChildProcess } from "effect/unstable/process"
 import { ChildProcessSpawner } from "effect/unstable/process/ChildProcessSpawner"
+import { PlatformError } from "effect/PlatformError"
 import * as BashTokenEfficient from "./bash_token_efficient_pipeline"
 import * as BashTokenEfficientHeuristic from "./bash_token_efficient_heuristic"
 
@@ -988,11 +989,18 @@ export const BashTool = Tool.define(
           ? previewTokens(ctx.remainingContext) * 4
           : bytes
       const limit = total > target + 1024 ? target : bytes
-      const end = tail(raw, limit)
-      if (end.cut) cut = true
+      let end = tail(raw, limit)
       if (!file && end.cut) {
-        file = yield* trunc.write(raw)
+        // An optional preview must not fail a successful command when storage
+        // is unavailable. The full output still fits the original limit.
+        file = yield* trunc.write(raw).pipe(
+          Effect.catchDefect((error) =>
+            error instanceof PlatformError && total <= bytes ? Effect.succeed("") : Effect.die(error),
+          ),
+        )
+        if (!file) end = { text: raw, cut: false }
       }
+      if (end.cut) cut = true
 
       // Token-efficient post-cleanse: RTK-style ANSI strip / progress fold /
       // secret redact / long-line elide. Only applied when no tool storage is

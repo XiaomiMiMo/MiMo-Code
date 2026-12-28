@@ -1,6 +1,7 @@
 import { afterEach, beforeEach, describe, expect, test } from "bun:test"
 import { z } from "zod"
 import { Effect, Layer, ManagedRuntime } from "effect"
+import { systemError } from "effect/PlatformError"
 import fs from "fs/promises"
 import os from "os"
 import path from "path"
@@ -1628,6 +1629,22 @@ describe("tool.bash truncation", () => {
           expect(result.output.length).toBeLessThan(full.length)
           expect((await Effect.runPromise(bash.execute({ command, max_output_tokens: 20_000 }, narrow))).output).toBe(full)
           expect((await Effect.runPromise(bash.execute({ command }, { ...ctx, remainingContext: 900_000 }))).output).toBe(full)
+
+          const storage = await runtime.runPromise(Effect.service(Truncate.Service))
+          const error = systemError({ _tag: "AlreadyExists", module: "FileSystem", method: "makeDirectory" })
+          const blocked = await runtime.runPromise(
+            BashTool.pipe(
+              Effect.flatMap((info) => info.init()),
+              Effect.provideService(Truncate.Service, { ...storage, write: () => Effect.die(error) }),
+            ),
+          )
+          const fallback = await Effect.runPromise(blocked.execute({ command }, narrow))
+          expect(fallback.output).toBe(full)
+          expect(fallback.metadata.truncated).toBe(false)
+          expect(fallback.metadata.outputPath).toBeUndefined()
+          const required = await Effect.runPromiseExit(blocked.execute({ command, max_output_tokens: 1000 }, narrow))
+          expect(required._tag).toBe("Failure")
+
           if (process.platform !== "win32") {
             const failed = await Effect.runPromise(bash.execute({ command: command + "; exit 1" }, narrow))
             expect(failed.metadata.exit).toBe(1)
