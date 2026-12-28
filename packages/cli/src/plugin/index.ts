@@ -127,6 +127,7 @@ export interface Interface {
     input: Input,
     output: Output,
   ) => Effect.Effect<Output>
+  readonly hasHook: (name: TriggerName) => Effect.Effect<boolean>
   readonly list: (options?: { initialize?: boolean }) => Effect.Effect<Hooks[]>
   readonly init: () => Effect.Effect<void>
   readonly reloadFileHooks: () => Effect.Effect<void>
@@ -704,6 +705,18 @@ export const layer = Layer.effect(
       return output
     })
 
+    const hasHook = Effect.fn("Plugin.hasHook")(function* (name: TriggerName) {
+      const s = yield* InstanceState.get(state)
+      for (const entry of s.hooksWithMeta ?? []) {
+        if (typeof entry?.hook?.[name] === "function") return true
+      }
+      const fh = yield* freshFileHooks
+      for (const entry of fh.meta ?? []) {
+        if (typeof entry?.hook?.[name] === "function") return true
+      }
+      return false
+    })
+
     const list = Effect.fn("Plugin.list")(function* (options?: { initialize?: boolean }) {
       if (options?.initialize === false && !(yield* InstanceState.has(state))) return []
       const s = yield* InstanceState.get(state)
@@ -719,7 +732,7 @@ export const layer = Layer.effect(
       yield* InstanceState.invalidate(fileHookState)
     })
 
-    return Service.of({ trigger, list, init, reloadFileHooks, triggerActorPreStop, triggerActorPostStop })
+    return Service.of({ trigger, hasHook, list, init, reloadFileHooks, triggerActorPreStop, triggerActorPostStop })
   }),
 )
 

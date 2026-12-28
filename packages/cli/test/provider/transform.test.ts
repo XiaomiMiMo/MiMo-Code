@@ -1898,6 +1898,84 @@ describe("ProviderTransform.message - image sniff, transcode, and ImageInputErro
     expect(entry.type).toBe("text")
     expect(entry.text).toContain("was not sent to the model")
   })
+
+  test("verifiedBase64 PNG header pass-through preserves valid user and tool images while still catching corrupt or mismatched payloads", () => {
+    const png = new PNG({ width: 4, height: 4 })
+    png.data.fill(200)
+    const pngBase64 = PNG.sync.write(png).toString("base64")
+    const jpegBase64 = tinyJpeg().toString("base64")
+    const verified = new Set([pngBase64, jpegBase64])
+
+    const userPart = (
+      ProviderTransform.message(
+        [
+          {
+            role: "user",
+            content: [{ type: "file", mediaType: "image/png", filename: "ok.png", data: pngBase64 }],
+          },
+        ] as any[],
+        vision,
+        {},
+        verified,
+      )[0].content as any[]
+    )[0]
+    expect(userPart).toEqual({ type: "file", mediaType: "image/png", filename: "ok.png", data: pngBase64 })
+
+    const toolEntry = (
+      ProviderTransform.message(
+        [
+          {
+            role: "tool",
+            content: [
+              {
+                type: "tool-result",
+                toolCallId: "call_ok",
+                toolName: "read",
+                output: { type: "content", value: [{ type: "media", mediaType: "image/png", data: pngBase64 }] },
+              },
+            ],
+          },
+        ] as any[],
+        vision,
+        {},
+        verified,
+      )[0].content[0] as any
+    ).output.value[0]
+    expect(toolEntry).toEqual({ type: "media", mediaType: "image/png", data: pngBase64 })
+
+    // Claimed PNG but actually JPEG must still bypass header pass-through and rewrite MIME to image/jpeg.
+    const mismatched = (
+      ProviderTransform.message(
+        [
+          {
+            role: "user",
+            content: [{ type: "file", mediaType: "image/png", filename: "lie.png", data: jpegBase64 }],
+          },
+        ] as any[],
+        vision,
+        {},
+        verified,
+      )[0].content as any[]
+    )[0]
+    expect(mismatched.type).toBe("file")
+    expect(mismatched.mediaType).toBe("image/jpeg")
+
+    // Untrusted large base64 with a single mid-string invalid character must still be rejected by imagePayload.
+    const corruptMid = `${"AAAA".repeat(1024)}!AAA${"AAAA".repeat(1023)}`
+    const untrusted = (
+      ProviderTransform.message(
+        [
+          {
+            role: "user",
+            content: [{ type: "file", mediaType: "image/png", filename: "bad.png", data: corruptMid }],
+          },
+        ] as any[],
+        vision,
+        {},
+      )[0].content as any[]
+    )[0]
+    expect(untrusted).toEqual({ type: "file", mediaType: "image/png", filename: "bad.png", data: corruptMid })
+  })
 })
 
 describe("ProviderTransform.message - anthropic empty content filtering", () => {

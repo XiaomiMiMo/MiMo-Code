@@ -5,6 +5,8 @@ import type { JSONSchema } from "zod/v4/core"
 import type * as Provider from "./provider"
 import type * as ModelsDev from "./models"
 import { Flag } from "@/flag/flag"
+import { sniffAttachmentMime } from "@/util/media"
+import { isValidInlineBase64 } from "@/session/tool-attachment"
 import {
   compressImage,
   canonicalImageMime,
@@ -14,6 +16,8 @@ import {
   ImageInputError,
   prepareImage,
   supportsImageDimensions,
+  vendorAcceptsImageMime,
+  verifyImage,
 } from "./image"
 
 type Modality = NonNullable<ModelsDev.Model["modalities"]>["input"][number]
@@ -735,26 +739,62 @@ type ImagePayload =
   | { kind: "data-url" | "base64"; mime?: string; base64: string; size: number }
   | { kind: "bytes"; mime?: string; bytes: Uint8Array; size: number }
 
-function isRawBase64(value: string) {
-  if (!value || value.length % 4 === 1) return false
-  return /^[a-z0-9+/_-]+={0,2}$/i.test(value)
+function normalizeRawBase64(value: string, verifiedBase64?: ReadonlySet<string>): string | undefined {
+  if (!value) return undefined
+  if (verifiedBase64?.has(value)) return value
+  if (isValidInlineBase64(value, 0)) return value
+  const compact = value.replace(/[\t\n\f\r ]/g, "")
+  if (!compact || compact.length % 4 === 1) return undefined
+  return /^[a-z0-9+/_-]+={0,2}$/i.test(compact) ? compact : undefined
 }
 
-function compactBase64(value: string) {
-  return value.replace(/[\t\n\f\r ]/g, "")
+// Formats whose magic bytes + container dimensions live entirely within the first
+// 30 bytes (PNG: 24, GIF: 10, WebP: 30), matching `verifyImage` without allocating
+// a full decoded Buffer on the common pass-through path.
+const HEADER_ONLY_IMAGE_MIMES = new Set(["image/png", "image/gif", "image/webp"])
+
+function canPassThroughBase64Header(
+  base64: string,
+  size: number,
+  claimedMime: string | undefined,
+  model: Provider.Model,
+  maxSize: number,
+  maxDimension: number,
+): boolean {
+  if (size <= 0 || size > maxSize || base64.length < 40) return false
+  const header = Buffer.from(base64.slice(0, 64), "base64")
+  if (header.length < 30) return false
+  const claimed = canonicalImageMime(claimedMime ?? "")
+  const mime = canonicalImageMime(sniffAttachmentMime(header, claimed || "application/octet-stream")) || claimed
+  if (!HEADER_ONLY_IMAGE_MIMES.has(mime)) return false
+  if (mime !== claimed) return false
+  if (!vendorAcceptsImageMime(model, mime)) return false
+  if (!verifyImage(mime, header)) return false
+  if (maxDimension !== Infinity) {
+    const dims = imageDimensions(mime, header)
+    if (!dims || Math.max(dims.width, dims.height) > maxDimension) return false
+  }
+  return true
 }
 
 // AI SDK normalizes user files before middleware runs: data URLs become raw
 // base64 strings, binary DataContent becomes Uint8Array, and remote URLs remain
 // URL objects. Accept the pre-conversion data-URL shape too because tests and
 // a few internal callers still pass ModelMessage values directly.
-function imagePayload(value: unknown, mediaType?: string): ImagePayload | undefined {
+function imagePayload(
+  value: unknown,
+  mediaType?: string,
+  verifiedBase64?: ReadonlySet<string>,
+): ImagePayload | undefined {
   if (value instanceof URL) return undefined
   if (typeof value === "string") {
+    if (value && verifiedBase64?.has(value)) {
+      return { kind: "base64", mime: mediaType, base64: value, size: base64ByteSize(value) }
+    }
     const parsed = parseDataUrl(value)
     if (parsed) {
-      const base64 = compactBase64(parsed.base64)
-      if (!isRawBase64(base64)) return undefined
+      const base64 = normalizeRawBase64(parsed.base64, verifiedBase64)
+      if (!base64) return undefined
       return {
         kind: "data-url",
         mime: parsed.mime || mediaType,
@@ -763,8 +803,8 @@ function imagePayload(value: unknown, mediaType?: string): ImagePayload | undefi
       }
     }
 
-    const base64 = compactBase64(value)
-    if (!isRawBase64(base64)) return undefined
+    const base64 = normalizeRawBase64(value, verifiedBase64)
+    if (!base64) return undefined
     return { kind: "base64", mime: mediaType, base64, size: base64ByteSize(base64) }
   }
 
@@ -870,7 +910,11 @@ function imageWithinCaps(mime: string, bytes: Buffer, maxSize: number, maxDimens
 // permanently wedges the session — a non-retryable client error. Stripping/
 // compressing it in transform, which runs immediately before send, self-heals such
 // "poison" history (including images already sitting in history / tool_result).
-function limitImages(msgs: ModelMessage[], model: Provider.Model): ModelMessage[] {
+function limitImages(
+  msgs: ModelMessage[],
+  model: Provider.Model,
+  verifiedBase64?: ReadonlySet<string>,
+): ModelMessage[] {
   const maxImages = Flag.MIMOCODE_MAX_PROMPT_IMAGES
   const maxSize = Flag.MIMOCODE_MAX_PROMPT_IMAGE_SIZE ?? providerImageCap(model)
   const maxDimension = providerImageDimensionCap(model)
@@ -924,6 +968,12 @@ function limitImages(msgs: ModelMessage[], model: Provider.Model): ModelMessage[
       return omitted()
     }
     if (!isImageMediaEntry(entry)) return entry
+    if (
+      (verifiedBase64?.has(entry.data) || isValidInlineBase64(entry.data, 0)) &&
+      canPassThroughBase64Header(entry.data, base64ByteSize(entry.data), entry.mediaType, model, maxSize, maxDimension)
+    ) {
+      return entry
+    }
     const bytes = Buffer.from(entry.data, "base64")
     const prepared = preparedImage(bytes, entry.mediaType, model)
     if (!prepared.ok) return { type: "text" as const, text: prepared.text }
@@ -963,8 +1013,14 @@ function limitImages(msgs: ModelMessage[], model: Provider.Model): ModelMessage[
         toDrop--
         return omitted()
       }
-      const payload = imagePayload(part.type === "image" ? part.image : part.data, part.mediaType)
+      const payload = imagePayload(part.type === "image" ? part.image : part.data, part.mediaType, verifiedBase64)
       if (!payload) return part
+      if (
+        payload.kind !== "bytes" &&
+        canPassThroughBase64Header(payload.base64, payload.size, payload.mime, model, maxSize, maxDimension)
+      ) {
+        return part
+      }
       const bytes = payloadBytes(payload)
       const prepared = preparedImage(bytes, payload.mime, model)
       if (!prepared.ok) return { type: "text" as const, text: prepared.text }
@@ -1011,12 +1067,17 @@ function mapProviderOptions(
   })
 }
 
-export function message(msgs: ModelMessage[], model: Provider.Model, options: Record<string, unknown>) {
+export function message(
+  msgs: ModelMessage[],
+  model: Provider.Model,
+  options: Record<string, unknown>,
+  verifiedBase64?: ReadonlySet<string>,
+) {
   // Guard against genuinely-invalid content (object/undefined/null) that would
   // blow up downstream .map() calls. Strings are valid and left untouched.
   msgs = normalizeContentArray(msgs)
   msgs = unsupportedParts(msgs, model)
-  msgs = limitImages(msgs, model)
+  msgs = limitImages(msgs, model, verifiedBase64)
   msgs = normalizeMessages(msgs, model, options)
   msgs = forceAnthropicReasoningContent(msgs, model)
   // Ordering is load-bearing (see ensureTrailingUserMessage's ordering contract):

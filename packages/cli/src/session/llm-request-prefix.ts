@@ -55,6 +55,13 @@ export const buildLLMRequestPrefix = Effect.fn("Session.buildLLMRequestPrefix")(
    * full-fidelity recent history.
    */
   collapseCheckpointTail?: boolean
+  /**
+   * Build schema-only tool definitions alongside system/messages. Fork capture
+   * needs this; the main runLoop already resolved runtime tools with `execute`
+   * closures and discards `prefix.tools`, so passing `false` skips redundant
+   * `z.toJSONSchema` work on every step.
+   */
+  includeTools?: boolean
 }) {
   const llm = yield* LLM.Service
   const toolRegistry = yield* ToolRegistry.Service
@@ -92,23 +99,25 @@ export const buildLLMRequestPrefix = Effect.fn("Session.buildLLMRequestPrefix")(
       agentID: lastUser.agentID,
     }))
 
-  // Resolve tools using parent agent's permission and toolAllowlist
-  const toolDefs = yield* toolRegistry.tools({
-    mentionedAgents: Tool.mentionedAgents(input.msgs),
-    modelID: input.model.id,
-    apiModelID: input.model.api.id,
-    family: input.model.family,
-    providerID: input.model.providerID,
-    agent: input.runtimePermission ? { ...input.agent, permission: input.runtimePermission } : input.agent,
-    harness: lastUser.harness,
-  })
   const tools: Record<string, AITool> = {}
-  for (const item of toolDefs) {
-    const schema = ProviderTransform.schema(input.model, z.toJSONSchema(item.parameters))
-    tools[item.id] = tool({
-      description: item.description,
-      inputSchema: ToolCompat.toolJsonSchema(schema),
+  if (input.includeTools !== false) {
+    // Resolve tools using parent agent's permission and toolAllowlist
+    const toolDefs = yield* toolRegistry.tools({
+      mentionedAgents: Tool.mentionedAgents(input.msgs),
+      modelID: input.model.id,
+      apiModelID: input.model.api.id,
+      family: input.model.family,
+      providerID: input.model.providerID,
+      agent: input.runtimePermission ? { ...input.agent, permission: input.runtimePermission } : input.agent,
+      harness: lastUser.harness,
     })
+    for (const item of toolDefs) {
+      const schema = ProviderTransform.schema(input.model, z.toJSONSchema(item.parameters))
+      tools[item.id] = tool({
+        description: item.description,
+        inputSchema: ToolCompat.toolJsonSchema(schema),
+      })
+    }
   }
 
   return { system, tools, inheritedMessages }

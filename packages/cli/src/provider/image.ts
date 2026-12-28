@@ -234,12 +234,12 @@ function transcodeToPng(mime: string, bytes: Buffer) {
   return encodePng(pixels)
 }
 
-function verifyImage(mime: string, bytes: Buffer) {
+export function verifyImage(mime: string, bytes: Buffer) {
   const dimensions = imageDimensions(mime, bytes)
   return Boolean(dimensions && dimensions.width * dimensions.height <= MAX_DECODE_IMAGE_PIXELS)
 }
 
-function vendorAcceptsImageMime(model: Provider.Model, mime: string) {
+export function vendorAcceptsImageMime(model: Provider.Model, mime: string) {
   const declaration = modelDeclaration(model, "image")
   if (declaration.support !== "supported") return false
   if (declaration.mimeTypes === "any") return true

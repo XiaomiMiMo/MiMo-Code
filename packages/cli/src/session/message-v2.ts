@@ -1073,7 +1073,11 @@ const HYDRATE_CONCURRENCY = 4
  * rows (session/attachment-blob.ts); `toModelMessagesEffect` repeats it for
  * callers without a transform step, which is a no-op on data URLs.
  */
-export async function hydrateMedia(input: WithParts[], stripMedia?: boolean): Promise<WithParts[]> {
+export async function hydrateMedia(
+  input: WithParts[],
+  stripMedia?: boolean,
+  trustedUrls?: Set<string>,
+): Promise<WithParts[]> {
   const output = input.map((message) => ({ ...message, parts: [...message.parts] }))
   const pending = output.flatMap((message) =>
     message.parts.flatMap((part, index) => {
@@ -1096,6 +1100,7 @@ export async function hydrateMedia(input: WithParts[], stripMedia?: boolean): Pr
       item.parts[item.index] = await AttachmentBlob.hydrateFilesAsync(item.parts[item.index]!, undefined, {
         media: item.media,
         toolOutput: true,
+        trustedUrls,
       })
     }
   }

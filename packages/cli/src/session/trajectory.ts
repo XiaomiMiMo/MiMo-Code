@@ -138,3 +138,19 @@ export function withAssistantParts(
   if (idx === -1) return [...msgs, { info: assistant, parts }]
   return msgs.map((m, i) => (i === idx ? { info: assistant, parts } : m))
 }
+
+/** Merge a finished assistant message into a pre-serialized trajectory without retaining raw hydrated messages. */
+export function withAssistantTrajectory(
+  base: TrajectoryMessage[],
+  assistant: MessageV2.Assistant,
+  parts: MessageV2.Part[],
+): TrajectoryMessage[] {
+  const entry = {
+    ...assistant,
+    created: assistant.time.created,
+    parts: parts.map(serializePart),
+  } as unknown as TrajectoryMessage
+  const idx = base.findIndex((m) => m.id === assistant.id)
+  if (idx === -1) return [...base, entry]
+  return base.map((m, i) => (i === idx ? entry : m))
+}
