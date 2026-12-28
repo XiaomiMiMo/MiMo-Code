@@ -168,7 +168,8 @@ import { Process, ToolCompat } from "@/util"
 import { Cause, Deferred, Effect, Exit, Fiber, Layer, Option, Scope, Context } from "effect"
 import { EffectLogger } from "@/effect"
 import { InstanceState } from "@/effect"
-import { PARALLEL_READONLY_TOOLS } from "@/tool/gate"
+import { FailCascadeError, PARALLEL_READONLY_TOOLS } from "@/tool/gate"
+import { isBashInspection } from "@/tool/bash-inspection"
 import * as ToolSettlement from "@/tool/settlement"
 import { ActorTool, type ActorPromptOps } from "@/tool/actor"
 import { SessionRunState } from "./run-state"
@@ -1933,6 +1934,12 @@ NOTE: At any point in time through this workflow you should feel free to ask the
             // Invalid arguments never receive the read/search failure exemption.
             const gateTool =
               PARALLEL_READONLY_TOOLS.has(item.id) && !item.parameters.safeParse(args).success ? "invalid" : item.id
+            const command = item.id === "bash" ? args?.command : undefined
+            const inspection =
+              item.id === "bash" &&
+              process.platform !== "win32" &&
+              isBashInspection(command, Shell.name(Shell.acceptable())) &&
+              item.parameters.safeParse(args).success
             return run.promise(
               Effect.gen(function* () {
                 const startTs = Date.now()
@@ -1985,6 +1992,11 @@ NOTE: At any point in time through this workflow you should feel free to ask the
                     .pipe(Effect.ignore)
                   yield* input.processor.completeToolCall(options.toolCallId, cancelOutput)
                   return cancelOutput
+                }
+                if (gate.restricted && item.id === "bash") {
+                  // A before hook may have replaced the command admitted for inspection.
+                  if (beforeOutput.args?.command !== command) return yield* Effect.fail(new FailCascadeError())
+                  beforeOutput.args = { ...beforeOutput.args, command }
                 }
                 const result = yield* item.execute(beforeOutput.args, ctx)
                 log.debug("tool execute done", {
@@ -2042,7 +2054,7 @@ NOTE: At any point in time through this workflow you should feel free to ask the
                   item.id,
                   options.toolCallId,
                   body,
-                  { signal: options.abortSignal, gateTool },
+                  { signal: options.abortSignal, gateTool, inspection },
                 ),
               ),
             )

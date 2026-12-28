@@ -22,7 +22,7 @@ import { ProviderError } from "@/provider"
 import type { Provider } from "@/provider"
 import { Question } from "@/question"
 import { errorMessage } from "@/util/error"
-import { ToolGate, FAIL_CASCADE_MESSAGE } from "@/tool/gate"
+import { ToolGate, FAIL_CASCADE_MESSAGE, type EnterOptions } from "@/tool/gate"
 import { ResultRef } from "@/tool/settlement"
 import { isRecoverableError, RecoverableError } from "@/tool/recoverable"
 import { getToolResultAttachments, getToolResultMetadata } from "@/tool/result-error"
@@ -184,7 +184,7 @@ export interface Handle {
     tool: string,
     callID: string,
     body: Effect.Effect<A, E, R>,
-    options?: { signal?: AbortSignal; gateTool?: string },
+    options?: EnterOptions & { gateTool?: string },
   ) => Effect.Effect<A, E | Error, R>
   readonly message: MessageV2.Assistant
   readonly updateToolCall: (
@@ -603,7 +603,7 @@ export const layer: Layer.Layer<
                 : Effect.void),
               Effect.tapError((error) => failToolCall(callID, error)),
             ))
-          }), { signal: options?.signal })
+          }), options)
         })
         const fiber = yield* execution.pipe(Effect.forkIn(toolScope))
         // Unwrap Exit after notification; join can skip concurrent scope waiters on interruption in Effect beta.48.

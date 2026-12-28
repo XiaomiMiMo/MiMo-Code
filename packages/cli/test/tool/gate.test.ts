@@ -1,7 +1,7 @@
 import { describe, expect, test } from "bun:test"
 import { Deferred, Effect, Fiber, Layer } from "effect"
 import { testEffect } from "../lib/effect"
-import { ToolGate } from "../../src/tool/gate"
+import { FailCascadeError, ToolGate } from "../../src/tool/gate"
 
 const it = testEffect(Layer.empty)
 
@@ -126,6 +126,10 @@ describe("tool.gate execution", () => {
 })
 
 describe("tool.gate", () => {
+  async function expectCancelled(waiter: Promise<string>) {
+    expect(await waiter.catch((error: unknown) => error)).toBeInstanceOf(FailCascadeError)
+  }
+
   test.each([1, 2])("bash exit %i preserves reads only up to the first barrier", async (exit) => {
     const gate = new ToolGate()
     const command = await gate.enter("bash", "command")
@@ -136,9 +140,9 @@ describe("tool.gate", () => {
     expect(gate.runningCount).toBe(1)
     gate.leave(command)
     gate.leave(await read)
-    await expect(write).rejects.toThrow("cancelled")
-    await expect(following).rejects.toThrow("cancelled")
-    await expect(gate.enter("read", "late")).rejects.toThrow("cancelled")
+    await expectCancelled(write)
+    await expectCancelled(following)
+    await expectCancelled(gate.enter("read", "late"))
     expect(gate.runningCount).toBe(0)
     expect(gate.queuedCount).toBe(0)
   })
@@ -149,7 +153,18 @@ describe("tool.gate", () => {
     gate.leave(await gate.enter("grep", "late"))
     gate.fail("bash")
     gate.fail("bash", 2)
-    await expect(gate.enter("read", "blocked")).rejects.toThrow("cancelled")
+    await expectCancelled(gate.enter("read", "blocked"))
+  })
+
+  test("a Bash inspection stays exclusive and the hint never admits a write", async () => {
+    const gate = new ToolGate()
+    gate.fail("bash", 1)
+    const inspect = await gate.enter("bash", "inspect", { inspection: true })
+    const read = gate.enter("read", "read")
+    expect(gate.queuedCount).toBe(1)
+    gate.leave(inspect)
+    gate.leave(await read)
+    await expectCancelled(gate.enter("write", "write", { inspection: true }))
   })
 
   test("read/grep/glob enter concurrently without leave", async () => {

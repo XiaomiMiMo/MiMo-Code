@@ -40,10 +40,12 @@ export type GateRequest = {
   readonly id: string
   readonly tool: string
   readonly callID: string
+  readonly inspection?: boolean
 }
 
 export type EnterOptions = {
   readonly signal?: AbortSignal
+  readonly inspection?: boolean
 }
 
 type Waiter = {
@@ -123,7 +125,12 @@ export class ToolGate {
       signal?.addEventListener("abort", onAbort, { once: true })
 
       this.queue.push({
-        request: { id: token, tool, callID },
+        request: {
+          id: token,
+          tool,
+          callID,
+          inspection: PARALLEL_READONLY_TOOLS.has(tool) || (tool === "bash" && options?.inspection === true),
+        },
         resolve: () => {
           signal?.removeEventListener("abort", onAbort)
           resolve(token)
@@ -163,6 +170,10 @@ export class ToolGate {
     return this.cancelled.has(callID)
   }
 
+  get restricted(): boolean {
+    return this.failure != null
+  }
+
   leave(token: string): void {
     if (this.removeQueued(token)) {
       this.tryAdmit()
@@ -191,7 +202,7 @@ export class ToolGate {
     while (this.queue.length > 0) {
       const head = this.queue[0]
       if (!head) return
-      if (this.failure === "command" && !PARALLEL_READONLY_TOOLS.has(head.request.tool)) {
+      if (this.failure === "command" && !head.request.inspection) {
         this.close()
         return
       }
