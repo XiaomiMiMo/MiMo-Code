@@ -1,10 +1,13 @@
 import { describe, expect, test } from "bun:test"
+import path from "node:path"
 import { Effect } from "effect"
 import { buildFileManifest, buildSummaryMessage, buildTail, shrinkLargeToolResults } from "../../src/session/compaction"
 import { Token } from "../../src/util"
 import { MessageV2 } from "../../src/session/message-v2"
 import { MessageID, PartID, SessionID } from "../../src/session/schema"
 import { ModelID, ProviderID } from "../../src/provider/schema"
+import { TRUNCATION_DIR } from "../../src/tool/truncation-dir"
+import { ToolID } from "../../src/tool/schema"
 import { ProviderTest } from "../fake/provider"
 
 const sessionID = SessionID.make("ses_test")
@@ -137,6 +140,57 @@ describe("compaction projection", () => {
     expect(shrunk.state.output).toContain("Tool result omitted during compaction: 10000 tokens")
     expect(shrunk.state.output).toContain('Re-run "read"')
     expect(shrunk.state.metadata.compaction_tail_shrunk_tokens).toBe(10_000)
+  })
+
+  test("a saved Bash log survives both initial compaction and replay with its exit code", async () => {
+    const file = path.join(TRUNCATION_DIR, ToolID.ascending())
+    const body = "x".repeat(40_000)
+    const call = tool("msg_log", "bash", { command: "make" }, body, { truncated: true, outputPath: file, exit: 2 })
+    const result = assistant("msg_log", "msg_parent", [call])
+    const boundary = user("msg_boundary", "")
+    boundary.parts = [{
+      type: "compaction",
+      auto: true,
+      sessionID,
+      id: PartID.ascending(),
+      messageID: boundary.info.id,
+      projection: {
+        version: 1,
+        trigger: "automatic",
+        summary_message_id: MessageID.make("msg_summary"),
+        summary: "summary",
+        tail_start_id: result.info.id,
+        tail_end_id: result.info.id,
+        compacted_tool_calls: [{ call_id: call.callID, tokens: 10_000 }],
+      },
+    }]
+    const projected = MessageV2.filterCompacted([result, boundary])
+    const shrunk = shrinkLargeToolResults([result])
+    expect(projected[1].parts[0]).toMatchObject({ state: { output: expect.stringContaining(file) } })
+    for (const messages of [projected, shrunk]) {
+      const text = JSON.stringify(await MessageV2.toModelMessages(messages, ProviderTest.model()))
+      expect(text).toContain(JSON.stringify(`Full output saved to: ${file}`).slice(1, -1))
+      expect(text).toContain("'returncode': 2")
+      expect(text).not.toContain("Re-run")
+      expect(text).not.toContain(body)
+    }
+    expect(call.state.output).toBe(body)
+  })
+
+  test("compacted Bash ignores untrusted paths and markers in command output", () => {
+    const file = path.join(TRUNCATION_DIR, "tool_example")
+    for (const metadata of [
+      {},
+      { truncated: false, outputPath: file },
+      { truncated: true, outputPath: file + "\nextra" },
+      { truncated: true, outputPath: file + "/../tool_other" },
+      { truncated: true, outputPath: "/tmp/example/tool_example" },
+    ]) {
+      const body = "x".repeat(40_000) + `\nFull output saved to: ${file}`
+      const call = tool("msg_log", "bash", { command: "make" }, body, metadata)
+      const [result] = shrinkLargeToolResults([assistant("msg_log", "msg_parent", [call])])
+      expect(result.parts[0]).toMatchObject({ state: { output: expect.stringContaining("Check history if needed.]") } })
+    }
   })
 
   test("summary wrapper records trigger, history retrieval guidance, and tail presence without an unreadable transcript path", () => {

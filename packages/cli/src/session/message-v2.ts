@@ -36,6 +36,7 @@ import {
 import { isLegacySkillCatalogPart } from "./skill-catalog"
 import { collapseCheckpointTail } from "./tail-digest"
 import { AttachmentBlob } from "./attachment-blob"
+import { isTruncationPath } from "../tool/truncation-dir"
 
 /** Error shape thrown by Bun's fetch() when gzip/br decompression fails mid-stream */
 interface FetchDecompressionError extends Error {
@@ -784,6 +785,16 @@ export const WithParts = z.object({
 })
 export type WithParts = z.infer<typeof WithParts>
 
+// A shell command may have side effects. Preserve its trusted archive reference
+// when available instead of asking the model to repeat the command.
+export function compactedToolOutput(tool: string, metadata: Record<string, unknown>, tokens: number) {
+  const notice = `Tool result omitted during compaction: ${tokens} tokens.`
+  if (tool !== "bash") return `[${notice} Re-run "${tool}" if this result is needed.]`
+  const file = metadata.outputPath
+  if (metadata.truncated === true && isTruncationPath(file)) return `[${notice}]\nFull output saved to: ${file}`
+  return `[${notice} Check history if needed.]`
+}
+
 // Apply the newest v1 compaction boundary as a context projection while keeping
 // its persisted assistant summary in the internal message stream. API
 // conversion below re-roles that summary as user context; runLoop still sees
@@ -824,7 +835,7 @@ function compactionProjection(messages: WithParts[]) {
         ...part,
         state: {
           ...part.state,
-          output: `[Tool result omitted during compaction: ${tokens} tokens. Re-run "${part.tool}" if this result is needed.]`,
+          output: compactedToolOutput(part.tool, part.state.metadata, tokens),
           providerOutput: undefined,
           attachments: undefined,
         },

@@ -181,7 +181,7 @@ export function shrinkLargeToolResults(messages: MessageV2.WithParts[]) {
           ...part,
           state: {
             ...part.state,
-            output: `[Tool result omitted during compaction: ${tokens} tokens. Re-run "${part.tool}" if this result is needed.]`,
+            output: MessageV2.compactedToolOutput(part.tool, part.state.metadata, tokens),
             providerOutput: undefined,
             attachments: undefined,
             metadata: { ...part.state.metadata, [TAIL_SHRINK_METADATA]: tokens },
