@@ -42,6 +42,16 @@ function createModel(opts: {
 }
 
 describe("isOverflow", () => {
+  test("counts reasoning exactly once at the threshold when total usage is missing", () => {
+    const model = createModel({ context: 100_000, output: 32_000 })
+    const cfg = mockCfg()
+    const tokens = { input: 60_000, output: 2_000, reasoning: 8_000, cache: { read: 15_000, write: 5_000 } }
+    expect(isOverflow({ cfg, model, tokens })).toBe(true)
+    expect(isOverflow({ cfg, model, tokens: { ...tokens, total: 0 } })).toBe(true)
+    expect(isOverflow({ cfg, model, tokens: { ...tokens, reasoning: 7_999 } })).toBe(false)
+    expect(isOverflow({ cfg, model, tokens: { ...tokens, total: 89_999 } })).toBe(false)
+  })
+
   test("returns true when token count exceeds usable context", () => {
     const model = createModel({ context: 100_000, output: 32_000 })
     const cfg = mockCfg()

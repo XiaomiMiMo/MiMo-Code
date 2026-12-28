@@ -6,7 +6,7 @@ import { Log } from "../util"
 import { Config } from "@/config"
 import { Flag } from "@/flag/flag"
 import { Effect, Layer, Context } from "effect"
-import { usable } from "./overflow"
+import { contextTokens, usable } from "./overflow"
 import { SessionCheckpoint } from "./checkpoint"
 import { ActorRegistry } from "@/actor/registry"
 import type { ActorPromptOps } from "@/tool/actor"
@@ -212,9 +212,7 @@ export const layer: Layer.Layer<
       const thresholds = resolveThresholds(raw, windowSize, cfg.checkpoint?.reserved)
       if (thresholds.length === 0) return
 
-      const currentTokens =
-        input.tokens.total ||
-        input.tokens.input + input.tokens.output + input.tokens.cache.read + input.tokens.cache.write
+      const currentTokens = contextTokens(input.tokens)
 
       const already = crossed.get(input.sessionID) ?? new Set<number>()
       const maxThreshold = thresholds[thresholds.length - 1]
