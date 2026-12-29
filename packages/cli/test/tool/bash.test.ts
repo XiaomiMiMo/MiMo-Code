@@ -1667,8 +1667,9 @@ describe("tool.bash truncation", () => {
     delete process.env.MIMOCODE_BASH_RAW
     Flag.MIMOCODE_EXPERIMENTAL_TOKEN_EFFICIENCY = false
     try {
+      await using tmp = await tmpdir()
       await Instance.provide({
-        directory: projectRoot,
+        directory: tmp.path,
         fn: async () => {
           const bash = await initBash()
           const narrow = { ...ctx, remainingContext: 12_000 }
@@ -2001,8 +2002,9 @@ describe("tool.bash hotpath throttling and buffering", () => {
   })
 
   test("keeps final streamed ctx.metadata consistent with returned preview on abort and timeout", async () => {
+    await using tmp = await tmpdir()
     await Instance.provide({
-      directory: projectRoot,
+      directory: tmp.path,
       fn: async () => {
         const bash = await initBash()
 
