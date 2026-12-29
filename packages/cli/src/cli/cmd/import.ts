@@ -118,23 +118,31 @@ export const ImportCommand = cmd({
       process.exitCode = 1
       return
     }
+    type ExportData = {
+      info: SDKSession
+      messages: Array<{
+        info: Message
+        parts: Part[]
+      }>
+      queue?: unknown
+    }
+
+    let exportData: ExportData
+    try {
+      exportData = await Filesystem.readJson<ExportData>(args.file)
+    } catch (error) {
+      if (error instanceof SyntaxError) {
+        UI.error(`Invalid JSON: ${args.file}`)
+      } else if (error && typeof error === "object" && "code" in error && error.code === "ENOENT") {
+        UI.error(`File not found: ${args.file}`)
+      } else {
+        UI.error(`Unable to read file: ${args.file}`)
+      }
+      process.exitCode = 1
+      return
+    }
+
     await bootstrap(process.cwd(), async () => {
-      type ExportData = {
-        info: SDKSession
-        messages: Array<{
-          info: Message
-          parts: Part[]
-        }>
-        queue?: unknown
-      }
-
-      const exportData = await Filesystem.readJson<ExportData>(args.file).catch(() => undefined)
-      if (!exportData) {
-        process.stdout.write(`File not found: ${args.file}`)
-        process.stdout.write(EOL)
-        return
-      }
-
       const info = Session.Info.parse({
         ...exportData.info,
         title: exportData.info.title || "Untitled",
