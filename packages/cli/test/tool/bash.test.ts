@@ -1434,6 +1434,42 @@ describe("tool.bash abort", () => {
     })
   })
 
+  test.skipIf(process.platform === "win32")("preserves shell status when a descendant holds an output pipe", async () => {
+    await Instance.provide({
+      directory: projectRoot,
+      fn: async () => {
+        const bash = await initBash()
+        const run = (command: string) => Effect.runPromise(bash.execute({ command, timeout: 300 }, ctx))
+        const exited = await run("sleep 1.5 >/dev/null & echo before; exit 7")
+        expect(exited.metadata.exit).toBe(7)
+        expect(exited.metadata).not.toHaveProperty("timedOut")
+        expect(exited.output).toContain("before")
+        expect(exited.output).toContain("open output pipes")
+        const killed = await run("sleep 1.5 2>/dev/null & echo before >&2; kill -TERM $$")
+        expect(killed.metadata).toMatchObject({ exit: 143, signal: "SIGTERM" })
+        expect(killed.metadata).not.toHaveProperty("timedOut")
+        expect(killed.output).toContain("before")
+        expect(killed.output).toContain("SIGTERM")
+      },
+    })
+  })
+
+  test.skipIf(process.platform === "win32")("reads delayed output from a background writer before the deadline", async () => {
+    await Instance.provide({
+      directory: projectRoot,
+      fn: async () => {
+        const bash = await initBash()
+        const result = await Effect.runPromise(
+          bash.execute({ command: "(sleep 0.5; echo later) & echo before; exit 0", timeout: 3000 }, ctx),
+        )
+        expect(result.metadata.exit).toBe(0)
+        expect(result.output).toContain("before")
+        expect(result.output).toContain("later")
+        expect(result.output).not.toContain("open output pipes")
+      },
+    })
+  })
+
   test("terminates command on timeout", async () => {
     await Instance.provide({
       directory: projectRoot,

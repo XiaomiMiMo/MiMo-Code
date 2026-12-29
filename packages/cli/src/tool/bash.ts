@@ -1,7 +1,7 @@
 import z from "zod"
 import { childProcessEnv } from "@/util/child-process-env"
 import os from "os"
-import { ProcessSignalError } from "@/effect/cross-spawn-spawner"
+import { ProcessSignalError, ShellExit } from "@/effect/cross-spawn-spawner"
 import { createWriteStream, existsSync, realpathSync } from "node:fs"
 import { finished as streamFinished } from "node:stream/promises"
 import * as Tool from "./tool"
@@ -733,6 +733,7 @@ export const BashTool = Tool.define(
       let flushed: Promise<Error | undefined> | undefined
       let cut = false
       let expired = false
+      let inherited = false
       let aborted = false
       let signal: NodeJS.Signals | undefined
 
@@ -799,7 +800,10 @@ export const BashTool = Tool.define(
       const code: number | null = yield* Effect.scoped(
         Effect.gen(function* () {
           const command = pipelineCommand(input.command, input.name, input.root)
-          const handle = yield* spawner.spawn(cmd(input.shell, input.name, command, input.cwd, input.env))
+          const shellExit = process.platform === "win32" ? undefined : Deferred.makeUnsafe<void>()
+          const handle = yield* spawner.spawn(cmd(input.shell, input.name, command, input.cwd, input.env)).pipe(
+            Effect.provideService(ShellExit, shellExit),
+          )
 
           const finished = Deferred.makeUnsafe<void>()
           let isFinished = false
@@ -858,8 +862,15 @@ export const BashTool = Tool.define(
             }),
           )
 
+          // End only pending reads, not the consumers writing previously read
+          // chunks to the archive. Each pipe can outlive the shell independently.
+          const detach = Deferred.makeUnsafe<void>()
+          const stop = Deferred.await(detach).pipe(Effect.andThen(Cause.done()))
+          const drain = (source: typeof handle.stdout) =>
+            Stream.transformPull(source, (pull) => Effect.succeed(Effect.raceFirst(stop, pull)))
+          const all = shellExit ? Stream.merge(drain(handle.stdout), drain(handle.stderr)) : handle.all
           const output = yield* Effect.forkScoped(
-            Stream.runForEach(Stream.decodeText(handle.all), (chunk) => {
+            Stream.runForEach(Stream.decodeText(all), (chunk) => {
               const size = Buffer.byteLength(chunk, "utf-8")
               total += size
               if (!firstFull) {
@@ -930,21 +941,27 @@ export const BashTool = Tool.define(
           const timeout = Effect.sleep(`${input.timeout + 100} millis`)
 
           // A failed exitCode must settle the race before the timeout can mask it.
-          const exit = yield* Effect.raceAllFirst([
-            handle.exitCode.pipe(
-              Effect.map((code) => ({ kind: "exit" as const, code })),
-              Effect.catch((error) => {
-                const cause = error.cause
-                if (!(cause instanceof ProcessSignalError)) return Effect.fail(error)
-                const number = os.constants.signals[cause.signal]
-                if (number == null) return Effect.fail(error)
-                return Effect.succeed({ kind: "signal" as const, code: 128 + number, signal: cause.signal })
-              }),
-            ),
+          const status = handle.exitCode.pipe(
+            Effect.map((code) => ({ kind: "exit" as const, code })),
+            Effect.catch((error) => {
+              const cause = error.cause
+              if (!(cause instanceof ProcessSignalError)) return Effect.fail(error)
+              const number = os.constants.signals[cause.signal]
+              if (number == null) return Effect.fail(error)
+              return Effect.succeed({ kind: "signal" as const, code: 128 + number, signal: cause.signal })
+            }),
+          )
+          let exit = yield* Effect.raceAllFirst([
+            status,
             abort.pipe(Effect.map(() => ({ kind: "abort" as const, code: null }))),
             timeout.pipe(Effect.map(() => ({ kind: "timeout" as const, code: null }))),
           ])
 
+          if (exit.kind === "timeout" && shellExit && (yield* Deferred.isDone(shellExit))) {
+            inherited = true
+            yield* Deferred.succeed(detach, undefined)
+            exit = yield* status
+          }
           if (exit.kind === "abort") {
             aborted = true
             yield* handle.kill({ forceKillAfter: "3 seconds" }).pipe(Effect.orDie)
@@ -1001,6 +1018,7 @@ export const BashTool = Tool.define(
         )
       }
       if (signal) meta.push(`Command terminated by signal ${signal}`)
+      if (inherited) meta.push("The shell exited. Stopped reading open output pipes at the deadline.")
       if (aborted) meta.push("User aborted the command")
       const tailParts: string[] = []
       for (let i = listHead; i < list.length; i++) {
