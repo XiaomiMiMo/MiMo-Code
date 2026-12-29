@@ -2,7 +2,7 @@ import { afterAll, afterEach, beforeAll, describe, expect } from "bun:test"
 import { PNG } from "pngjs"
 import { Cause, Effect, Exit, Layer } from "effect"
 import path from "path"
-import { crc32 } from "node:zlib"
+import { crc32, deflateSync } from "node:zlib"
 import { Agent } from "../../src/agent/agent"
 import * as CrossSpawnSpawner from "../../src/effect/cross-spawn-spawner"
 import { AppFileSystem } from "@mimo-ai/shared/filesystem"
@@ -159,6 +159,40 @@ describe("supportsMedia", () => {
 })
 
 describe("tool.read_image", () => {
+  it.live("checks PNG row lengths and filters even when every checksum is valid", () =>
+    Effect.gen(function* () {
+      const dir = yield* tmpdirScoped()
+      const file = path.join(dir, "crop.png")
+      const header = Buffer.from(png.subarray(16, 29))
+      header.writeUInt32BE(2, 4)
+      // Two rows of one RGBA pixel each, with the stream split across chunks.
+      const read = (data: Buffer) =>
+        Effect.gen(function* () {
+          const image = Buffer.concat([
+            png.subarray(0, 8),
+            pngChunk("IHDR", header),
+            pngChunk("IDAT", data.subarray(0, 2)),
+            pngChunk("IDAT", data.subarray(2)),
+            png.subarray(-12),
+          ])
+          yield* put(file, image)
+          return yield* exec(ReadImageTool, dir, file, ctx(visionModel))
+        })
+      for (const data of [
+        Buffer.of(1, 2, 3),
+        deflateSync(Buffer.alloc(9)),
+        deflateSync(Buffer.alloc(11)),
+        deflateSync(Buffer.of(0, 1, 2, 3, 4, 5, 0, 0, 0, 0)),
+      ]) {
+        const result = yield* read(data)
+        expect(result.attachments).toBeUndefined()
+        expect(result.output).toContain("incomplete or corrupt")
+      }
+      const valid = yield* read(deflateSync(Buffer.of(0, 255, 0, 0, 255, 4, 0, 0, 0, 0)))
+      expect(valid.attachments).toHaveLength(1)
+    }),
+  )
+
   it.live("keeps a partial or damaged PNG out of history and accepts a completed rewrite", () =>
     Effect.gen(function* () {
       const dir = yield* tmpdirScoped()

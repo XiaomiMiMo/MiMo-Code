@@ -1,4 +1,4 @@
-import { crc32 } from "node:zlib"
+import { crc32, inflateSync } from "node:zlib"
 import { PNG } from "pngjs"
 import jpeg from "jpeg-js"
 import z from "zod"
@@ -48,12 +48,37 @@ function pngDimensions(bytes: Buffer): ImageDimensions | undefined {
   return { width, height }
 }
 
-// Check a newly read PNG once, before saving its attachment. A valid header
-// alone can belong to a screenshot still being written. Walk chunks without
-// inflating pixels or rechecking every image in conversation history.
+// Bound both the IDAT scratch buffer and the decompressed scanlines. Large
+// and interlaced images still get the chunk and CRC checks below.
+const MAX_PNG_CHECK_BYTES = 16 * 1024 * 1024
+
+function validPngRows(data: Buffer, stride: number, expected: number) {
+  // A crop can write short rows with a valid CRC. Each row must have the
+  // advertised number of bytes, preceded by one of the five PNG filters.
+  let rows: Buffer
+  try {
+    rows = inflateSync(data, { maxOutputLength: expected })
+  } catch {
+    return false
+  }
+  if (rows.length !== expected) return false
+  for (let i = 0; i < expected; i += stride) {
+    if (rows[i] > 4) return false
+  }
+  return true
+}
+
+// Check a newly read PNG once, before saving it to conversation history.
 export function hasCompletePng(bytes: Buffer): boolean {
-  if (!pngDimensions(bytes)) return false
-  let hasData = false
+  const dims = pngDimensions(bytes)
+  if (!dims) return false
+  const channels = [1, 0, 3, 1, 2, 0, 4][bytes[25]]
+  if (!channels || !bytes[24]) return false
+  const stride = 1 + Math.ceil((dims.width * channels * bytes[24]) / 8)
+  const expected = dims.height * stride
+  const check = bytes[28] === 0 && bytes.length <= MAX_PNG_CHECK_BYTES && expected <= MAX_PNG_CHECK_BYTES
+  const data = check ? Buffer.allocUnsafe(bytes.length) : undefined
+  let length = 0
   let offset = 8
   while (offset + 12 <= bytes.length) {
     const size = bytes.readUInt32BE(offset)
@@ -61,8 +86,14 @@ export function hasCompletePng(bytes: Buffer): boolean {
     if (end + 4 > bytes.length) return false
     const type = bytes.toString("latin1", offset + 4, offset + 8)
     if (crc32(bytes.subarray(offset + 4, end)) !== bytes.readUInt32BE(end)) return false
-    if (type === "IDAT" && size > 0) hasData = true
-    if (type === "IEND") return size === 0 && hasData
+    if (type === "IDAT") {
+      if (data) bytes.copy(data, length, offset + 8, end)
+      length += size
+    }
+    if (type === "IEND") {
+      if (size !== 0 || length === 0) return false
+      return !data || validPngRows(data.subarray(0, length), stride, expected)
+    }
     offset = end + 4
   }
   return false
