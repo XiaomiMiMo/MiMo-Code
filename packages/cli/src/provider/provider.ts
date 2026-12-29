@@ -582,6 +582,15 @@ function custom(dep: CustomDep): Record<string, CustomLoader> {
           },
         },
       }),
+    perplexity: () =>
+      Effect.succeed({
+        autoload: false,
+        options: {
+          headers: {
+            "X-Pplx-Integration": "mimo-code",
+          },
+        },
+      }),
     nvidia: () =>
       Effect.succeed({
         autoload: false,
