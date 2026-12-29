@@ -441,7 +441,7 @@ function pipelineCommand(command: string, name: string, root: Node) {
       if (tool === "head") beforeHead = true
       if (!codes.length) continue
       edits.push({ at: stage.startIndex, text: "{ " })
-      edits.push({ at: stage.endIndex, text: `; case $? in 0|${codes.join("|")}) : ;; *) exit $? ;; esac; }` })
+      edits.push({ at: stage.endIndex, text: `; case $? in (0|${codes.join("|")}) : ;; (*) exit $? ;; esac; }` })
     }
   }
   for (const edit of edits.sort((a, b) => b.at - a.at)) {
