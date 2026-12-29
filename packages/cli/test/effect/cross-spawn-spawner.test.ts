@@ -55,7 +55,7 @@ describe("cross-spawn spawner", () => {
       Effect.gen(function* () {
         if (process.platform === "win32") return
         const exited = Deferred.makeUnsafe<void>()
-        const command = ChildProcess.make("echo first; echo second >&2", [], { shell: "/bin/sh" })
+        const command = js('console.log("first"); console.error("second")')
         const handle = yield* ChildProcessSpawner.ChildProcessSpawner.use((svc) =>
           svc.spawn(command).pipe(Effect.provideService(CrossSpawnSpawner.ShellExit, exited)),
         )
