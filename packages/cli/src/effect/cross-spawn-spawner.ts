@@ -464,12 +464,20 @@ export const make = Effect.gen(function* () {
             kill: (opts?: ChildProcess.KillOptions) => {
               const sig = opts?.killSignal ?? "SIGTERM"
               const send = (s: NodeJS.Signals) =>
-                Effect.catch(killGroup(command, proc, s), () => killOne(command, proc, s))
+                Effect.catch(killGroup(command, proc, s), (error) => {
+                  const cause = error.cause
+                  const gone = cause instanceof Error && "code" in cause && cause.code === "ESRCH"
+                  if (gone && shellExit && Deferred.isDoneUnsafe(shellExit)) return Effect.void
+                  return killOne(command, proc, s)
+                })
               const attempt = send(sig).pipe(Effect.andThen(Deferred.await(signal)), Effect.asVoid)
               if (!opts?.forceKillAfter) return attempt
+              // Keep the full grace period for children in the group. After
+              // escalation a process in another session may still own a pipe.
+              const killed = shellExit ? Deferred.await(shellExit) : Effect.asVoid(Deferred.await(signal))
               return Effect.timeoutOrElse(attempt, {
                 duration: opts.forceKillAfter,
-                orElse: () => send("SIGKILL").pipe(Effect.andThen(Deferred.await(signal)), Effect.asVoid),
+                orElse: () => send("SIGKILL").pipe(Effect.andThen(killed)),
               })
             },
             unref: Effect.sync(() => {

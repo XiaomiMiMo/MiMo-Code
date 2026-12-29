@@ -232,6 +232,36 @@ describe("cross-spawn spawner", () => {
   })
 
   describe("process control", () => {
+    for (const ignore of [false, true]) {
+      fx.live(
+        `finishes forced shell cleanup with an independent stderr owner (ignore TERM: ${ignore})`,
+        Effect.gen(function* () {
+          if (process.platform === "win32") return
+          const exited = Deferred.makeUnsafe<void>()
+          const command = js(`
+            if (${ignore}) process.on("SIGTERM", () => {})
+            const child = require("node:child_process").spawn(process.execPath, ["-e", "setTimeout(() => {}, 5000)"], {
+              detached: true, stdio: ["ignore", "ignore", "inherit"]
+            })
+            child.unref()
+            console.log(child.pid)
+            setTimeout(() => {}, 5000)
+          `)
+          const handle = yield* ChildProcessSpawner.ChildProcessSpawner.use((svc) =>
+            svc.spawn(command).pipe(Effect.provideService(CrossSpawnSpawner.ShellExit, exited)),
+          )
+          const pid = Number(yield* decodeByteStream(handle.stdout.pipe(Stream.take(1))))
+          expect(pid).toBeGreaterThan(1)
+          yield* Effect.addFinalizer(() =>
+            Effect.ignore(Effect.try({ try: () => process.kill(pid, "SIGTERM"), catch: (error) => error })),
+          )
+          yield* handle.kill({ forceKillAfter: 100 }).pipe(Effect.timeout("2 seconds"))
+          expect(yield* Deferred.isDone(exited)).toBe(true)
+          expect(alive(pid)).toBe(true)
+        }),
+      )
+    }
+
     fx.effect(
       "kills a running process",
       Effect.gen(function* () {
