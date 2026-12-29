@@ -7,7 +7,7 @@ import { Instance } from "../project/instance"
 import { assertExternalDirectoryEffect } from "./external-directory"
 import { missingFile, resolveFilePath } from "./read-common"
 import { ModelCapability, Provider } from "@/provider"
-import { shrinkAttachment } from "@/provider/image"
+import { hasCompletePng, shrinkAttachment } from "@/provider/image"
 import {
   classifyAttachment,
   fitsMediaBase64,
@@ -166,6 +166,9 @@ function define<ID extends string>(id: ID, kind: MediaKind) {
             return notice(oversizedAttachmentNotice({ label: `"${name}" (${mime})`, size, hint: "It was not read." }))
           }
           const bytes = Buffer.from(yield* fs.readFile(filepath))
+          if (verdict === "fits" && mime === "image/png" && !hasCompletePng(bytes)) {
+            return notice(`Cannot attach "${name}". PNG is incomplete or corrupt. Finish writing or regenerate it and retry.`)
+          }
           const fitted = verdict === "shrink" ? shrinkAttachment(mime, bytes) : { mime, base64: bytes.toString("base64") }
           if (!fitted) {
             return notice(

@@ -2,6 +2,7 @@ import { afterAll, afterEach, beforeAll, describe, expect } from "bun:test"
 import { PNG } from "pngjs"
 import { Cause, Effect, Exit, Layer } from "effect"
 import path from "path"
+import { crc32 } from "node:zlib"
 import { Agent } from "../../src/agent/agent"
 import * as CrossSpawnSpawner from "../../src/effect/cross-spawn-spawner"
 import { AppFileSystem } from "@mimo-ai/shared/filesystem"
@@ -129,6 +130,16 @@ const png = Buffer.from(
   "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8z8DwHwAFBQIAX8jx0gAAAABJRU5ErkJggg==",
   "base64",
 )
+
+function pngChunk(type: string, data: Buffer) {
+  const chunk = Buffer.alloc(data.length + 12)
+  chunk.writeUInt32BE(data.length)
+  chunk.write(type, 4)
+  data.copy(chunk, 8)
+  chunk.writeUInt32BE(crc32(chunk.subarray(4, -4)), data.length + 8)
+  return chunk
+}
+
 // Minimal RIFF/WAVE header: sniffed as audio/wav regardless of the extension.
 const wav = Buffer.concat([Buffer.from("RIFF"), Buffer.from([0x24, 0, 0, 0]), Buffer.from("WAVEfmt "), Buffer.alloc(24)])
 const mp4 = Buffer.concat([Buffer.from([0, 0, 0, 0x18]), Buffer.from("ftypmp42"), Buffer.alloc(12)])
@@ -148,6 +159,37 @@ describe("supportsMedia", () => {
 })
 
 describe("tool.read_image", () => {
+  it.live("keeps a partial or damaged PNG out of history and accepts a completed rewrite", () =>
+    Effect.gen(function* () {
+      const dir = yield* tmpdirScoped()
+      const file = path.join(dir, "example.png")
+      const damaged = Buffer.from(png)
+      damaged[damaged.indexOf("IDAT") + 4] ^= 1
+      const header = png.subarray(0, 33)
+      const end = png.subarray(-12)
+      for (const bytes of [
+        Buffer.alloc(0),
+        header,
+        png.subarray(0, -1),
+        png.subarray(0, -12),
+        Buffer.concat([png.subarray(0, -12), pngChunk("IEND", Buffer.of(1))]),
+        Buffer.concat([header, end]),
+        Buffer.concat([header, pngChunk("IDAT", Buffer.alloc(0)), end]),
+        Buffer.concat([header, Buffer.alloc(12, 0xff)]),
+        damaged,
+      ]) {
+        yield* put(file, bytes)
+        const result = yield* exec(ReadImageTool, dir, file, ctx(visionModel))
+        expect(result.attachments).toBeUndefined()
+        expect(result.output).toContain("incomplete or corrupt")
+        expect(result.output).not.toContain("successfully")
+      }
+      yield* put(file, png)
+      const result = yield* exec(ReadImageTool, dir, file, ctx(visionModel))
+      expect(result.attachments?.[0].url).toBe(`data:image/png;base64,${png.toString("base64")}`)
+    }),
+  )
+
   it.live("attaches a supported image as a data URL", () =>
     Effect.gen(function* () {
       const dir = yield* tmpdirScoped()
@@ -467,8 +509,10 @@ describe("tool.read_image/read_audio size limits", () => {
   it.live("still attaches an image exactly at the limit", () =>
     Effect.gen(function* () {
       const dir = yield* tmpdirScoped()
-      const bytes = Buffer.alloc(LIMIT)
-      Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]).copy(bytes)
+      const text = Buffer.alloc(LIMIT - png.length - 12, 0x61)
+      text.write("Comment\0")
+      const bytes = Buffer.concat([png.subarray(0, -12), pngChunk("tEXt", text), png.subarray(-12)])
+      expect(bytes.length).toBe(LIMIT)
       yield* put(path.join(dir, "edge.png"), bytes)
 
       const result = yield* exec(ReadImageTool, dir, path.join(dir, "edge.png"), ctx(visionModel))

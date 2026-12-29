@@ -1,3 +1,4 @@
+import { crc32 } from "node:zlib"
 import { PNG } from "pngjs"
 import jpeg from "jpeg-js"
 import z from "zod"
@@ -45,6 +46,26 @@ function pngDimensions(bytes: Buffer): ImageDimensions | undefined {
   const height = bytes.readUInt32BE(20)
   if (!width || !height) return undefined
   return { width, height }
+}
+
+// Check a newly read PNG once, before saving its attachment. A valid header
+// alone can belong to a screenshot still being written. Walk chunks without
+// inflating pixels or rechecking every image in conversation history.
+export function hasCompletePng(bytes: Buffer): boolean {
+  if (!pngDimensions(bytes)) return false
+  let hasData = false
+  let offset = 8
+  while (offset + 12 <= bytes.length) {
+    const size = bytes.readUInt32BE(offset)
+    const end = offset + 8 + size
+    if (end + 4 > bytes.length) return false
+    const type = bytes.toString("latin1", offset + 4, offset + 8)
+    if (crc32(bytes.subarray(offset + 4, end)) !== bytes.readUInt32BE(end)) return false
+    if (type === "IDAT" && size > 0) hasData = true
+    if (type === "IEND") return size === 0 && hasData
+    offset = end + 4
+  }
+  return false
 }
 
 function jpegDimensions(bytes: Buffer): ImageDimensions | undefined {
