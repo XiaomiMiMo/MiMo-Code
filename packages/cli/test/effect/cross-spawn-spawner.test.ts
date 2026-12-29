@@ -1,7 +1,7 @@
 import { describe, expect } from "bun:test"
 import fs from "node:fs/promises"
 import path from "node:path"
-import { Effect, Exit, Stream } from "effect"
+import { Deferred, Effect, Exit, Stream } from "effect"
 import type * as PlatformError from "effect/PlatformError"
 import { ChildProcess, ChildProcessSpawner } from "effect/unstable/process"
 import * as CrossSpawnSpawner from "../../src/effect/cross-spawn-spawner"
@@ -50,6 +50,24 @@ async function gone(pid: number, timeout = 5_000) {
 
 describe("cross-spawn spawner", () => {
   describe("basic spawning", () => {
+    fx.live(
+      "retains both shell pipes when the reader starts after exit",
+      Effect.gen(function* () {
+        if (process.platform === "win32") return
+        const exited = Deferred.makeUnsafe<void>()
+        const command = ChildProcess.make("echo first; echo second >&2", [], { shell: "/bin/sh" })
+        const handle = yield* ChildProcessSpawner.ChildProcessSpawner.use((svc) =>
+          svc.spawn(command).pipe(Effect.provideService(CrossSpawnSpawner.ShellExit, exited)),
+        )
+        yield* Deferred.await(exited)
+        yield* Effect.sleep(20)
+        const output = yield* decodeByteStream(handle.all)
+        expect(output).toContain("first")
+        expect(output).toContain("second")
+        expect(yield* handle.exitCode).toBe(ChildProcessSpawner.ExitCode(0))
+      }),
+    )
+
     fx.effect(
       "captures stdout",
       Effect.gen(function* () {

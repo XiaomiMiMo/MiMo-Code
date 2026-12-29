@@ -108,6 +108,10 @@ export const ShellExit = Context.Reference<Deferred.Deferred<void> | undefined>(
   defaultValue: () => undefined,
 })
 
+// A readable listener keeps a pipe in pull mode. Without it child_process
+// can auto-resume and discard a fast shell's output before the first pull.
+const retainOutput = () => undefined
+
 export const make = Effect.gen(function* () {
   const fs = yield* FileSystem.FileSystem
   const path = yield* Path.Path
@@ -287,6 +291,10 @@ export const make = Effect.gen(function* () {
     Effect.callback<readonly [NodeChildProcess.ChildProcess, ExitSignal], PlatformError.PlatformError>((resume) => {
       const signal = Deferred.makeUnsafe<readonly [code: number | null, signal: NodeJS.Signals | null]>()
       const proc = launch(command.command, command.args, opts)
+      if (shellExit) {
+        proc.stdout?.on("readable", retainOutput)
+        proc.stderr?.on("readable", retainOutput)
+      }
       let end = false
       let exit: readonly [code: number | null, signal: NodeJS.Signals | null] | undefined
       proc.on("error", (err) => {
@@ -405,6 +413,10 @@ export const make = Effect.gen(function* () {
               shellExit,
             ),
             Effect.fnUntraced(function* ([proc, signal]) {
+              if (shellExit) {
+                proc.stdout?.off("readable", retainOutput).destroy()
+                proc.stderr?.off("readable", retainOutput).destroy()
+              }
               const done = yield* Deferred.isDone(signal)
               const kill = timeout(proc, command, command.options)
               if (done) {
