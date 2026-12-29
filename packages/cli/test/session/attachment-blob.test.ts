@@ -28,6 +28,7 @@ import { formatTranscript } from "../../src/cli/cmd/tui/util/transcript"
 import { projection } from "../../src/history/projection"
 import * as CrossSpawnSpawner from "../../src/effect/cross-spawn-spawner"
 import { provideTmpdirInstance } from "../fixture/fixture"
+import { clearTestTable } from "../fixture/db"
 import { testEffect } from "../lib/effect"
 import { Log } from "../../src/util"
 
@@ -851,7 +852,7 @@ describe("media and large tool outputs leave part rows", () => {
         // Simulate a DB that already completed v1 (attachment_blob_migration empty),
         // then apply the v2 SQL migration so historical user file parts and >= 32 KiB
         // completed tool outputs are queued and migrated on upgrade.
-        Database.use((db) => db.delete(AttachmentBlobMigrationTable).run())
+        clearTestTable(AttachmentBlobMigrationTable)
         const v2Sql = fs.readFileSync(
           path.resolve(import.meta.dir, "../../migration/20261222000000_attachment_blob_migration_v2/migration.sql"),
           "utf8",

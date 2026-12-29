@@ -2,6 +2,7 @@ import path from "path"
 import { xdgData, xdgCache, xdgConfig, xdgState } from "xdg-basedir"
 import os from "os"
 import { Context, Effect, Layer } from "effect"
+import { assertTestGlobalIsolation } from "./test-isolation"
 
 const APP = "mimocode"
 
@@ -66,7 +67,11 @@ export namespace Global {
     Service,
     Effect.gen(function* () {
       const home = process.env.HOME || process.env.USERPROFILE || os.homedir()
-      const { data, cache, config, state } = yield* Effect.sync(() => resolveMimocodeHome())
+      const { data, cache, config, state } = yield* Effect.sync(() => {
+        const resolved = resolveMimocodeHome()
+        assertTestGlobalIsolation(resolved)
+        return resolved
+      })
       const bin = path.join(cache, "bin")
       const log = path.join(data, "log")
 

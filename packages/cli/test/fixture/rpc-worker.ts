@@ -1,6 +1,6 @@
 // Worker fixture for test/util/rpc.test.ts. Like the TUI worker, it awaits before
 // installing its RPC listener; Bun 1.4 drops messages that arrive in that window.
-import { Rpc } from "../../src/util"
+import * as Rpc from "../../src/util/rpc"
 
 await Bun.sleep(50)
 

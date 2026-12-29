@@ -67,8 +67,8 @@ test("migrateIndexBatch clean and repair run on node:sqlite", () => {
     { cwd, encoding: "utf8" },
   )
   expect(build.status).toBe(0)
-  const run = spawnSync("node", [outfile], { cwd, encoding: "utf8" })
-  expect(run.status).toBe(0)
+  const run = spawnSync("node", [outfile], { cwd, encoding: "utf8", env: { ...process.env } })
+  expect(run.status, run.stderr).toBe(0)
   const line = run.stdout.trim().split("\n").filter(Boolean).pop()!
   expect(JSON.parse(line)).toMatchObject({ ok: true, phase: "done", ids: ["prt_big", "prt_ok"] })
 })

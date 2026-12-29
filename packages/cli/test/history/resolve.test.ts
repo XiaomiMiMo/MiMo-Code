@@ -1,23 +1,15 @@
 import { describe, expect, afterEach } from "bun:test"
 import { Effect, Layer } from "effect"
 import { Database } from "../../src/storage"
-import { MessageTable, SessionTable, PartTable } from "../../src/session/session.sql"
+import { MessageTable, SessionTable } from "../../src/session/session.sql"
 import { ProjectTable } from "../../src/project/project.sql"
 import { makeResolver } from "../../src/history/resolve"
 import { provideTmpdirInstance } from "../fixture/fixture"
+import { resetHistoryTestTables } from "../fixture/db"
 import { testEffect } from "../lib/effect"
-import { Instance } from "../../src/project/instance"
 import * as CrossSpawnSpawner from "../../src/effect/cross-spawn-spawner"
 
-afterEach(async () => {
-  Database.use((db) => {
-    db.delete(PartTable).run()
-    db.delete(MessageTable).run()
-    db.delete(SessionTable).run()
-    db.delete(ProjectTable).run()
-  })
-  await Instance.disposeAll()
-})
+afterEach(() => resetHistoryTestTables({ includeHistoryFts: false }))
 
 const it = testEffect(Layer.mergeAll(CrossSpawnSpawner.defaultLayer))
 

@@ -4,8 +4,10 @@ import os from "os"
 import { Filesystem } from "../util"
 import { Flock } from "@mimo-ai/shared/util/flock"
 import { resolveMimocodeHome } from "@mimo-ai/shared/global"
+import { assertTestGlobalIsolation } from "@mimo-ai/shared/test-isolation"
 
 const { data, cache, config, state } = resolveMimocodeHome()
+assertTestGlobalIsolation({ data, cache, config, state })
 
 export const Path = {
   // HOME/USERPROFILE read directly because Bun caches os.homedir() at startup.

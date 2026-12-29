@@ -1,6 +1,7 @@
 import type { Argv } from "yargs"
 import { spawn } from "child_process"
 import { Database } from "../../storage"
+import { assertTestDatabaseIsolation } from "@mimo-ai/shared/test-isolation"
 import { drizzle } from "drizzle-orm/bun-sqlite"
 import { Database as BunDatabase } from "bun:sqlite"
 import { UI } from "../ui"
@@ -28,6 +29,7 @@ const QueryCommand = cmd({
       })
   },
   handler: async (args: { query?: string; format: string }) => {
+    assertTestDatabaseIsolation(Database.Path)
     const query = args.query as string | undefined
     if (query) {
       const db = new BunDatabase(Database.Path, { readonly: true })
@@ -69,6 +71,7 @@ const MigrateCommand = cmd({
   command: "migrate",
   describe: "migrate JSON data to SQLite (merges with existing data)",
   handler: async () => {
+    assertTestDatabaseIsolation(Database.Path)
     const sqlite = new BunDatabase(Database.Path)
     const tty = process.stderr.isTTY
     const width = 36

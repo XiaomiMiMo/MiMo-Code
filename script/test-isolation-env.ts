@@ -21,6 +21,7 @@ fs.mkdirSync(home, { recursive: true })
 // resolveMimocodeHome prefers MIMOCODE_HOME over XDG — drop it explicitly.
 delete process.env.MIMOCODE_HOME
 process.env.MIMOCODE_DB = ":memory:"
+process.env.MIMOCODE_TEST_ISOLATED = "1"
 process.env.XDG_DATA_HOME = path.join(root, "share")
 process.env.XDG_CACHE_HOME = path.join(root, "cache")
 process.env.XDG_CONFIG_HOME = path.join(root, "config")
