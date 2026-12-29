@@ -130,7 +130,7 @@ describe("tool.gate", () => {
     expect(await waiter.catch((error: unknown) => error)).toBeInstanceOf(FailCascadeError)
   }
 
-  test.each([1, 2])("bash exit %i preserves reads only up to the first barrier", async (exit) => {
+  test.each([1, 2, 127])("bash exit %i preserves reads only up to the first barrier", async (exit) => {
     const gate = new ToolGate()
     const command = await gate.enter("bash", "command")
     const read = gate.enter("read", "read")
@@ -145,6 +145,33 @@ describe("tool.gate", () => {
     await expectCancelled(gate.enter("read", "late"))
     expect(gate.runningCount).toBe(0)
     expect(gate.queuedCount).toBe(0)
+  })
+
+  test("exit 127 keeps the queued image but closes on the next shell inspection", async () => {
+    const gate = new ToolGate()
+    const command = await gate.enter("bash", "command")
+    const image = gate.enter("read_image", "image")
+    const inspect = gate.enter("bash", "inspect", { inspection: true })
+    const late = gate.enter("read", "late")
+    gate.fail("bash", 127)
+    gate.leave(command)
+    gate.leave(await image)
+    await expectCancelled(inspect)
+    await expectCancelled(late)
+  })
+
+  test("a later ordinary failure cannot restore inspections after exit 127", async () => {
+    const gate = new ToolGate()
+    gate.fail("bash", 127)
+    gate.fail("bash", 1)
+    gate.leave(await gate.enter("read", "read"))
+    await expectCancelled(gate.enter("bash", "inspect", { inspection: true }))
+  })
+
+  test.each([124, 126, 143])("bash exit %i still cancels a queued image", async (exit) => {
+    const gate = new ToolGate()
+    gate.fail("bash", exit)
+    await expectCancelled(gate.enter("read_image", "image"))
   })
 
   test("another failure closes a batch previously restricted to reads", async () => {

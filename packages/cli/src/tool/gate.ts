@@ -62,7 +62,7 @@ export class ToolGate {
   private readonly queue: Waiter[] = []
   private readonly running = new Map<string, GateRequest>()
   private seq = 0
-  private failure?: "command" | "closed"
+  private failure?: "command" | "read" | "closed"
   private readonly cancelled = new Set<string>()
   private readonly cascade = !Flag.MIMOCODE_DISABLE_FAIL_CASCADE
 
@@ -152,7 +152,12 @@ export class ToolGate {
   fail(tool: string, exit?: number): void {
     if (!this.cascade || PARALLEL_READONLY_TOOLS.has(tool) || this.failure === "closed") return
     if (tool === "bash" && (exit === 1 || exit === 2)) {
-      this.failure = "command"
+      this.failure ??= "command"
+      return
+    }
+    // A missing command can still leave queued file reads useful. No further shell may run.
+    if (tool === "bash" && exit === 127) {
+      this.failure = "read"
       return
     }
     this.close()
@@ -202,7 +207,10 @@ export class ToolGate {
     while (this.queue.length > 0) {
       const head = this.queue[0]
       if (!head) return
-      if (this.failure === "command" && !head.request.inspection) {
+      if (
+        (this.failure === "command" && !head.request.inspection) ||
+        (this.failure === "read" && !PARALLEL_READONLY_TOOLS.has(head.request.tool))
+      ) {
         this.close()
         return
       }
