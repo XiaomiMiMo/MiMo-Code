@@ -9,8 +9,8 @@ import { backfillAll } from "./fixtures/seed-index"
 import { migrateIndexBatch, startIndexMigration, stopIndexMigration, MIGRATION_VERSION } from "../../src/history/migration"
 import { fileURLToPath } from "node:url"
 import { History } from "../../src/history"
-import { Instance } from "../../src/project/instance"
 import { provideTmpdirInstance } from "../fixture/fixture"
+import { resetHistoryTestTables } from "../fixture/db"
 import { testEffect } from "../lib/effect"
 import * as CrossSpawnSpawner from "../../src/effect/cross-spawn-spawner"
 
@@ -18,25 +18,13 @@ import * as CrossSpawnSpawner from "../../src/effect/cross-spawn-spawner"
 // MIMOCODE_DB=:memory:), so other suites' SessionTable/PartTable rows are visible
 // here. backfillAll() walks ALL sessions in the DB and would index those rows,
 // so wipe the relevant tables both before AND after each test.
-const wipe = () =>
-  Database.use((db) => {
-    db.delete(HistoryFtsTable).run()
-    db.delete(PartTable).run()
-    db.delete(MessageTable).run()
-    db.delete(SessionTable).run()
-    db.delete(ProjectTable).run()
-  })
-
-beforeEach(() => {
+beforeEach(async () => {
   Database.close()
-  wipe()
+  await resetHistoryTestTables({ disposeInstances: false })
   stopIndexMigration(Database.Client())
 })
 
-afterEach(async () => {
-  wipe()
-  await Instance.disposeAll()
-})
+afterEach(() => resetHistoryTestTables())
 
 const it = testEffect(Layer.mergeAll(History.defaultLayer, CrossSpawnSpawner.defaultLayer))
 

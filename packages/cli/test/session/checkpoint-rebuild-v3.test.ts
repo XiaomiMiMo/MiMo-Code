@@ -11,9 +11,9 @@ import { TaskRegistry } from "../../src/task/registry"
 import { ActorRegistry } from "../../src/actor/registry"
 import { ActorRegistryTable } from "../../src/actor/actor.sql"
 import { Instance } from "../../src/project/instance"
-import { Database } from "../../src/storage"
 import * as CrossSpawnSpawner from "../../src/effect/cross-spawn-spawner"
 import { provideTmpdirInstance } from "../fixture/fixture"
+import { clearTestTable } from "../fixture/db"
 import { testEffect } from "../lib/effect"
 import { withEnv } from "../lib/env"
 
@@ -24,7 +24,7 @@ afterEach(async () => {
 // Database.Client is a process-level singleton; orphan recovery only cleans rows
 // whose instance_id differs, so same-process test leftovers survive. Wipe them.
 beforeEach(() => {
-  Database.use((db) => db.delete(ActorRegistryTable).run())
+  clearTestTable(ActorRegistryTable)
 })
 
 const it = testEffect(

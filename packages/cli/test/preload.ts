@@ -15,6 +15,7 @@ await fs.mkdir(dir, { recursive: true })
 const fixtureRoot = path.join(process.cwd(), ".mimocode-test-fixtures-" + process.pid)
 await fs.mkdir(fixtureRoot, { recursive: true })
 process.env["MIMOCODE_TEST_TMPDIR_ROOT"] = fixtureRoot
+process.env["MIMOCODE_TEST_FIXTURE_ROOT"] = fixtureRoot
 afterAll(async () => {
   const { Database } = await import("../src/storage")
   Database.close()
@@ -86,8 +87,9 @@ delete process.env["MIMOCODE_SERVER_PASSWORD"]
 delete process.env["MIMOCODE_SERVER_USERNAME"]
 delete process.env["MIMOCODE_HOME"]
 
-// Use in-memory sqlite
+// Use in-memory sqlite and mark process as isolated before any src/ imports
 process.env["MIMOCODE_DB"] = ":memory:"
+process.env["MIMOCODE_TEST_ISOLATED"] = "1"
 
 // Now safe to import from src/
 const { Log } = await import("../src/util")

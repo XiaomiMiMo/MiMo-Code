@@ -8,19 +8,11 @@ import { ProjectTable } from "../../src/project/project.sql"
 import { History } from "../../src/history"
 import { Instance } from "../../src/project/instance"
 import { provideTmpdirInstance } from "../fixture/fixture"
+import { resetHistoryTestTables } from "../fixture/db"
 import { testEffect } from "../lib/effect"
 import * as CrossSpawnSpawner from "../../src/effect/cross-spawn-spawner"
 
-afterEach(async () => {
-  Database.use((db) => {
-    db.delete(HistoryFtsTable).run()
-    db.delete(PartTable).run()
-    db.delete(MessageTable).run()
-    db.delete(SessionTable).run()
-    db.delete(ProjectTable).run()
-  })
-  await Instance.disposeAll()
-})
+afterEach(() => resetHistoryTestTables())
 
 const it = testEffect(Layer.mergeAll(History.defaultLayer, CrossSpawnSpawner.defaultLayer))
 

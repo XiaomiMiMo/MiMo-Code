@@ -8,6 +8,7 @@ import { SessionID } from "../../src/session/schema"
 import { Database, eq, and } from "../../src/storage"
 import { Log } from "../../src/util"
 import { tmpdir } from "../fixture/fixture"
+import { clearTestTable } from "../fixture/db"
 
 void Log.init({ print: false })
 
@@ -22,7 +23,7 @@ afterEach(async () => {
 // orphan recovery only touches rows whose instance_id differs, and same-process
 // tests share the same PROCESS_INSTANCE_ID — so wipe leftover rows before each test.
 beforeEach(() => {
-  Database.use((db) => db.delete(ActorRegistryTable).run())
+  clearTestTable(ActorRegistryTable)
 })
 
 /**

@@ -6,6 +6,7 @@ import { lazy } from "../util/lazy"
 import { Global } from "../global"
 import { Log } from "../util"
 import { NamedError } from "@mimo-ai/shared/util/error"
+import { assertTestDatabaseIsolation } from "@mimo-ai/shared/test-isolation"
 import z from "zod"
 import path from "path"
 import { readFileSync, readdirSync, existsSync } from "fs"
@@ -95,6 +96,7 @@ let suspended = false
 
 export const Client = lazy(() => {
   if (suspended) throw new DatabaseSuspendedError()
+  assertTestDatabaseIsolation(Path)
   log.info("opening database", { path: Path })
 
   const db = init(Path)

@@ -2,7 +2,7 @@ import fs from "fs/promises"
 import path from "path"
 import { Global } from "../../src/global"
 import { MemoryFtsTable } from "../../src/memory/fts.sql"
-import { Database } from "../../src/storage"
+import { clearTestTable } from "./db"
 
 /**
  * Reset the process-wide memory state: the memory root on disk and every
@@ -12,6 +12,6 @@ import { Database } from "../../src/storage"
  * rows that the next reconcile reports as pruned.
  */
 export async function resetMemory(): Promise<void> {
+  clearTestTable(MemoryFtsTable)
   await fs.rm(path.join(Global.Path.data, "memory"), { recursive: true, force: true })
-  Database.use((db) => db.delete(MemoryFtsTable).run())
 }

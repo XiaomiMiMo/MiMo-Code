@@ -15,6 +15,7 @@ import { ProjectTable } from "../../src/project/project.sql"
 import { Instance } from "../../src/project/instance"
 import { stopIndexMigration } from "../../src/history/migration"
 import { tmpdir } from "../fixture/fixture"
+import { resetHistoryTestTables } from "../fixture/db"
 import * as QueueSync from "../../src/inbox/sync"
 import { MessageID, SessionID } from "../../src/session/schema"
 
@@ -23,12 +24,7 @@ beforeEach(async () => {
   await Instance.disposeAll()
   const db = Database.Client()
   stopIndexMigration(db)
-  db.delete(ExternalImportTable).run()
-  db.delete(PartTable).run()
-  db.delete(MessageTable).run()
-  db.delete(SessionTable).run()
-  db.delete(ProjectTable).run()
-  db.delete(HistoryFtsTable).run()
+  await resetHistoryTestTables({ includeExternalImport: true, disposeInstances: false })
   db.update(HistoryIndexMigrationTable).set({ phase: "done" }).run()
 })
 afterEach(async () => {

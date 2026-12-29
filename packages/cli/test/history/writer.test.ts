@@ -3,28 +3,19 @@ import { afterEach, describe, expect, test } from "bun:test"
 import { Effect, Layer } from "effect"
 import { Database, eq } from "../../src/storage"
 import { HistoryFtsTable } from "../../src/history/fts.sql"
-import { MessageTable, PartTable, SessionTable } from "../../src/session/session.sql"
+import { MessageTable, SessionTable } from "../../src/session/session.sql"
 import { ProjectTable } from "../../src/project/project.sql"
 import { Bus } from "../../src/bus"
 import { MessageV2 } from "../../src/session/message-v2"
 import { SessionID } from "../../src/session/schema"
 import { History } from "../../src/history"
 import * as Writer from "../../src/history/writer"
-import { Instance } from "../../src/project/instance"
 import { provideTmpdirInstance } from "../fixture/fixture"
+import { resetHistoryTestTables } from "../fixture/db"
 import { testEffect } from "../lib/effect"
 import * as CrossSpawnSpawner from "../../src/effect/cross-spawn-spawner"
 
-afterEach(async () => {
-  Database.use((db) => {
-    db.delete(HistoryFtsTable).run()
-    db.delete(PartTable).run()
-    db.delete(MessageTable).run()
-    db.delete(SessionTable).run()
-    db.delete(ProjectTable).run()
-  })
-  await Instance.disposeAll()
-})
+afterEach(() => resetHistoryTestTables())
 
 const it = testEffect(Layer.mergeAll(History.defaultLayer, Bus.defaultLayer, CrossSpawnSpawner.defaultLayer))
 

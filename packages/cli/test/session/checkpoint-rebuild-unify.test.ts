@@ -12,12 +12,12 @@ import { SessionCompaction } from "../../src/session/compaction"
 import { TaskRegistry } from "../../src/task/registry"
 import { ActorRegistry } from "../../src/actor/registry"
 import { ActorRegistryTable } from "../../src/actor/actor.sql"
-import { Database } from "../../src/storage"
 import { MessageID, PartID, SessionID } from "../../src/session/schema"
 import { ModelID, ProviderID } from "../../src/provider/schema"
 import { Instance } from "../../src/project/instance"
 import * as CrossSpawnSpawner from "../../src/effect/cross-spawn-spawner"
 import { provideTmpdirInstance } from "../fixture/fixture"
+import { clearTestTable } from "../fixture/db"
 import { testEffect } from "../lib/effect"
 import { Log } from "../../src/util"
 
@@ -40,7 +40,7 @@ afterEach(async () => {
 // make the "nothing to push" context non-empty. Wipe them, same as
 // checkpoint-rebuild-v3.test.ts.
 beforeEach(() => {
-  Database.use((db) => db.delete(ActorRegistryTable).run())
+  clearTestTable(ActorRegistryTable)
 })
 
 const it = testEffect(
