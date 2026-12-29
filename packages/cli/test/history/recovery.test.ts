@@ -381,7 +381,7 @@ describe("History FTS5 corruption detection & self-healing", () => {
       { cwd, encoding: "utf8" },
     )
     expect(build.status, build.stderr).toBe(0)
-    const run = spawnSync("node", [outfile, dbPath], { cwd, encoding: "utf8" })
+    const run = spawnSync("node", [outfile, dbPath], { cwd, encoding: "utf8", env: { ...process.env } })
     expect(run.status, run.stderr).toBe(0)
     const parsed = JSON.parse(run.stdout.trim().split("\n").filter(Boolean).pop()!)
     expect(parsed.ok).toBe(true)
