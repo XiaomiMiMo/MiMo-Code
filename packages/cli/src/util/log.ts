@@ -263,10 +263,12 @@ function formatError(error: Error, depth = 0): string {
 
 let last = Date.now()
 export function create(tags?: Record<string, any>) {
-  tags = tags || {}
+  return createLogger(tags ?? {}, true)
+}
 
+function createLogger(tags: Record<string, any>, cache: boolean): Logger {
   const service = tags["service"]
-  if (service && typeof service === "string") {
+  if (cache && service && typeof service === "string") {
     const cached = loggers.get(service)
     if (cached) {
       return cached
@@ -317,7 +319,7 @@ export function create(tags?: Record<string, any>) {
       return result
     },
     clone() {
-      return create({ ...tags })
+      return createLogger({ ...tags }, false)
     },
     time(message: string, extra?: Record<string, any>) {
       const now = Date.now()
@@ -338,7 +340,7 @@ export function create(tags?: Record<string, any>) {
     },
   }
 
-  if (service && typeof service === "string") {
+  if (cache && service && typeof service === "string") {
     loggers.set(service, result)
   }
 

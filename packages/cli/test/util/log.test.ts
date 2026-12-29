@@ -17,6 +17,33 @@ afterEach(async () => {
   else process.env[MIMOCODE_PROCESS_ROLE] = role
 })
 
+test("cloned loggers keep session tags independent from the cached logger", async () => {
+  await using tmp = await tmpdir()
+  Global.Path.log = tmp.path
+  await Log.init({ print: false, level: "INFO" })
+
+  const service = "clone-test"
+  const base = Log.create({ service })
+  const first = base.clone().tag("session.id", "session-a").tag("messageID", "message-a")
+  const second = base.clone().tag("session.id", "session-b").tag("messageID", "message-b")
+  const renamed = first.clone().tag("service", "clone-test-proxy")
+
+  first.info("first")
+  second.info("second")
+  renamed.info("proxy")
+  base.info("base")
+  await Log.flush()
+
+  const lines = (await fs.readFile(Log.file(), "utf8")).trim().split("\n")
+  expect(lines.map((line) => line.slice(line.indexOf("service=")))).toEqual([
+    "service=clone-test session.id=session-a messageID=message-a first",
+    "service=clone-test session.id=session-b messageID=message-b second",
+    "service=clone-test-proxy session.id=session-a messageID=message-a proxy",
+    "service=clone-test base",
+  ])
+  expect(Log.create({ service })).toBe(base)
+})
+
 test("reinitialization gives each logger context a unique active file", async () => {
   await using tmp = await tmpdir()
   Global.Path.log = tmp.path
