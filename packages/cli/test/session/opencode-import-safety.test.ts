@@ -9,6 +9,7 @@ import { SessionTable } from "../../src/session/session.sql"
 import { stopIndexMigration } from "../../src/history/migration"
 import { Instance } from "../../src/project/instance"
 import { tmpdir } from "../fixture/fixture"
+import { clearTestTablesByName } from "../fixture/db"
 
 const tables = ["project", "session", "message", "part", "history_fts", "external_import", "inbox", "inbox_lane_state", "inbox_session_epoch"]
 const queueTables = ["inbox", "inbox_lane_state", "inbox_session_epoch"]
@@ -17,7 +18,7 @@ beforeEach(async () => {
   await Instance.disposeAll()
   const db = Database.Client()
   stopIndexMigration(db)
-  for (const table of [...tables].reverse()) db.$client.exec(`DELETE FROM ${table}`)
+  clearTestTablesByName([...tables].reverse())
   db.$client.exec("UPDATE history_index_migration SET phase = 'done'")
 })
 

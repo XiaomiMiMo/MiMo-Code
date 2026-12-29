@@ -8,6 +8,7 @@ import {
   assertTestDatabaseIsolation,
   assertTestGlobalIsolation,
   isIsolatedTestPath,
+  isPathWithin,
   isTestProcess,
   TEST_ISOLATION_ENV,
   UnisolatedTestDatabaseError,
@@ -45,19 +46,27 @@ async function collectTsFiles(dir: string): Promise<string[]> {
 }
 
 describe("test isolation runtime guards", () => {
-  test("detects test processes from env, execArgv, and test file argv", () => {
+  test("detects test processes from env, execArgv, and argv[1] entrypoint without misclassifying production CLI args", () => {
     expect(isTestProcess({}, ["bun", "/tmp/example/app.ts"], [])).toBe(false)
     expect(isTestProcess({ NODE_ENV: "production" }, ["bun", "/tmp/example/app.ts"], [])).toBe(false)
+    // Production CLI user arguments mentioning test filenames must NEVER trigger test-process detection.
+    expect(isTestProcess({}, ["bun", "/$bunfs/root/mimo", "run", "fix auth.test.ts"], [])).toBe(false)
+    expect(
+      isTestProcess({ NODE_ENV: "production" }, ["bun", "/tmp/example/index.ts", "run", "--file", "foo.spec.ts"], []),
+    ).toBe(false)
+
     expect(isTestProcess({ NODE_ENV: "test" }, ["bun", "/tmp/example/app.ts"], [])).toBe(true)
     expect(isTestProcess({ BUN_TEST: "1" }, ["bun", "/tmp/example/app.ts"], [])).toBe(true)
     expect(isTestProcess({}, ["node", "/tmp/example/run.mjs"], ["--test"])).toBe(true)
     expect(isTestProcess({}, ["bun", "/tmp/example/foo.test.ts"], [])).toBe(true)
     expect(isTestProcess({}, ["bun", "/tmp/example/foo.spec.ts"], [])).toBe(true)
+    expect(isTestProcess({ NODE_ENV: "development" }, ["bun", "/tmp/example/foo_test.ts"], [])).toBe(true)
+    expect(isTestProcess({ NODE_ENV: "development" }, ["bun", "/tmp/example/foo_spec.tsx"], [])).toBe(true)
   })
 
   test("allows production processes without throwing", () => {
     const prodEnv: NodeJS.ProcessEnv = { NODE_ENV: "production" }
-    const prodArgv = ["mimo", "run"]
+    const prodArgv = ["mimo", "run", "fix db.test.ts"]
     expect(() =>
       assertTestGlobalIsolation(
         {
@@ -74,7 +83,7 @@ describe("test isolation runtime guards", () => {
     expect(() => assertTestDatabaseIsolation("/non-isolated/mimocode.db", prodEnv, prodArgv, [])).not.toThrow()
   })
 
-  test("allows :memory:, tmpdir, and MIMOCODE_TEST_TMPDIR_ROOT paths when isolated", async () => {
+  test("allows :memory:, tmpdir, ..-prefixed names inside tmpdir, and fixture roots when isolated", async () => {
     const tmp = await fs.mkdtemp(path.join(os.tmpdir(), "mimocode-iso-unit-"))
     const fixtureRoot = path.join(CLI_DIR, ".mimocode-test-fixtures-iso-unit")
     await fs.mkdir(fixtureRoot, { recursive: true })
@@ -86,6 +95,8 @@ describe("test isolation runtime guards", () => {
       }
       expect(isIsolatedTestPath(":memory:", env)).toBe(true)
       expect(isIsolatedTestPath(path.join(tmp, "engine.db"), env)).toBe(true)
+      expect(isPathWithin(path.join(tmp, "..dotdot-child", "engine.db"), tmp)).toBe(true)
+      expect(isPathWithin(path.join(tmp, "..", "outside.db"), tmp)).toBe(false)
       expect(isIsolatedTestPath(path.join(fixtureRoot, "sub", "shared.db"), env)).toBe(true)
       expect(
         isIsolatedTestPath(path.join(fixtureRoot, "sub", "data"), {
@@ -166,18 +177,23 @@ describe("test isolation runtime guards", () => {
     expect(() => assertSafeTestDatabaseReset()).not.toThrow()
   })
 
-  test("running bun test from a subdirectory without preload cannot touch a sentinel mimocode.db", async () => {
+  test("running bun test from a subdirectory without preload leaves sentinel DB and cache/config/state untouched", async () => {
     const fakeHome = await fs.mkdtemp(path.join(os.tmpdir(), "mimocode-unisolated-subproc-"))
     const sentinelDb = path.join(fakeHome, ".local", "share", "mimocode", "mimocode.db")
+    const sentinelCacheFile = path.join(fakeHome, ".cache", "mimocode", "keep-cache")
+    const configDir = path.join(fakeHome, ".config", "mimocode")
+    const stateDir = path.join(fakeHome, ".local", "state", "mimocode")
     const probeFile = path.join(fakeHome, "probe-unisolated.test.ts")
     const storageEntry = path.join(CLI_DIR, "src", "storage", "index.ts")
     try {
       const beforeHash = await createSentinelDb(sentinelDb)
+      await fs.mkdir(path.dirname(sentinelCacheFile), { recursive: true })
+      await fs.writeFile(sentinelCacheFile, "preserve-me")
       await fs.writeFile(
         probeFile,
         [
           `import { test } from "bun:test"`,
-          `test("must abort before opening db", async () => {`,
+          `test("must abort before opening db or touching Global dirs", async () => {`,
           `  const { Database } = await import(${JSON.stringify(storageEntry)})`,
           `  Database.Client()`,
           `})`,
@@ -206,6 +222,49 @@ describe("test isolation runtime guards", () => {
       expect(code).not.toBe(0)
       expect(stdout + stderr).toMatch(/UnisolatedTest(Environment|Database)Error|Refusing to/)
       expect(sha256(await fs.readFile(sentinelDb))).toBe(beforeHash)
+      expect(await fs.readFile(sentinelCacheFile, "utf8")).toBe("preserve-me")
+      await expect(fs.stat(configDir)).rejects.toThrow()
+      await expect(fs.stat(stateDir)).rejects.toThrow()
+    } finally {
+      await fs.rm(fakeHome, { recursive: true, force: true })
+    }
+  })
+
+  test("Global.layer rejects unisolated test processes too", async () => {
+    const fakeHome = await fs.mkdtemp(path.join(os.tmpdir(), "mimocode-global-layer-"))
+    const probeFile = path.join(fakeHome, "probe-global-layer.test.ts")
+    const sharedGlobalEntry = path.resolve(CLI_DIR, "..", "shared", "src", "global.ts")
+    const effectEntry = import.meta.resolve("effect")
+    try {
+      await fs.writeFile(
+        probeFile,
+        [
+          `import { test } from "bun:test"`,
+          `import { Effect } from ${JSON.stringify(effectEntry)}`,
+          `test("Global.layer must abort in unisolated test process", async () => {`,
+          `  const { Global } = await import(${JSON.stringify(sharedGlobalEntry)})`,
+          `  await Effect.runPromise(Global.Service.pipe(Effect.provide(Global.layer)))`,
+          `})`,
+        ].join("\n"),
+      )
+      const proc = Bun.spawn([process.execPath, "test", probeFile], {
+        cwd: path.join(TEST_ROOT, "history"),
+        env: {
+          PATH: process.env.PATH ?? "",
+          HOME: fakeHome,
+          USERPROFILE: fakeHome,
+          TMPDIR: os.tmpdir(),
+        },
+        stdout: "pipe",
+        stderr: "pipe",
+      })
+      const [code, stdout, stderr] = await Promise.all([
+        proc.exited,
+        new Response(proc.stdout).text(),
+        new Response(proc.stderr).text(),
+      ])
+      expect(code).not.toBe(0)
+      expect(stdout + stderr).toContain("UnisolatedTestEnvironmentError")
     } finally {
       await fs.rm(fakeHome, { recursive: true, force: true })
     }
@@ -260,23 +319,37 @@ describe("test isolation runtime guards", () => {
     }
   })
 
-  test("static guard: tests must not run unguarded whole-table db.delete(Table).run() outside fixture/db.ts", async () => {
+  test("static guard: tests must not perform unguarded whole-table deletes outside fixture/db.ts", async () => {
     const files = await collectTsFiles(TEST_ROOT)
     const allowed = new Set([
       path.join(TEST_ROOT, "fixture", "db.ts"),
       path.join(TEST_ROOT, "storage", "test-isolation.test.ts"),
     ])
-    const unguardedDelete = /\bdelete\(\s*[A-Za-z0-9_]+Table\s*\)\s*\.run\s*\(/
+    // Catch both single-line and multiline Drizzle whole-table deletes (without .where(...))
+    // and raw SQL `DELETE FROM <table>` (without WHERE) against Database.Client / db.run / $client.exec.
+    const drizzleWholeDelete = /\.delete\(\s*[A-Za-z0-9_.]+\s*\)\s*\.(?:run|all|execute)\s*\(/g
+    const rawWholeDelete =
+      /(?:Database\.Client\(\)|\$client|\bdb|\bclient)\s*\.\s*(?:exec|run)\s*\([^)]{0,160}?DELETE\s+FROM\s+["`]?([A-Za-z0-9_${}]+)["`]?(?:\s*;|\s*[`"'])/gi
     const violations: string[] = []
     for (const file of files) {
       if (allowed.has(file)) continue
       const content = await fs.readFile(file, "utf8")
-      const lines = content.split("\n")
-      for (let i = 0; i < lines.length; i++) {
-        const line = lines[i]
-        if (unguardedDelete.test(line)) {
-          violations.push(`${path.relative(CLI_DIR, file)}:${i + 1}: ${line.trim()}`)
-        }
+      const lineOf = (index: number) => content.slice(0, index).split("\n").length
+      drizzleWholeDelete.lastIndex = 0
+      for (const match of content.matchAll(drizzleWholeDelete)) {
+        const idx = match.index ?? 0
+        violations.push(`${path.relative(CLI_DIR, file)}:${lineOf(idx)}: ${match[0].replace(/\s+/g, " ").trim()}`)
+      }
+      rawWholeDelete.lastIndex = 0
+      for (const match of content.matchAll(rawWholeDelete)) {
+        const idx = match.index ?? 0
+        const table = match[1] ?? ""
+        const snippet = match[0].replace(/\s+/g, " ").trim()
+        if (/\bWHERE\b/i.test(snippet)) continue
+        // Ignore temp scratch tables created inline inside a test (e.g. `_writer_audit`)
+        // and `__drizzle_migrations` resets on standalone fixture SQLite files.
+        if (table.startsWith("_")) continue
+        violations.push(`${path.relative(CLI_DIR, file)}:${lineOf(idx)}: ${snippet}`)
       }
     }
     expect(violations).toEqual([])

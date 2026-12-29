@@ -16,6 +16,7 @@ import { ModelID, ProviderID } from "../../src/provider/schema"
 import { SessionID, MessageID } from "../../src/session/schema"
 import * as CrossSpawnSpawner from "../../src/effect/cross-spawn-spawner"
 import { provideTmpdirInstance } from "../fixture/fixture"
+import { clearTestTablesByName } from "../fixture/db"
 import { testEffect } from "../lib/effect"
 
 const it = testEffect(
@@ -27,8 +28,7 @@ const it = testEffect(
     CrossSpawnSpawner.defaultLayer,
   ),
 )
-const wipe = () =>
-  Database.Client().$client.exec("DELETE FROM history_fts; DELETE FROM part; DELETE FROM message; DELETE FROM session;")
+const wipe = () => clearTestTablesByName(["history_fts", "part", "message", "session"])
 afterEach(wipe)
 const ctx = {
   sessionID: SessionID.make("ses_detail"),

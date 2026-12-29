@@ -9,7 +9,7 @@ import path from "node:path"
  */
 export const TEST_ISOLATION_ENV = "MIMOCODE_TEST_ISOLATED"
 
-const TEST_FILE_PATTERN = /\.(test|spec)\.[cm]?[jt]sx?$/i
+const TEST_FILE_PATTERN = /[._](test|spec)\.[cm]?[jt]sx?$/i
 
 export class UnisolatedTestEnvironmentError extends Error {
   constructor(message: string) {
@@ -43,7 +43,10 @@ export function isTestProcess(
   if (execArgv.some((arg) => arg === "--test" || arg.startsWith("--test-"))) {
     return true
   }
-  return argv.slice(1).some((arg) => !arg.startsWith("-") && TEST_FILE_PATTERN.test(arg))
+  // Only inspect the script entrypoint (argv[1]), never CLI user arguments (argv[2+]),
+  // so production commands like `mimo run "fix foo.test.ts"` are never misclassified.
+  const entry = argv[1]
+  return Boolean(entry && !entry.startsWith("-") && TEST_FILE_PATTERN.test(entry))
 }
 
 function canonicalizePath(target: string): string {
@@ -67,7 +70,7 @@ export function isPathWithin(target: string, root: string): boolean {
   const realTarget = canonicalizePath(target)
   const realRoot = canonicalizePath(root)
   const rel = path.relative(realRoot, realTarget)
-  return rel === "" || (!rel.startsWith("..") && !path.isAbsolute(rel))
+  return rel === "" || (rel !== ".." && !rel.startsWith(`..${path.sep}`) && !path.isAbsolute(rel))
 }
 
 export function allowedTestRoots(env: NodeJS.ProcessEnv = process.env): string[] {
@@ -75,7 +78,7 @@ export function allowedTestRoots(env: NodeJS.ProcessEnv = process.env): string[]
   if (process.platform !== "win32") {
     roots.push("/tmp")
   }
-  for (const key of ["MIMOCODE_TEST_TMPDIR_ROOT", "MIMOCODE_TEST_FIXTURE_ROOT"] as const) {
+  for (const key of ["TMPDIR", "MIMOCODE_TEST_TMPDIR_ROOT", "MIMOCODE_TEST_FIXTURE_ROOT"] as const) {
     const value = env[key]
     if (value && path.isAbsolute(value)) {
       roots.push(value)
@@ -113,7 +116,8 @@ export function assertTestGlobalIsolation(
     )
   }
 
-  for (const [label, dir] of Object.entries(paths)) {
+  for (const label of ["data", "cache", "config", "state"] as const) {
+    const dir = paths[label]
     if (!isIsolatedTestPath(dir, env)) {
       throw new UnisolatedTestEnvironmentError(
         `Refusing to use non-isolated Global.Path.${label} (${dir}) in a test process. ${REMEDIATION}`,
