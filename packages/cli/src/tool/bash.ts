@@ -889,7 +889,8 @@ export const BashTool = Tool.define(
               used += size
               while (used > keep && list.length - listHead > 1) {
                 const item = list[listHead]
-                if (!item) break
+                // A large chunk may contain the tail of the last line. Keep room for its CRLF too.
+                if (!item || used - item.size < bytes + 2) break
                 list[listHead] = undefined
                 listHead++
                 used -= item.size

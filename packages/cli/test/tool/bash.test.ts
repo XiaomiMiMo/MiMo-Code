@@ -1733,6 +1733,28 @@ describe("tool.bash truncation", () => {
     })
   })
 
+  test("keeps the diagnostic across a short final write after a large chunk", async () => {
+    await using tmp = await tmpdir()
+    const start = "x".repeat(8192) + "\nlast: 界"
+    const end = "!\r\n"
+    await Bun.write(
+      path.join(tmp.path, "split.cjs"),
+      `process.stdout.write(${JSON.stringify(start)}); setTimeout(() => process.stdout.write(${JSON.stringify(end)}), 60)`,
+    )
+    await Instance.provide({
+      directory: tmp.path,
+      fn: async () => {
+        const bash = await initBash()
+        const command = `${PS.has(sh()) ? "& " : ""}${bin} split.cjs`
+        const result = await Effect.runPromise(bash.execute({ command, max_output_tokens: 8 }, ctx))
+        mustTruncate(result)
+        expect(result.output).toContain("tokens truncated…\nlast: 界!\r\n")
+        expect(result.output).not.toContain("\uFFFD")
+        expect(await Filesystem.readText(result.metadata.outputPath!)).toBe(start + end)
+      },
+    })
+  })
+
   test("keeps a UTF-8 tail for a long line ending in a newline", async () => {
     await Instance.provide({
       directory: projectRoot,
