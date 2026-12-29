@@ -867,10 +867,11 @@ export const BashTool = Tool.define(
           const detach = Deferred.makeUnsafe<void>()
           const stop = Deferred.await(detach).pipe(Effect.andThen(Cause.done()))
           const drain = (source: typeof handle.stdout) =>
-            Stream.transformPull(source, (pull) => Effect.succeed(Effect.raceFirst(stop, pull)))
-          const all = shellExit ? Stream.merge(drain(handle.stdout), drain(handle.stderr)) : handle.all
+            shellExit ? Stream.transformPull(source, (pull) => Effect.succeed(Effect.raceFirst(stop, pull))) : source
+          // A UTF-8 character split across reads belongs to one pipe, even if the other writes in between.
+          const all = Stream.merge(Stream.decodeText(drain(handle.stdout)), Stream.decodeText(drain(handle.stderr)))
           const output = yield* Effect.forkScoped(
-            Stream.runForEach(Stream.decodeText(all), (chunk) => {
+            Stream.runForEach(all, (chunk) => {
               const size = Buffer.byteLength(chunk, "utf-8")
               total += size
               if (!firstFull) {

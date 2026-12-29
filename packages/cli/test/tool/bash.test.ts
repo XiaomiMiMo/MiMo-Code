@@ -1486,6 +1486,21 @@ describe("tool.bash abort", () => {
     })
   }, 15_000)
 
+  test.skipIf(process.platform === "win32")("decodes split UTF-8 independently on stdout and stderr", async () => {
+    await Instance.provide({
+      directory: projectRoot,
+      fn: async () => {
+        const bash = await initBash()
+        const command = String.raw`printf '\344'; sleep .08; printf 'mark' >&2; sleep .08; printf '\270\255'`
+        const result = await Effect.runPromise(bash.execute({ command }, ctx))
+        expect(result.output).toContain("中")
+        expect(result.output).toContain("mark")
+        expect(result.output).not.toContain("\uFFFD")
+        expect(result.metadata.exit).toBe(0)
+      },
+    })
+  })
+
   test.skipIf(process.platform === "win32")("captures stderr in output", async () => {
     await Instance.provide({
       directory: projectRoot,
