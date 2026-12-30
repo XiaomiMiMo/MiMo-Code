@@ -676,6 +676,43 @@ describe("tool.bash permissions", () => {
     })
   })
 
+  test.skipIf(process.platform === "win32")("protects a nested temp root and its ancestors under /tmp", async () => {
+    await using project = await tmpdir({ git: true })
+    await using scratch = await tmpdir({ outsideGit: true })
+    const parent = path.join(scratch.path, "private")
+    const root = path.join(parent, "nested")
+    const alias = path.join(scratch.path, "alias")
+    await fs.mkdir(root, { recursive: true })
+    await fs.symlink(root, alias)
+    await Instance.provide({
+      directory: project.path,
+      fn: async () => {
+        const bash = await initBash()
+        const err = new Error("stop after permission")
+        const firstAsk = async (target: string) => {
+          const requests: Array<Omit<Permission.Request, "id" | "sessionID" | "tool">> = []
+          await expect(
+            Effect.runPromise(bash.execute({ command: `rm ${quote(target)}` }, capture(requests, err))),
+          ).rejects.toThrow(err.message)
+          return requests[0].permission
+        }
+        const prev = process.env.TMPDIR
+        process.env.TMPDIR = alias
+        try {
+          expect(Instance.containsPath(scratch.path)).toBe(false)
+          expect(await firstAsk(root)).toBe("bash_delete")
+          expect(await firstAsk(parent)).toBe("bash_delete")
+          expect(await firstAsk(scratch.path)).toBe("bash_delete")
+          expect(await firstAsk(path.join(root, "child"))).toBe("external_directory")
+          expect(await firstAsk(path.join(scratch.path, "priv"))).toBe("external_directory")
+        } finally {
+          if (prev == null) delete process.env.TMPDIR
+          else process.env.TMPDIR = prev
+        }
+      },
+    })
+  })
+
   if (process.platform === "win32") {
     if (bash) {
       test(

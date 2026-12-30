@@ -68,9 +68,10 @@ function realpathBestEffort(p: string) {
 
 function insideTmp(resolved: string) {
   const abs = realpathBestEffort(resolved)
-  return tmpRoots()
-    .map(realpathBestEffort)
-    .some((root) => abs !== root && abs.startsWith(root + path.sep))
+  const roots = tmpRoots().map(realpathBestEffort)
+  // A custom TMPDIR and its parents can themselves be descendants of /tmp.
+  if (roots.some((root) => abs === root || root.startsWith(abs + path.sep))) return false
+  return roots.some((root) => abs.startsWith(root + path.sep))
 }
 
 const CWD = new Set(["cd", "push-location", "set-location"])
@@ -595,7 +596,7 @@ export const BashTool = Tool.define(
     // Whether EVERY delete in this command line is a plain removal confined to a
     // temp root — the one case where the forced-ask confirmation is skipped.
     //
-    // Fails closed on purpose, in four ways. Any single miss means "ask":
+    // Fails closed on purpose. Any single miss means "ask":
     //   1. Only DELETE_COMMANDS qualify. Destructive git subcommands
     //      (reset --hard, push --force, stash drop, …) act on repository state,
     //      not on a path in tmp, so they can never earn the exemption.
@@ -603,8 +604,7 @@ export const BashTool = Tool.define(
     //   3. An argument `argPath` declines to resolve — a glob, a `$VAR`, a `$(…)`
     //      substitution (see `dynamic`) — is UNKNOWN, and unknown is not tmp.
     //      This is the load-bearing case: `rm -rf $BUILD_DIR/*` must still ask.
-    //   4. A resolved path outside a temp root, including a root itself
-    //      (`insideTmp` requires a strict descendant, so `rm -rf /tmp` asks).
+    //   4. A resolved path outside all temp roots, or any root or its ancestor.
     //   5. A path inside the PROJECT, even when the project itself lives under a
     //      temp root (a real configuration — the test fixtures do exactly this).
     //      Scratch space earns the exemption because it holds no durable work;
