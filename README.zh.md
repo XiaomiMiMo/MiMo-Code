@@ -125,6 +125,11 @@ mimo attach http://127.0.0.1:4096
       "url": "https://mcp.tavily.com/mcp/",
       "headers": { "Authorization": "Bearer {env:TAVILY_API_KEY}" }
     },
+    // Ateve（网页搜索与正文抓取免 Key 直连；如需更高额度可选配 Authorization: Bearer Header）
+    "ateve": {
+      "type": "remote",
+      "url": "https://mcp.ateve.ai/mcp"
+    },
     // 火山引擎豆包搜索（需要 uv 与 Python 3.12/3.13；
     // 在 https://console.volcengine.com/search-infinity/api-key 获取 Key）
     "doubao-search": {
@@ -136,7 +141,7 @@ mimo attach http://127.0.0.1:4096
 }
 ```
 
-运行 `mimo mcp` 检查服务是否连接成功。
+只保留需要的搜索服务，避免重复启用同类工具。Ateve 的网页搜索和正文抓取支持免 Key 直连；如需更高额度，可补充 `"headers": { "Authorization": "Bearer {env:ATEVE_API_KEY}" }`。运行 `mimo mcp list` 检查连接状态。
 </details>
 
 ---
