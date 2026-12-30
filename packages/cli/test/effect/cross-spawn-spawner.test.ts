@@ -1,4 +1,5 @@
-import { describe, expect } from "bun:test"
+import { describe, expect, spyOn } from "bun:test"
+import { ChildProcess as NodeChildProcess } from "node:child_process"
 import fs from "node:fs/promises"
 import path from "node:path"
 import { Deferred, Effect, Exit, Stream } from "effect"
@@ -232,6 +233,57 @@ describe("cross-spawn spawner", () => {
   })
 
   describe("process control", () => {
+    fx.live(
+      "keeps the PID fallback for a running pipeline stage after its producer exits",
+      Effect.gen(function* () {
+        if (process.platform === "win32") return
+        const exited = Deferred.makeUnsafe<void>()
+        const consumer = yield* Effect.scoped(
+          Effect.gen(function* () {
+            // No process group of its own, so the consumer needs the single PID fallback.
+            const sink = js("process.stdin.resume(); setTimeout(() => {}, 1500)", { detached: false })
+            const command = js("process.stdout.write('example')").pipe(ChildProcess.pipeTo(sink))
+            const handle = yield* ChildProcessSpawner.ChildProcessSpawner.use((svc) =>
+              svc.spawn(command).pipe(Effect.provideService(CrossSpawnSpawner.ShellExit, exited)),
+            )
+            yield* Deferred.await(exited)
+            expect(yield* handle.isRunning).toBe(true)
+            return handle
+          }),
+        )
+        expect(yield* consumer.isRunning).toBe(false)
+      }),
+    )
+
+    fx.live(
+      "does not target an exited shell when a detached child keeps stderr open",
+      Effect.gen(function* () {
+        if (process.platform === "win32") return
+        const exited = Deferred.makeUnsafe<void>()
+        const single = yield* Effect.acquireRelease(
+          Effect.sync(() => spyOn(NodeChildProcess.prototype, "kill")),
+          (spy) => Effect.sync(() => spy.mockRestore()),
+        )
+        const pid = yield* Effect.scoped(
+          Effect.gen(function* () {
+            const command = js(`
+              const child = require("node:child_process").spawn(process.execPath, ["-e", "setTimeout(() => {}, 1500)"], {
+                detached: true, stdio: ["ignore", "ignore", "inherit"]
+              })
+              child.unref()
+            `)
+            const handle = yield* ChildProcessSpawner.ChildProcessSpawner.use((svc) =>
+              svc.spawn(command).pipe(Effect.provideService(CrossSpawnSpawner.ShellExit, exited)),
+            )
+            yield* Deferred.await(exited)
+            expect(yield* handle.isRunning).toBe(true)
+            return handle.pid
+          }),
+        )
+        expect(single.mock.contexts.some((child) => child instanceof NodeChildProcess && child.pid === pid)).toBe(false)
+      }),
+    )
+
     for (const ignore of [false, true]) {
       fx.live(
         `finishes forced shell cleanup with an independent stderr owner (ignore TERM: ${ignore})`,

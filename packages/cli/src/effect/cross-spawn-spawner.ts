@@ -102,6 +102,8 @@ export class ProcessSignalError extends Error {
 
 type ExitSignal = Deferred.Deferred<readonly [code: number | null, signal: NodeJS.Signals | null]>
 
+type Spawned = readonly [NodeChildProcess.ChildProcess, ExitSignal, () => boolean]
+
 // A shell can exit before its descendants release the output pipes. Keep the
 // normal close-based handle contract, including process-group termination.
 export const ShellExit = Context.Reference<Deferred.Deferred<void> | undefined>("~opencode/ShellExit", {
@@ -288,7 +290,7 @@ export const make = Effect.gen(function* () {
     opts: NodeChildProcess.SpawnOptions,
     shellExit?: Deferred.Deferred<void>,
   ) =>
-    Effect.callback<readonly [NodeChildProcess.ChildProcess, ExitSignal], PlatformError.PlatformError>((resume) => {
+    Effect.callback<Spawned, PlatformError.PlatformError>((resume) => {
       const signal = Deferred.makeUnsafe<readonly [code: number | null, signal: NodeJS.Signals | null]>()
       const proc = launch(command.command, command.args, opts)
       if (shellExit) {
@@ -310,7 +312,7 @@ export const make = Effect.gen(function* () {
         Deferred.doneUnsafe(signal, Exit.succeed(exit ?? args))
       })
       proc.on("spawn", () => {
-        resume(Effect.succeed([proc, signal]))
+        resume(Effect.succeed([proc, signal, () => exit != null]))
       })
       return Effect.sync(() => {
         proc.kill("SIGTERM")
@@ -343,9 +345,10 @@ export const make = Effect.gen(function* () {
     command: ChildProcess.StandardCommand,
     proc: NodeChildProcess.ChildProcess,
     signal: NodeJS.Signals,
+    hasExited?: () => boolean,
   ) =>
     Effect.suspend(() => {
-      if (proc.kill(signal)) return Effect.void
+      if (!hasExited?.() && proc.kill(signal)) return Effect.void
       return Effect.fail(toPlatformError("kill", new Error("Failed to kill child process"), command))
     })
 
@@ -412,7 +415,7 @@ export const make = Effect.gen(function* () {
               },
               shellExit,
             ),
-            Effect.fnUntraced(function* ([proc, signal]) {
+            Effect.fnUntraced(function* ([proc, signal, hasExited]) {
               if (shellExit) {
                 proc.stdout?.off("readable", retainOutput).destroy()
                 proc.stderr?.off("readable", retainOutput).destroy()
@@ -425,8 +428,12 @@ export const make = Effect.gen(function* () {
                 if (code !== 0 && Predicate.isNotNull(code)) return yield* Effect.ignore(kill(killGroup))
                 return yield* Effect.void
               }
+              // Pipes can outlive their owner. Pipeline stages share ShellExit,
+              // so check this child before falling back to its PID.
+              const checkExit =
+                shellExit && process.platform !== "win32" && !command.options.forceKillAfter ? hasExited : undefined
               const send = (s: NodeJS.Signals) =>
-                Effect.catch(killGroup(command, proc, s), () => killOne(command, proc, s))
+                Effect.catch(killGroup(command, proc, s), () => killOne(command, proc, s, checkExit))
               const sig = command.options.killSignal ?? "SIGTERM"
               const attempt = send(sig).pipe(Effect.andThen(Deferred.await(signal)), Effect.asVoid)
               const escalated = command.options.forceKillAfter
