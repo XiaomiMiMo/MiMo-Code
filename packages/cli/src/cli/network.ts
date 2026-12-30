@@ -6,7 +6,6 @@ const options = {
   port: {
     type: "number" as const,
     describe: "port to listen on (0 = OS-assigned ephemeral; pass an explicit port when a fixed URL is required)",
-    default: 0,
   },
   hostname: {
     type: "string" as const,
@@ -47,13 +46,12 @@ export async function resolveNetworkOptions(args: NetworkOptions) {
 }
 
 export function resolveNetworkOptionsNoConfig(args: NetworkOptions, config?: Config.Info) {
-  const portExplicitlySet = process.argv.includes("--port")
   const hostnameExplicitlySet = process.argv.includes("--hostname")
   const mdnsExplicitlySet = process.argv.includes("--mdns")
   const mdnsDomainExplicitlySet = process.argv.includes("--mdns-domain")
   const mdns = mdnsExplicitlySet ? args.mdns : (config?.server?.mdns ?? args.mdns)
   const mdnsDomain = mdnsDomainExplicitlySet ? args["mdns-domain"] : (config?.server?.mdnsDomain ?? args["mdns-domain"])
-  const port = portExplicitlySet ? args.port : (config?.server?.port ?? args.port)
+  const port = args.port ?? config?.server?.port ?? 0
   const hostname = hostnameExplicitlySet
     ? args.hostname
     : mdns && !config?.server?.hostname
