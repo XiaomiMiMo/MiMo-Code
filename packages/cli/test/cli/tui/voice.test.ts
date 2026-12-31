@@ -656,6 +656,34 @@ describe("voice", () => {
   })
 
   describe("RealtimeVAD", () => {
+    test("keeps samples across uneven writes, a segment cut and a partial final frame", async () => {
+      const segments: VADSegment[] = []
+      const vad = new RealtimeVAD({
+        onSegment: (segment) => segments.push(segment),
+        // Keep speech active regardless of the probability assigned to synthetic audio.
+        startThreshold: 0,
+        endThreshold: 0,
+        maxSegmentS: 0.256,
+      })
+      await vad.init()
+      const input = Int16Array.from({ length: 31 * 256 + 5 }, (_, i) => i)
+      try {
+        for (let i = 0; i < input.length; i += 317) {
+          const chunk = input.slice(i, i + 317)
+          vad.push(chunk)
+          chunk.fill(0)
+        }
+        vad.flush()
+      } finally {
+        vad.destroy()
+      }
+      expect(segments).toHaveLength(2)
+      expect(segments[0].audio).toEqual(input.slice(0, 4096))
+      expect(segments[1].audio).toEqual(input.slice(4096))
+      expect(segments[1].startS).toBe(0.256)
+      expect(segments[1].endS).toBeCloseTo(input.length / 16000)
+    })
+
     test("emits segment after speech followed by silence", async () => {
       const segments: VADSegment[] = []
       const vad = new RealtimeVAD({
