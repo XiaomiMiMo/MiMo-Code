@@ -110,10 +110,19 @@ export class RealtimeVAD {
   }
 
   push(audio: Int16Array) {
-    const newSrc = new Int16Array(this.srcBuffer.length + audio.length)
-    newSrc.set(this.srcBuffer)
-    newSrc.set(audio, this.srcBuffer.length)
-    this.srcBuffer = newSrc
+    // Keep a view of just the live PCM. Grow the backing store geometrically
+    // instead of copying the whole utterance on every recorder write.
+    const start = this.srcBuffer.length
+    const size = start + audio.length
+    const { buffer, byteOffset } = this.srcBuffer
+    if (byteOffset + size * Int16Array.BYTES_PER_ELEMENT <= buffer.byteLength) {
+      this.srcBuffer = new Int16Array(buffer, byteOffset, size)
+    } else {
+      const next = new Int16Array(Math.max(size, start * 2))
+      next.set(this.srcBuffer)
+      this.srcBuffer = next.subarray(0, size)
+    }
+    this.srcBuffer.set(audio, start)
 
     const newBuf = new Int16Array(this.buffer.length + audio.length)
     newBuf.set(this.buffer)
@@ -192,7 +201,7 @@ export class RealtimeVAD {
         const newSrcOffset = Math.floor((chunkOffsetS - this.padStartS) * VAD_SAMPLE_RATE)
         const cutPos = newSrcOffset - this.srcBufferOffset
         if (cutPos > 0) {
-          this.srcBuffer = this.srcBuffer.slice(cutPos)
+          this.srcBuffer = this.srcBuffer.subarray(cutPos)
           this.srcBufferOffset = newSrcOffset
         }
       }
