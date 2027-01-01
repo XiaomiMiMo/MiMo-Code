@@ -18,18 +18,34 @@ export const UpgradeCommand = {
         alias: "m",
         describe: "installation method to use",
         type: "string",
-        choices: ["curl", "npm", "pnpm", "bun", "brew", "choco", "scoop"],
+        choices: ["curl", "npm", "pnpm", "bun", "brew", "choco", "scoop"] as const,
       })
   },
-  handler: async (args: { target?: string; method?: string }) => {
+  handler: async (args: { target?: string; method?: Installation.Method }) => {
     UI.empty()
     UI.println(UI.logo("  "))
     UI.empty()
     prompts.intro("Upgrade")
-    const detectedMethod = await AppRuntime.runPromise(Installation.Service.use((svc) => svc.method()))
-    const method = (args.method as Installation.Method) ?? detectedMethod
+    const method =
+      args.method ??
+      (Installation.isHomebrewInstall(process.execPath)
+        ? "brew"
+        : await AppRuntime.runPromise(Installation.Service.use((svc) => svc.method())))
+    if (method === "brew") {
+      if (args.target) {
+        prompts.log.error("Homebrew does not support requesting a specific version here.")
+        process.exitCode = 1
+      }
+      prompts.outro("Run `brew upgrade mimo-code` to install the latest version.")
+      return
+    }
     if (method === "unknown") {
       prompts.log.error(`mimocode is installed to ${process.execPath} and may be managed by a package manager`)
+      if (!process.stdin.isTTY) {
+        prompts.cancel("Cannot prompt without a terminal. Specify the installation method with --method.")
+        process.exitCode = 1
+        return
+      }
       const install = await prompts.select({
         message: "Install anyways?",
         options: [
@@ -46,7 +62,7 @@ export const UpgradeCommand = {
     prompts.log.info("Using method: " + method)
     const target = args.target
       ? args.target.replace(/^v/, "")
-      : await AppRuntime.runPromise(Installation.Service.use((svc) => svc.latest()))
+      : await AppRuntime.runPromise(Installation.Service.use((svc) => svc.latest(method)))
 
     if (InstallationVersion === target) {
       prompts.log.warn(`mimocode upgrade skipped: ${target} is already installed`)
