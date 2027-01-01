@@ -18,6 +18,17 @@ describe("parseReturnHeader", () => {
     expect(r.summary).toBe("ratio is 3:1 here")
   })
 
+  it("does not capture a mid-line **Summary**: mention", () => {
+    const r = parseReturnHeader("Refer to the **Summary**: field above\n**Status**: success")
+    expect(r.status).toBe("success")
+    expect(r.summary).toBeUndefined()
+  })
+
+  it("parses a Summary header at a line start, including indented", () => {
+    expect(parseReturnHeader("**Status**: success\n**Summary**: did the thing").summary).toBe("did the thing")
+    expect(parseReturnHeader("**Status**: partial\n   **Summary**:   spaced   ").summary).toBe("spaced")
+  })
+
   it("tolerates leading whitespace/case and a preamble before Summary", () => {
     const r = parseReturnHeader("  **status**: BLOCKED\nsome text\n**summary**: waiting on review")
     expect(r.status).toBe("blocked")
