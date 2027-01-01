@@ -4,12 +4,12 @@ import { cleanDataUrls, detail, page } from "../../src/history/media"
 test("linear cleaning preserves ordinary text and adjacent words", () => {
   const payload = "ABcd09+/".repeat(1024 * 1024)
   const raw = `before data:image/png;base64,${payload} after`
-  expect(cleanDataUrls(raw)).toBe("before [media image/png; omitted; use history get] after")
+  expect(cleanDataUrls(raw)).toBe("before [media image/png; omitted] after")
   expect(cleanDataUrls(payload)).toBe(payload)
   expect(cleanDataUrls("data:ordinary text remains")).toBe("data:ordinary text remains")
-  expect(cleanDataUrls("DATA:image/png;base64,YQ==after")).toBe("[media image/png; omitted; use history get]after")
+  expect(cleanDataUrls("DATA:image/png;base64,YQ==after")).toBe("[media image/png; omitted]after")
   expect(cleanDataUrls("data:;charset=utf-8;base64,YQ== text")).toBe(
-    "[media text/plain; omitted; use history get] text",
+    "[media text/plain; omitted] text",
   )
   expect(cleanDataUrls(`data:${"data:bad;".repeat(10000)}`)).toBe(`data:${"data:bad;".repeat(10000)}`)
   expect(cleanDataUrls("data:image/png,ordinary-percent%20text")).toBe("data:image/png,ordinary-percent%20text")

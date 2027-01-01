@@ -22,7 +22,7 @@ const log = Log.create({ service: "session.visibility" })
  *   2. `tool/session.ts` — the HTTP `/ask` fork-query host (`forkQuery`,
  *      title `ask: <question>`, `mode: "subagent"`, and `agentType` is the
  *      TARGET's own last-assistant agent, so `build` / `compose` / `general`).
- *      Spawned for a one-shot side question and read-only. Renderable — if a
+ *      Spawned for a one-shot side question. Renderable — if a
  *      compose or workflow run goes wrong, its side-question transcript is
  *      exactly what you want.
  *   3. `session/checkpoint.ts:851` — the checkpoint-writer host, spawned with

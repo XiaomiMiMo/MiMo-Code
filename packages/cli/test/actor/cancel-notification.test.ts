@@ -340,7 +340,7 @@ describe("Actor cancel notification (T41 unified terminal-status bridge)", () =>
       const parent = yield* sessions.create({ title: "provider failure" })
       const notifications = yield* captureParentInbox(parent.id)
       yield* llm.error(401, { error: { message: "invalid credential", type: "authentication_error" } })
-      const child = yield* actor.spawn({ mode: "subagent", sessionID: parent.id, agentType: "build", task: "fail", context: "none", tools: [], background: true, model: ref })
+      const child = yield* actor.spawn({ mode: "subagent", sessionID: parent.id, agentType: "build", task: "fail", context: "none", background: true, model: ref })
       expect((yield* Deferred.await(child.outcome)).status).toBe("failure")
       const rows = yield* notifications(1)
       const result = yield* ActorWaiter.Service.use(waiter => waiter.wait({ sessionID: child.sessionID, actor_id: child.actorID })).pipe(Effect.provide(ActorWaiter.defaultLayer))
@@ -357,7 +357,7 @@ describe("Actor cancel notification (T41 unified terminal-status bridge)", () =>
       const sessions = yield* Session.Service
       const parent = yield* sessions.create({ title: "missing receiver" })
       yield* llm.text("finished")
-      const child = yield* actor.spawn({ mode: "subagent", sessionID: parent.id, parentActorID: "missing-parent", agentType: "build", task: "finish", context: "none", tools: [], background: true, model: ref })
+      const child = yield* actor.spawn({ mode: "subagent", sessionID: parent.id, parentActorID: "missing-parent", agentType: "build", task: "finish", context: "none", background: true, model: ref })
       const outcome = yield* Deferred.await(child.outcome)
       expect(outcome.status).toBe("success")
       expect((yield* parentInboxRows(parent.id, "missing-parent")).length).toBe(0)
@@ -382,7 +382,7 @@ describe("Actor cancel notification (T41 unified terminal-status bridge)", () =>
           const mainNotifications = yield* captureParentInbox(parent.id)
           const firstWake = yield* observeWake(parent.id, "owner")
           yield* llm.text("first result")
-          const spawned = yield* actor.spawn({ mode, sessionID: parent.id, parentActorID: "owner", agentType: "build", task: "first", context: "none", tools: ["read"], background: true, model: ref })
+          const spawned = yield* actor.spawn({ mode, sessionID: parent.id, parentActorID: "owner", agentType: "build", task: "first", context: "none", background: true, model: ref })
           yield* Deferred.await(spawned.outcome)
           const first = yield* notifications(1)
           expect(notificationText(first[0])).toContain("first result")
@@ -476,7 +476,6 @@ describe("Actor cancel notification (T41 unified terminal-status bridge)", () =>
           task: "quick task",
           description: "successful task",
           context: "none",
-          tools: ["read"],
           background: true,
           model: ref,
         })
@@ -533,7 +532,6 @@ describe("Actor cancel notification (T41 unified terminal-status bridge)", () =>
           task: "will report failure",
           description: "failing task",
           context: "none",
-          tools: ["read"],
           background: true,
           model: ref,
         })
@@ -576,7 +574,6 @@ describe("Actor cancel notification (T41 unified terminal-status bridge)", () =>
           task: "long running peer",
           description: "cancellable peer task",
           context: "none",
-          tools: ["read"],
           background: true,
           model: ref,
         })

@@ -133,7 +133,7 @@ export function buildFileManifest(messages: MessageV2.WithParts[], env: { worktr
         }
         continue
       }
-      if (!["write", "edit", "multiedit", "notebook_edit", "str_replace"].includes(part.tool)) continue
+      if (!["write", "edit", "notebook_edit", "str_replace"].includes(part.tool)) continue
       const metadataPath = string(part.state.metadata.filepath) ?? string(record(part.state.metadata.filediff)?.file)
       const written =
         (part.tool === "write" && part.state.metadata.exists === false) ||
@@ -181,7 +181,7 @@ export function shrinkLargeToolResults(messages: MessageV2.WithParts[]) {
           ...part,
           state: {
             ...part.state,
-            output: `[Tool result omitted during compaction: ${tokens} tokens. Re-run "${part.tool}" if this result is needed.]`,
+            output: `[Tool result omitted during compaction: ${tokens} tokens.]`,
             providerOutput: undefined,
             attachments: undefined,
             metadata: { ...part.state.metadata, [TAIL_SHRINK_METADATA]: tokens },
@@ -226,7 +226,7 @@ function compactedToolCalls(messages: MessageV2.WithParts[]) {
 }
 
 function buildOverflowSummaryFallback(input: { sessionID: SessionID; messageID: MessageID }) {
-  return `Earlier conversation exceeded the model context limit and could not be summarized automatically. Call the \`history\` tool with \`operation="around"\` and \`message_id="${input.messageID}"\` (session \`${input.sessionID}\`) to inspect the latest user request and recent steps before continuing.`
+  return `Earlier conversation exceeded the model context limit and could not be summarized automatically. Last user request: session_id="${input.sessionID}", message_id="${input.messageID}".`
 }
 
 function isSyntheticOnlyUser(message: MessageV2.WithParts) {
@@ -240,7 +240,7 @@ function isSyntheticOnlyUser(message: MessageV2.WithParts) {
 export function buildSummaryMessage(summary: string, trigger: CompactionTrigger, hasTail: boolean) {
   return [
     `<conversation-summary trigger="${trigger}">`,
-    "Earlier messages (including prior user prompts and inline attachments) have been compacted into the summary below. If you need exact earlier details or attachments, read files by path or use the `history` tool if available.",
+    "Earlier messages (including prior user prompts and inline attachments) have been compacted into the summary below.",
     hasTail
       ? "Complete API rounds that arrived while compaction was running follow this summary."
       : "No additional API rounds arrived while compaction was running.",
@@ -504,10 +504,7 @@ export const layer: Layer.Layer<
           yield* session.updateMessage(processor.message)
           return yield* rollback("Compaction exceeded the model context limit")
         }
-        // Extreme fallback when even the stripped/shrunk summarization call
-        // exceeds the context window: persist a minimal summary pointing the
-        // model to the `history` tool rather than stranding the session.
-        log.warn("compaction summary exceeded model context limit; using history fallback", {
+        log.warn("compaction summary exceeded model context limit; using minimal summary", {
           sessionID: input.sessionID,
           parentID: input.parentID,
         })
@@ -653,7 +650,7 @@ export const layer: Layer.Layer<
           })
           const text =
             (input.overflow
-              ? "The previous request exceeded the provider's context limit and the conversation was compacted. If you need to inspect user-provided files or media mentioned in the summary, read them by path or use the `history` tool if available; if an attachment is still too large to process, explain that to the user.\n\n"
+              ? "The previous request exceeded the provider's context limit and the conversation was compacted.\n\n"
               : "") +
             "Continue if you have next steps, or stop and ask for clarification if you are unsure how to proceed."
           yield* session.updatePart({

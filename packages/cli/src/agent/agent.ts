@@ -193,7 +193,7 @@ export const layer = Layer.effect(
           plan: {
             name: "plan",
             color: "#c7e2a8",
-            description: "Plan mode. Disallows all edit tools.",
+            description: "Plan mode. Only the plan file is writable.",
             options: {},
             permission: Permission.merge(
               defaults,
@@ -209,7 +209,7 @@ export const layer = Layer.effect(
             // Plan mode's one hard invariant: writes to non-plan files are
             // blocked and user/session config must NOT be able to relax it.
             // Re-appended after the user merge by runtimePermission so it always
-            // wins. (Every write tool — write/edit/multiedit/apply_patch
+            // wins. (Every write tool — write/edit/apply_patch
             // — funnels through ctx.ask({ permission: "edit" }),
             // so this single rule governs all file writes.) Deliberately scoped
             // to edit only: bash/workflow are left to the
@@ -232,7 +232,7 @@ export const layer = Layer.effect(
             name: "general",
             color: "#aac4e1",
             description:
-              "Full-capability general-purpose subagent for autonomous read/write work, including investigation, implementation, debugging, testing, and multi-step delivery. It inherits the parent's available tool surface and can complete a delegated task end to end.",
+              "General-purpose subagent for investigation, implementation, debugging and testing.",
             permission: Permission.merge(defaults, user),
             options: {},
             mode: "subagent",
@@ -264,7 +264,7 @@ export const layer = Layer.effect(
               }),
               user,
             ),
-            description: `Fast agent specialized for exploring codebases. Use this when you need to quickly find files by patterns (eg. "src/components/**/*.tsx"), search code for keywords (eg. "API endpoints"), or answer questions about the codebase (eg. "how do API endpoints work?"). When calling this agent, specify the desired thoroughness level: "quick" for basic searches, "medium" for moderate exploration, or "very thorough" for comprehensive analysis across multiple locations and naming conventions.`,
+            description: "Read-only subagent for codebase searches and investigation.",
             prompt: PROMPT_EXPLORE,
             options: {},
             mode: "subagent",
@@ -334,17 +334,9 @@ export const layer = Layer.effect(
             // that snapshot instead of recomputing from this agent's identity.
             // See docs/superpowers/specs/2026-05-26-fork-agent-prefix-cache-design.md
             //
-            // No `toolAllowlist` field — fork agents must mirror parent's tool
-            // schema for prefix-cache alignment. Runtime tool restriction is
-            // enforced via actor.tools whitelist (set in tryStartCheckpointWriter).
-            // Permission inherits `defaults` (+ user) only — NO bespoke block.
-            // At runtime the fork's LLM-visible tool schema is filtered against the
-            // PARENT agent's permission (ForkContext.parentPermission, fed to
-            // handle.process in prompt.ts's fork branch), so it matches the parent
-            // (prompt-cache parity). NOTE: the per-call ctx.ask still evaluates this
-            // agent's own permission, but that is bounded by the actor.tools whitelist
-            // (set in tryStartCheckpointWriter) and memory-path-guard — the real write
-            // authority — so inheriting `defaults` over-grants nothing in practice.
+            // No `toolAllowlist`: the fork uses the parent's tool schema for
+            // prefix-cache alignment. Tool calls use the writer's permissions,
+            // and native file edits also pass through memory-path-guard.
             // Memory writes skip the edit ask (askEditUnlessMemory), and any
             // un-answerable ask fails clean (SYSTEM_SPAWNED_AGENT_TYPES →
             // interactive:false). See

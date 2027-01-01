@@ -2,31 +2,25 @@ import { expect, test } from "bun:test"
 import { RETURN_STATUSES } from "../../src/actor/return-header"
 import { DEFAULT_TIMEOUT_MS } from "../../src/actor/waiter"
 import actor from "../../src/tool/actor.txt"
-import exec from "../../src/tool/actor.exec.txt"
 
 const prompt = actor.replace(/\s+/g, " ")
 
-test("both surfaces require result verification even after execution completes", () => {
-  for (const text of [prompt, exec]) {
-    expect(text).toContain("Verify the result and any `reportedStatus` before marking work done")
-  }
+test("the actor description explains launch and control semantics without choosing an action", () => {
+  expect(prompt).toContain("`spawn` starts background work")
+  expect(prompt).toContain("`run` blocks")
+  expect(prompt).toContain("`operation`")
+  expect(prompt).toContain("`actor_id`")
+  expect(prompt).toContain("Completion notifications can wake an idle session")
+  expect(prompt).toContain("`send` within the same session")
+  expect(prompt).not.toMatch(/use `spawn`|prefer |task_id|`task`|task tool|only for required results/i)
+})
+
+test("execution completion and reported outcome are distinct", () => {
+  expect(prompt).toContain("`reportedStatus`")
   const warning = prompt.split('executionState: "completed"')[1]?.split(".")[0]
   for (const status of RETURN_STATUSES.filter((value) => value !== "success")) {
     expect(warning).toContain(status)
   }
-})
-
-test("exec allows notification wakeup and reserves wait for dependencies", () => {
-  expect(exec).toContain("Completion notifications can wake an idle session")
-  expect(exec).toContain("`wait` only for required results")
-})
-
-test("task journaling and subagent messaging respect tool availability", () => {
-  expect(prompt).toContain(
-    "The runtime records progress automatically for writable agents when memory writes are enabled.",
-  )
-  expect(prompt).toContain("Subagents report via their final response")
-  expect(prompt).toContain("can only use `send` to reach `main` or another subagent in the same session")
 })
 
 test("provider clarification only applies to a requested model", () => {

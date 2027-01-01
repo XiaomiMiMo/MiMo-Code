@@ -20,6 +20,28 @@ afterEach(async () => {
 const it = testEffect(makeLayer())
 
 describe("WorkflowRuntime agent() fan-out", () => {
+  it.live("ignores the tools option from older workflow scripts", () =>
+    provideTmpdirServer(
+      Effect.fnUntraced(function* ({ dir, llm }) {
+        const runtime = yield* WorkflowRuntime.Service
+        const session = yield* Session.Service
+        const parent = yield* session.create({
+          permission: [{ permission: "*", pattern: "*", action: "allow" }],
+        })
+        yield* llm.tool("bash", { command: "printf done > result.txt" })
+        yield* llm.text("done")
+        const script = [
+          `export const meta = { name: "test", description: "Test older workflow scripts" }`,
+          `return await agent("run a command", { tools: ["read"] })`,
+        ].join("\n")
+        const { runID } = yield* runtime.start({ script, sessionID: parent.id, parentActorID: "main", model: ref })
+        expect((yield* runtime.wait({ runID })).status).toBe("completed")
+        expect(yield* Effect.promise(() => Bun.file(`${dir}/result.txt`).text())).toBe("done")
+      }),
+      { git: true, config: providerCfg },
+    ),
+  )
+
   it.live("runs a script that fans out 3 agents and returns their results", () =>
     provideTmpdirServer(
       Effect.fnUntraced(function* ({ llm }) {

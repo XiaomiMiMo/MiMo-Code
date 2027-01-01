@@ -133,7 +133,7 @@ function formatMainAgentHelp(memoryFile: string, notesFile: string, target: stri
  */
 function isReservedForCheckpointWriter(parts: string[]): boolean {
   if (parts[0] !== "sessions" || parts.length < 4) return false
-  // Anything under <sid>/tasks/ is writer-managed (use task tool revise action).
+  // Anything under <sid>/tasks/ is writer-managed.
   if (parts[2] === "tasks") return true
   return false
 }
@@ -174,23 +174,12 @@ export function assertMemoryWriteAllowed(input: {
   const normalizedRoot = memoryRoot.endsWith(path.sep) ? memoryRoot : memoryRoot + path.sep
   if (!target.startsWith(normalizedRoot)) return
 
-  // Memory write switch. Deliberately worded so the refusal cannot be mistaken
-  // for a path/permission problem — a model that reads "not allowed here" tends to
-  // retry a different memory path, which would just loop. Says WRITING is off, not
-  // that memory is off: existing memory is still readable. But it must not promise
-  // AUTOMATIC availability — while writing is off, checkpoint rebuild short-circuits
-  // to compaction, and the memory dumps only a rebuild produces never appear. So the
-  // reader is told to go get it, not that it will arrive. English only, like every
-  // other message this module throws: it has no locale to consult, and the consuming
-  // client that surfaces it carries its own translations.
+  // The switch applies to the whole memory tree. Read permissions are separate.
   if (input.writeEnabled === false) {
     throw new Error(
-      `Memory WRITING is disabled: config \`memory.disable_write\` is true, so no new memory may be written.\n` +
+      `Memory WRITING is disabled by \`memory.disable_write\` for all paths under ${memoryRoot}.\n` +
         `Refused: ${target}.\n` +
-        `Do NOT retry with another memory path — every path under ${memoryRoot} is refused while writing is off.\n` +
-        `Existing memory is still READABLE: the \`memory\` search tool works and you can read files under ${memoryRoot} directly.\n` +
-        `It is NOT loaded for you automatically while writing is off — checkpoint rebuild falls back to compaction, so search or read it explicitly when you need it.\n` +
-        `To re-enable, set \`memory.disable_write: false\` in config.`,
+        "Existing memory is subject to read permissions. Checkpoint rebuild falls back to compaction.",
     )
   }
 
@@ -241,7 +230,7 @@ export function assertMemoryWriteAllowed(input: {
         `Main agent writes to:\n` +
         `  ${memoryFile}\n` +
         `  ${notesFile}\n` +
-        `Subagent bound to task <TID> may write to tasks/<TID>/*.md (pass task_id when spawning).\n` +
+        `Subagent bound to task <TID> may write to tasks/<TID>/*.md.\n` +
         `You attempted: ${target}.`,
     )
   }

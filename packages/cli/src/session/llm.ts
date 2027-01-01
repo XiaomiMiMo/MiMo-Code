@@ -74,7 +74,7 @@ export function isTransientCapacityError(error: unknown): boolean {
  * is not gated on checkpoint. `MIMOCODE_DISABLE_CHECKPOINT` only drops the
  * checkpoint-write subsections:
  * - Always: project MEMORY.md + when the agent may Edit; global MEMORY.md;
- *   session notes.md scratchpad; subagent return format; search-first /
+ *   session notes.md scratchpad; subagent return format;
  *   no-ad-hoc-files rules.
  * - When checkpoint is on: checkpoint.md / tasks/<id>/progress.md paths,
  *   writer-as-curator ownership, Active recall protocol after rebuild dumps.
@@ -110,7 +110,7 @@ You have a persistent file-based memory system. ${checkpointEnabled ? "Four" : "
 
 ${files.join("\n")}
 
-\`<project_id>\` and \`<session_id>\` in these paths stand for the current project and session. Their real paths are given in a system reminder in the conversation history; use those real paths in tool calls.`,
+\`<project_id>\` and \`<session_id>\` in these paths stand for the current project and session. A system reminder contains the actual paths.`,
     ...(checkpointEnabled
       ? [
           "The checkpoint writer is the sole curator of the structured files. You don't maintain them mid-task — the writer extracts everything from the conversation at checkpoint events.",
@@ -147,7 +147,6 @@ This is your ONLY legal scratchpad — don't create \`learning.md\`, \`scratch.m
 ${[
   ...(checkpointEnabled ? ["- Don't edit checkpoint.md — that's the writer's domain."] : []),
   "- Don't create memory files other than notes.md (no learning.md, no scratch.md). Use notes.md for any free-form entry.",
-  "- Don't ask the user about something memory may already record — search first, then read matching sections.",
 ].join("\n")}`,
     ...(checkpointEnabled
       ? [
@@ -160,17 +159,9 @@ After a checkpoint rebuild, the following dumps may be already in your context (
 - notes.md (full or budget-truncated)
 - global/MEMORY.md (full or budget-truncated)
 
-If these dumps are visible in your context:
+These sections are already included in the conversation. Budget-truncated sections may be incomplete.
 
-- Do NOT read them again as whole files. The bytes are already in front of you.
-- For specific past details (a particular turn's content, a specific tool output, an old command), search by keyword with an available search tool or shell command to target the exact item — do not pull a whole file.
-- For files NOT in the rebuild dump (per-task splitover progress.md files for tasks you don't actively need, spillover files, older session checkpoints in other sessions), read on demand.
-
-If a dump is budget-truncated, retrieve only the missing section when you need it: use the Read tool with offset/limit.
-
-Memory entries name functions, files, flags, paths — those are CLAIMS about a point in time when they were written. Verify before acting on a specific name.
-
-Don't ask the user about something memory may already record.`,
+Memory entries name functions, files, flags, paths — those are CLAIMS about a point in time when they were written. Verify before acting on a specific name.`,
         ]
       : []),
   ]

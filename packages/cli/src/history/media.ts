@@ -14,8 +14,8 @@ export function cleanDataUrls(text: string, attachments?: Attachment[], style: C
   const punctuation = /[\x2c-\x2e\x3a-\x40\x5b-\x60]/
   const placeholder = (mime: string, id?: string) => {
     if (style === "index") return `[media ${mime}]`
-    if (id) return `[media ${mime}; attachment=${id}; call history get attachment=${id}]`
-    return `[media ${mime}; omitted; use history get]`
+    if (id) return `[media ${mime}; attachment=${id}]`
+    return `[media ${mime}; omitted]`
   }
   for (let match = marker.exec(text); match; match = marker.exec(text)) {
     const index = match.index
@@ -150,7 +150,7 @@ export function detail(data: Data, collect = true) {
       text +
       attachments
         .slice(inlineCount)
-        .map((a) => `\n[media ${cleanDataUrls(a.mime)}; attachment=${a.id}; call history get attachment=${a.id}]`)
+        .map((a) => `\n[media ${cleanDataUrls(a.mime)}; attachment=${a.id}]`)
         .join(""),
     attachments: collect ? attachments : [],
   }
@@ -187,5 +187,5 @@ export function page(text: string, offset = 0, length = 4000, bytes = 16000) {
 
 export function summary(text: string) {
   const result = page(cleanDataUrls(text), 0, 1000, 3000)
-  return result.text + (result.has_more ? "\n[omitted; use history get part_id]" : "")
+  return result.text + (result.has_more ? "\n[omitted]" : "")
 }

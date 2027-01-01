@@ -22,7 +22,8 @@ export const ActorRegistryTable = sqliteTable(
     context_mode: text().$type<"none" | "state" | "full">().notNull(),
     context_watermark: text().$type<MessageID>(),
     background: integer({ mode: "boolean" }).notNull(),
-    tools: text({ mode: "json" }).$type<readonly string[] | "INHERIT">(),
+    // Legacy column. Existing rows may contain a tool list, which actors ignore.
+    tools: text({ mode: "json" }),
     last_turn_time: integer().notNull(),
     turn_count: integer().notNull().default(0),
     // Last time ANY part write landed for this actor's (session_id, agent_id)

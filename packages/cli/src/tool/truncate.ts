@@ -1,9 +1,7 @@
 import { NodePath } from "@effect/platform-node"
 import { Cause, Duration, Effect, Layer, Schedule, Context } from "effect"
 import path from "path"
-import type { Agent } from "../agent/agent"
 import { AppFileSystem } from "@mimo-ai/shared/filesystem"
-import { evaluate } from "@/permission/evaluate"
 import { Identifier } from "../id/id"
 import { Log } from "../util"
 import { ToolID } from "./schema"
@@ -28,16 +26,9 @@ export const GLOB = path.join(TRUNCATION_DIR, "*")
 
 export type Result = { content: string; truncated: false } | { content: string; truncated: true; outputPath: string }
 
-function hasActorTool(agent?: Agent.Info) {
-  if (!agent?.permission || agent.mode === "subagent") return false
-  return evaluate("actor", "*", agent.permission).action !== "deny"
-}
-
-export function formatToolTruncationHint(file: string, outcome: "success" | "error", agent?: Agent.Info): string {
+export function formatToolTruncationHint(file: string, outcome: "success" | "error"): string {
   const result = outcome === "error" ? "failed" : "succeeded"
-  return hasActorTool(agent)
-    ? `The tool call ${result} but the output was truncated. Full output saved to: ${file}\nUse the actor tool to have explore agent process this file with \`grep\` and \`read\` (with offset/limit). Do NOT read the full file yourself - delegate to save context.`
-    : `The tool call ${result} but the output was truncated. Full output saved to: ${file}\nUse \`grep\` to search the full content or \`read\` with offset/limit to view specific sections.`
+  return `The tool call ${result} but the output was truncated. Full output saved to: ${file}`
 }
 
 export interface Interface {
@@ -47,7 +38,7 @@ export interface Interface {
    * Same preview as `previewToolOutput`; when truncated, writes the full text
    * to the truncation directory and appends the tool-result file-path hint.
    */
-  readonly output: (text: string, options?: Options, agent?: Agent.Info) => Effect.Effect<Result>
+  readonly output: (text: string, options?: Options) => Effect.Effect<Result>
 }
 
 export class Service extends Context.Service<Service, Interface>()("@opencode/Truncate") {}
@@ -78,13 +69,13 @@ export const layer = Layer.effect(
       return file
     })
 
-    const output = Effect.fn("Truncate.output")(function* (text: string, options: Options = {}, agent?: Agent.Info) {
+    const output = Effect.fn("Truncate.output")(function* (text: string, options: Options = {}) {
       const preview = previewToolOutput(text, options)
       if (!preview.truncated) {
         return { content: preview.content, truncated: false } as const
       }
       const file = yield* write(text)
-      const hint = formatToolTruncationHint(file, options.outcome ?? "success", agent)
+      const hint = formatToolTruncationHint(file, options.outcome ?? "success")
       return {
         content: `${preview.content}\n\n${hint}`,
         truncated: true,

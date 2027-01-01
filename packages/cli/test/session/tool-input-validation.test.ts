@@ -17,7 +17,6 @@ import { MessageV2 } from "../../src/session/message-v2"
 import { SessionProcessor } from "../../src/session/processor"
 import { createStructuredOutputTool, SessionPrompt } from "../../src/session/prompt"
 import { MessageID, PartID } from "../../src/session/schema"
-import { TaskRegistry } from "../../src/task/registry"
 import { isRecoverableError } from "../../src/tool/recoverable"
 import { provideTmpdirInstance } from "../fixture/fixture"
 import { testEffect } from "../lib/effect"
@@ -28,7 +27,6 @@ const it = testEffect(
     SessionPrompt.defaultLayer,
     Session.defaultLayer,
     SessionProcessor.defaultLayer,
-    TaskRegistry.defaultLayer,
     Provider.defaultLayer,
     LLM.defaultLayer,
     CrossSpawnSpawner.defaultLayer,
@@ -57,17 +55,16 @@ function config(origin: string): Config.Info {
       },
     },
     agent: { build: { model: "test/model" } },
-    experimental: { enable_task_tool: true },
     permission: { "*": "allow" },
     lsp: false,
     formatter: false,
   }
 }
 
-const NON_OBJECT_TASK_CASES = [
+const NON_OBJECT_ACTOR_CASES = [
   {
     label: "double-encoded JSON string",
-    args: JSON.stringify(JSON.stringify({ operation: { action: "list" } })),
+    args: JSON.stringify(JSON.stringify({ operation: { action: "models" } })),
   },
   {
     label: "plain JSON string",
@@ -104,42 +101,42 @@ const NON_OBJECT_TASK_CASES = [
 ] as const
 
 describe("session.tool-input-validation", () => {
-  for (const entry of NON_OBJECT_TASK_CASES) {
+  for (const entry of NON_OBJECT_ACTOR_CASES) {
     it.live(
-      `recovers when second task call passes ${entry.label} without aborting the turn or duplicating T1`,
+      `recovers when second actor call passes ${entry.label} without aborting the turn or duplicating calls`,
       () =>
         Effect.gen(function* () {
           const server = startScriptedLLMServer([
-            // Step 1: valid task creation -> T1 (open)
+            // Step 1: valid model lookup
             {
               lines: toolCallResponse({
-                id: "call_create_t1",
-                name: "task",
+                id: "call_models",
+                name: "actor",
                 args: JSON.stringify({
-                  operation: { action: "create", summary: "Build storm demo" },
+                  operation: { action: "models" },
                 }),
               }),
             },
-            // Step 2: malformed/non-object second task call (mirrors ses_ffe5d5422f4d3ffeNK4klaI6Bo)
+            // Step 2: malformed/non-object second actor call
             {
               lines: toolCallResponse({
                 id: "call_bad_second",
-                name: "task",
+                name: "actor",
                 args: entry.args,
               }),
             },
-            // Step 3: model receives recoverable tool error and retries with valid start(T1)
+            // Step 3: model receives recoverable tool error and retries with a valid status query
             {
               lines: toolCallResponse({
-                id: "call_start_t1",
-                name: "task",
+                id: "call_status",
+                name: "actor",
                 args: JSON.stringify({
-                  operation: { action: "start", id: "T1" },
+                  operation: { action: "status", actor_id: "example" },
                 }),
               }),
             },
             // Step 4: final answer
-            { lines: textStopResponse("Recovered and started T1") },
+            { lines: textStopResponse("Recovered and checked status") },
           ])
           yield* Effect.addFinalizer(() => Effect.promise(() => server.stop()))
 
@@ -148,14 +145,13 @@ describe("session.tool-input-validation", () => {
               Effect.gen(function* () {
                 const sessions = yield* Session.Service
                 const prompt = yield* SessionPrompt.Service
-                const tasks = yield* TaskRegistry.Service
-                const session = yield* sessions.create({ title: `Non-object task input: ${entry.label}` })
+                const session = yield* sessions.create({ title: `Non-object actor input: ${entry.label}` })
 
                 const result = yield* prompt.prompt({
                   sessionID: session.id,
                   agent: "build",
                   harness: "default",
-                  parts: [{ type: "text", text: "Create T1 and start it" }],
+                  parts: [{ type: "text", text: "Check models and actor status" }],
                 })
 
                 // Turn must finish cleanly without UnknownError / ZodError
@@ -163,9 +159,9 @@ describe("session.tool-input-validation", () => {
                 if (result.info.role === "assistant") {
                   expect(result.info.error).toBeUndefined()
                 }
-                expect(result.parts.some((p) => p.type === "text" && p.text === "Recovered and started T1")).toBe(true)
+                expect(result.parts.some((p) => p.type === "text" && p.text === "Recovered and checked status")).toBe(true)
 
-                // Exactly 4 model turns: create -> bad -> start -> text stop
+                // Exactly 4 model turns: models -> bad -> status -> text stop
                 expect(server.captures).toHaveLength(4)
 
                 // No hanging tool parts; every tool call is in a terminal state with record input
@@ -175,11 +171,11 @@ describe("session.tool-input-validation", () => {
                   .filter((p): p is MessageV2.ToolPart => p.type === "tool")
                 expect(toolParts).toHaveLength(3)
 
-                const createPart = toolParts.find((p) => p.callID === "call_create_t1")!
+                const modelsPart = toolParts.find((p) => p.callID === "call_models")!
                 const badPart = toolParts.find((p) => p.callID === "call_bad_second")!
-                const startPart = toolParts.find((p) => p.callID === "call_start_t1")!
+                const statusPart = toolParts.find((p) => p.callID === "call_status")!
 
-                expect(createPart.state.status).toBe("completed")
+                expect(modelsPart.state.status).toBe("completed")
                 expect(badPart.state.status).toBe("error")
                 if (badPart.state.status === "error") {
                   expect(badPart.state.metadata?.recoverable).toBe(true)
@@ -189,13 +185,10 @@ describe("session.tool-input-validation", () => {
                   expect(badPart.state.input).not.toBeNull()
                   expect(Array.isArray(badPart.state.input)).toBe(false)
                 }
-                expect(startPart.state.status).toBe("completed")
+                expect(statusPart.state.status).toBe("completed")
 
-                // T1 was created once and transitioned to in_progress; no duplicate task created
-                const allTasks = yield* tasks.list({ session_id: session.id, include_terminal: true })
-                expect(allTasks).toHaveLength(1)
-                expect(allTasks[0].id).toBe("T1")
-                expect(allTasks[0].status).toBe("in_progress")
+                expect(modelsPart.state.input).toEqual({ operation: { action: "models" } })
+                expect(statusPart.state.input).toEqual({ operation: { action: "status", actor_id: "example" } })
               }),
             { outsideGit: true, config: config(server.origin) },
           )
@@ -204,28 +197,28 @@ describe("session.tool-input-validation", () => {
     )
   }
 
-  it.live("nested string operation still reaches TaskTool Zod validation and recovers cleanly", () =>
+  it.live("nested string operation still reaches ActorTool Zod validation and recovers cleanly", () =>
     Effect.gen(function* () {
       const server = startScriptedLLMServer([
         {
           lines: toolCallResponse({
             id: "call_nested_str",
-            name: "task",
+            name: "actor",
             args: JSON.stringify({
-              operation: JSON.stringify({ action: "create", summary: "Should not run" }),
+              operation: JSON.stringify({ action: "models" }),
             }),
           }),
         },
         {
           lines: toolCallResponse({
-            id: "call_valid_create",
-            name: "task",
+            id: "call_valid_models",
+            name: "actor",
             args: JSON.stringify({
-              operation: { action: "create", summary: "Valid task" },
+              operation: { action: "models" },
             }),
           }),
         },
-        { lines: textStopResponse("Created after fixing nested operation") },
+        { lines: textStopResponse("Listed models after fixing nested operation") },
       ])
       yield* Effect.addFinalizer(() => Effect.promise(() => server.stop()))
 
@@ -234,14 +227,13 @@ describe("session.tool-input-validation", () => {
           Effect.gen(function* () {
             const sessions = yield* Session.Service
             const prompt = yield* SessionPrompt.Service
-            const tasks = yield* TaskRegistry.Service
             const session = yield* sessions.create({ title: "Nested string operation" })
 
             const result = yield* prompt.prompt({
               sessionID: session.id,
               agent: "build",
               harness: "default",
-              parts: [{ type: "text", text: "Create a task" }],
+              parts: [{ type: "text", text: "List available models" }],
             })
 
             expect(result.info.role).toBe("assistant")
@@ -252,16 +244,17 @@ describe("session.tool-input-validation", () => {
               .flatMap((m) => m.parts)
               .filter((p): p is MessageV2.ToolPart => p.type === "tool")
             const bad = toolParts.find((p) => p.callID === "call_nested_str")!
-            expect(bad.tool).toBe("task")
+            expect(bad.tool).toBe("actor")
             expect(bad.state.status).toBe("error")
             if (bad.state.status === "error") {
               expect(bad.state.metadata?.recoverable).toBe(true)
-              expect(bad.state.error).toContain("Invalid arguments for the task tool")
+              expect(bad.state.error).toContain("Invalid arguments for the actor tool")
             }
 
-            const allTasks = yield* tasks.list({ session_id: session.id, include_terminal: true })
-            expect(allTasks).toHaveLength(1)
-            expect(allTasks[0].summary).toBe("Valid task")
+            expect(toolParts).toHaveLength(2)
+            const valid = toolParts.find((p) => p.callID === "call_valid_models")
+            expect(valid?.state.status).toBe("completed")
+            expect(valid?.state.input).toEqual({ operation: { action: "models" } })
           }),
         { outsideGit: true, config: config(server.origin) },
       )

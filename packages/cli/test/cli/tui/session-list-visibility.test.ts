@@ -73,7 +73,6 @@ const scaffold = Effect.gen(function* () {
       contextWatermark: undefined,
       background: true,
       lifecycle: "persistent",
-      tools: undefined,
     })
 
   // Titled exactly as the user's screenshot shows them.
@@ -105,7 +104,6 @@ const scaffold = Effect.gen(function* () {
     contextWatermark: undefined,
     background: true,
     lifecycle: "ephemeral",
-    tools: undefined,
   })
 
   return { sessions, actorReg, root, topic, plain, writerHost }
@@ -168,7 +166,6 @@ describe("the Sessions dialog lists orchestrator children and not machinery host
           contextWatermark: undefined,
           background: true,
           lifecycle: "persistent",
-          tools: undefined,
         })
 
         // Writer row wearing a friendly topic title.
@@ -186,7 +183,6 @@ describe("the Sessions dialog lists orchestrator children and not machinery host
           contextWatermark: undefined,
           background: true,
           lifecycle: "ephemeral",
-          tools: undefined,
         })
 
         const verdict = (s: { id: string; parentID?: string | null }) =>

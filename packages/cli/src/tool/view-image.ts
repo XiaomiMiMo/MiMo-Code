@@ -15,7 +15,7 @@ const parameters = z.object({
   detail: z
     .enum(["high", "original"])
     .optional()
-    .describe("Image detail level. Defaults to `high`; use `original` to preserve exact resolution."),
+    .describe("Image detail level. Defaults to `high`."),
 })
 
 const SUPPORTED_MIMES = new Set(["image/jpeg", "image/png", "image/gif", "image/webp"])

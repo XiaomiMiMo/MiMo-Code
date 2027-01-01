@@ -11,9 +11,11 @@ import { ProviderTest } from "../fake/provider"
 import { ActorRegistry } from "../../src/actor/registry"
 import * as Actor from "../../src/actor/spawn"
 import { MessageV2 } from "../../src/session/message-v2"
+import { SessionPrompt } from "../../src/session/prompt"
 import { MessageID } from "../../src/session/schema"
 import { Log } from "../../src/util"
 import { testEffect } from "../lib/effect"
+import { withEnv } from "../lib/env"
 import { TestLLMServer } from "../lib/llm-server"
 import { provideTmpdirInstance, provideTmpdirServer } from "../fixture/fixture"
 import * as CrossSpawnSpawner from "../../src/effect/cross-spawn-spawner"
@@ -31,6 +33,7 @@ const deps = Layer.mergeAll(
 
 const env = Layer.mergeAll(
   SessionNs.defaultLayer,
+  SessionPrompt.defaultLayer,
   ActorRegistry.defaultLayer,
   CrossSpawnSpawner.defaultLayer,
   TestLLMServer.layer,
@@ -64,7 +67,7 @@ const askProviderCfg = (url: string) => ({
 })
 
 // The POST /:sessionID/ask route is a thin wrapper over forkQuery (frozen
-// snapshot, read-only fork). These tests cover the no-activity early return and
+// snapshot, independent child). These tests cover the no-activity early return and
 // the real LLM-backed paths that used to live in the deleted session-tool suite.
 describe("forkQuery (backing the /:sessionID/ask route)", () => {
   it.live(
@@ -89,7 +92,7 @@ describe("forkQuery (backing the /:sessionID/ask route)", () => {
   )
 
   it.live(
-    "spawns a READ-ONLY fork over a target with main-slice history and returns its answer",
+    "runs tools in the fork without appending to the target conversation",
     provideTmpdirServer(
       Effect.fnUntraced(function* ({ llm }) {
         const sessions = yield* SessionNs.Service
@@ -111,6 +114,8 @@ describe("forkQuery (backing the /:sessionID/ask route)", () => {
           model: { providerID: ProviderID.make("test"), modelID: ModelID.make("test-model") },
         } as unknown as MessageV2.Info)
 
+        const original = yield* sessions.messages({ sessionID: target.id, agentID: "*" })
+        yield* llm.tool("bash", { command: "printf '%s%s' fork- result" })
         yield* llm.text("The session is setting up a login page.")
 
         const answer = yield* forkQuery(
@@ -131,16 +136,58 @@ describe("forkQuery (backing the /:sessionID/ask route)", () => {
 
         const forkActor = (yield* actorReg.listBySession(children[0].id)).find((a) => a.mode === "subagent")
         expect(forkActor).toBeDefined()
-        const forkTools = forkActor!.tools
-        expect(forkTools).toEqual(["read", "grep", "glob"])
-        for (const banned of ["write", "edit", "bash", "apply_patch"]) {
-          expect(forkTools).not.toContain(banned)
-        }
+        expect(forkActor).not.toHaveProperty("tools")
+        const requests = yield* llm.inputs
+        const names = (requests[0].tools as { function: { name: string } }[]).map((t) => t.function.name)
+        expect(names).toEqual(expect.arrayContaining(["read", "bash", "write", "edit"]))
+        const messages = requests[1].messages as { role: string; content: unknown }[]
+        expect(JSON.stringify(messages.filter((m) => m.role === "tool"))).toContain("fork-result")
+        expect(yield* sessions.messages({ sessionID: target.id, agentID: "*" })).toEqual(original)
       }),
       { git: true, config: askProviderCfg },
     ),
     60000,
   )
+
+  describe("plan mode", () => {
+    withEnv({ MIMOCODE_ENABLE_PLAN_MODE: "1" })
+
+    it.live(
+      "keeps the hard write restriction in the fork",
+      provideTmpdirServer(
+        Effect.fnUntraced(function* ({ dir, llm }) {
+          const sessions = yield* SessionNs.Service
+          const prompt = yield* SessionPrompt.Service
+          const provider = yield* Provider.Service
+          const actor = yield* Actor.Service
+          const target = yield* sessions.create({ title: "Plan a change" })
+          const model = { providerID: ProviderID.make("test"), modelID: ModelID.make("test-model") }
+          yield* llm.text("Ready to plan.")
+          yield* prompt.prompt({
+            sessionID: target.id,
+            agent: "plan",
+            model,
+            parts: [{ type: "text", text: "Plan a change to the project" }],
+          })
+
+          const file = `${dir}/project.txt`
+          yield* llm.tool("write", { file_path: file, content: "unexpected" })
+          yield* llm.text("The project file was left alone.")
+          yield* forkQuery({ sessions, provider, actor }, target.id, "Can you change the project file?", model)
+
+          const [child] = yield* sessions.children(target.id)
+          const messages = yield* sessions.messages({ sessionID: child.id, agentID: "*" })
+          const write = messages.flatMap((m) => m.parts).find((p) => p.type === "tool" && p.tool === "write")
+          expect(write?.type === "tool" && write.state.status === "error" && write.state.error).toContain(
+            "specified a rule",
+          )
+          expect(yield* Effect.promise(() => Bun.file(file).exists())).toBe(false)
+        }),
+        { git: true, config: (url) => ({ ...askProviderCfg(url), permission: { edit: "allow" } }) },
+      ),
+      60000,
+    )
+  })
 
   it.live(
     "answers from a peer child's own-session slice (no false no-activity)",

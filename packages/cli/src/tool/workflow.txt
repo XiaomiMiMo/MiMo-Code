@@ -14,7 +14,7 @@ Inside the script you can call:
 - workflow(nameOrScript, args?, opts?) -> Promise: run a CHILD workflow as its own sub-run and await its result. nameOrScript is either an inline script (starts with `export const meta`) or a saved workflow name resolved from .mimocode/workflows/ or .claude/workflows/. args is passed to the child as its `args`. opts: { workspace?, maxConcurrentAgents? }. A failed child resolves to null (never throws); an unknown name or a cycle/over-depth throws (fails the run). Children share the process-wide concurrency ceiling and inherit the parent workspace by default.
 - readFile(path) -> Promise<string|null>: read a file in the workspace (null if absent).
 - writeFile(path, content) -> Promise: write a file in the workspace (parent dirs auto-created).
-- glob(pattern) -> Promise<string[]>: list workspace paths matching the glob, sorted, files and dirs. Use this to enumerate work units — do NOT spawn an agent to list files.
+- glob(pattern) -> Promise<string[]>: list workspace paths matching the glob, sorted, files and dirs.
 - exists(path) -> Promise<boolean>: whether a workspace path exists.
 - phase(title), log(message): progress reporting.
 - args: the JSON value passed when starting the workflow.
@@ -35,4 +35,3 @@ When invoking a named built-in, `args` can be a bare string (auto-normalized to 
   - `depth` (optional): "quick" | "standard" | "deep" (default "standard")
   - `context` (optional): additional context for the brief step
   - `dir` and `today` are auto-injected by the host (workspace root and host YYYY-MM-DD respectively) — you do NOT need to pass them.
-Example: `workflow({operation:"run", name:"deep-research", args:"What are the latest advances in X?"})`

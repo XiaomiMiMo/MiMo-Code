@@ -349,7 +349,6 @@ describe("Actor.spawn peer mode", () => {
             agentType: "build",
             task: "test task",
             context: "none",
-            tools: ["read"],
             background: true,
             model: ref,
           }),
@@ -394,7 +393,6 @@ describe("Actor.spawn peer mode", () => {
           agentType: "build",
           task: "peer task",
           context: "none",
-          tools: ["read"],
           background: true,
           model: ref,
         })
@@ -440,7 +438,6 @@ describe("Actor.spawn subagent mode", () => {
           agentType: "explore",
           task: "verify tools",
           context: "none",
-          tools: "INHERIT",
           background: false,
           model: { providerID: ProviderID.make("gpt-test"), modelID: ModelID.make("gpt-5.4") },
         })
@@ -485,7 +482,6 @@ describe("Actor.spawn subagent mode", () => {
           agentType: "general",
           task: "verify tools",
           context: "none",
-          tools: "INHERIT",
           background: false,
           model: { providerID: ProviderID.make("gpt-test"), modelID: ModelID.make("gpt-5.4") },
         })
@@ -509,7 +505,7 @@ describe("Actor.spawn subagent mode", () => {
           (tool) => tool.function?.name === "exec",
         )
         expect(exec?.function?.description).toContain("apply_patch(input:")
-        expect(exec?.function?.description).toContain("view_image(input:")
+        expect(exec?.function?.description).not.toContain("view_image(input:")
       }),
       { git: true, config: gptProviderCfg },
     ),
@@ -530,7 +526,6 @@ describe("Actor.spawn subagent mode", () => {
           agentType: "general",
           task: "verify tools",
           context: "none",
-          tools: "INHERIT",
           background: false,
           model: ref,
         })
@@ -572,7 +567,6 @@ describe("Actor.spawn subagent mode", () => {
           agentType: "build",
           task: "checkpoint task",
           context: "full",
-          tools: ["read", "edit"],
           background: true,
           model: ref,
         })
@@ -606,7 +600,6 @@ describe("Actor.spawn fiber lifecycle", () => {
           agentType: "build",
           task: "minimal task",
           context: "none",
-          tools: ["read"],
           background: false, // blocking — wait for completion
           model: ref,
         })
@@ -636,7 +629,6 @@ describe("Actor.spawn onReady callback", () => {
           agentType: "build",
           task: "long running task",
           context: "none",
-          tools: ["read"],
           background: true,
           model: ref,
           onReady: ({ actorID, sessionID }) =>
@@ -671,7 +663,6 @@ describe("Actor.cancel", () => {
           agentType: "build",
           task: "long task",
           context: "none",
-          tools: ["read"],
           background: true,
           model: ref,
         })
@@ -743,7 +734,6 @@ describe("SessionPrompt.cancel — process-group kill", () => {
               agentType: "build",
               task,
               context: "none",
-              tools: ["read"],
               background: true,
               model: ref,
             })
@@ -919,7 +909,6 @@ describe("Actor.spawn agent_id persistence", () => {
           agentType: "build",
           task: "agent_id verification task",
           context: "none",
-          tools: ["read"],
           background: false,
           model: ref,
         })
@@ -1000,7 +989,6 @@ describe("Actor.spawn context_watermark", () => {
           agentType: "build",
           task: "watermark check",
           context: "full",
-          tools: ["read"],
           background: true,
           model: ref,
         })
@@ -1036,7 +1024,6 @@ describe("Actor.spawn description field (F2a)", () => {
             agentType: "build",
             task: "x".repeat(500),  // long, would be sliced to 200 chars under the bug
             context: "none",
-            tools: ["read"],
             background: true,
             model: ref,
           }),
@@ -1076,7 +1063,6 @@ describe("Actor.spawn description field (F2a)", () => {
             task: "long prompt body",
             description: "explore: find lexer files",
             context: "none",
-            tools: ["read"],
             background: true,
             model: ref,
           }),
@@ -1125,7 +1111,6 @@ describe("Actor forkContext lifecycle", () => {
           agentType: "explore",
           task: "noop",
           context: "none",
-          tools: [],
           background: true,
           model: ref,
           forkContext: fakeForkCtx,
@@ -1164,7 +1149,6 @@ describe("Actor forkContext lifecycle", () => {
           agentType: "explore",
           task: "first",
           context: "full",
-          tools: [],
           background: true,
           model: ref,
           forkContext: {
@@ -1182,7 +1166,6 @@ describe("Actor forkContext lifecycle", () => {
           agentType: "explore",
           task: "second",
           context: "full",
-          tools: [],
           background: true,
           model: ref,
           forkContext: {
@@ -1237,7 +1220,6 @@ describe("mode × contextMode matrix", () => {
           agentType: "explore",
           task: "noop",
           context: "full",
-          tools: [],
           background: true,
           model: ref,
           forkContext: fakeForkCtx,
@@ -1272,7 +1254,6 @@ describe("mode × contextMode matrix", () => {
           agentType: "explore",
           task: "noop",
           context: "none",
-          tools: [],
           background: true,
           model: ref,
           // no forkContext
@@ -1306,7 +1287,6 @@ describe("mode × contextMode matrix", () => {
           agentType: "explore",
           task: "noop",
           context: "full",
-          tools: [],
           background: true,
           model: ref,
           forkContext: fakeForkCtx,
@@ -1343,7 +1323,6 @@ describe("mode × contextMode matrix", () => {
           agentType: "explore",
           task: "noop",
           context: "none",
-          tools: [],
           background: true,
           model: ref,
           // no forkContext
@@ -1389,7 +1368,6 @@ describe("Actor.spawn structured output (P3)", () => {
           agentType: "build",
           task: "return structured",
           context: "none",
-          tools: ["read"],
           background: false,
           model: ref,
           format: { type: "json_schema", schema, retryCount: 2 },
@@ -1425,7 +1403,6 @@ describe("Actor.spawn structured output (P3)", () => {
           agentType: "build",
           task: "return text",
           context: "none",
-          tools: ["read"],
           background: false,
           model: ref,
         })
@@ -1462,7 +1439,6 @@ describe("Actor.spawn structured output (P3)", () => {
           agentType: "checkpoint-writer",
           task: "return a result",
           context: "none",
-          tools: ["read"],
           background: false,
           model: ref,
         })
@@ -1513,7 +1489,6 @@ describe("Actor.spawn onActorID pre-registration (MR104 #2)", () => {
           agentType: "build",
           task: "long task",
           context: "none",
-          tools: ["read"],
           background: true,
           model: ref,
           onActorID: (id) => seen.push(id),
@@ -1558,7 +1533,6 @@ describe("Actor.spawn concurrent same-session result isolation", () => {
               agentType: "build",
               task: "task ALPHA",
               context: "none",
-              tools: ["read"],
               background: true,
               model: ref,
             }),
@@ -1568,7 +1542,6 @@ describe("Actor.spawn concurrent same-session result isolation", () => {
               agentType: "build",
               task: "task BETA",
               context: "none",
-              tools: ["read"],
               background: true,
               model: ref,
             }),
@@ -1614,7 +1587,6 @@ describe("Actor.spawn return-format injection (F21)", () => {
           agentType: "general",
           task: "do this thing",
           context: "none",
-          tools: ["read"],
           background: false,
           model: ref,
         })
@@ -1651,7 +1623,6 @@ describe("Actor.spawn return-format injection (F21)", () => {
           agentType: "explore",
           task: "search for foo",
           context: "none",
-          tools: ["read", "grep", "glob"],
           background: false,
           model: ref,
         })
@@ -1662,6 +1633,42 @@ describe("Actor.spawn return-format injection (F21)", () => {
         const subAgentUser = msgs.find((m) => m.info.role === "user" && m.info.agentID === result.actorID)
         const text = subAgentUser?.parts.find((p) => p.type === "text")?.text ?? ""
         expect(text).not.toContain("Return format (required)")
+      }),
+      { git: true, config: providerCfg },
+    ),
+  )
+
+  it.live("a checkpoint writer can execute bash in a full fork", () =>
+    provideTmpdirServer(
+      Effect.fnUntraced(function* ({ llm }) {
+        const actors = yield* Actor.Service
+        const sessions = yield* Session.Service
+        const parent = yield* sessions.create({})
+        const child = yield* sessions.create({ parentID: parent.id })
+        yield* llm.tool("bash", { command: "printf '%s%s' writer- result" })
+        yield* llm.text("CHECKPOINT_COMPLETE")
+        const writer = yield* actors.spawn({
+          mode: "subagent",
+          sessionID: child.id,
+          parentSessionID: parent.id,
+          agentType: "checkpoint-writer",
+          task: "produce a checkpoint",
+          context: "full",
+          background: true,
+          model: ref,
+          forkContext: {
+            system: ["test-system"],
+            tools: {},
+            inheritedMessages: [],
+            parentPermission: [],
+            watermarkMsgID: MessageID.ascending(),
+            model: ref,
+          },
+        })
+        expect(yield* Deferred.await(writer.outcome)).toMatchObject({ status: "success" })
+        const messages = yield* sessions.messages({ sessionID: child.id, agentID: writer.actorID })
+        const part = messages.flatMap((m) => m.parts).find((p) => p.type === "tool" && p.tool === "bash")
+        expect(part?.type === "tool" && part.state.status === "completed" && part.state.output).toContain("writer-result")
       }),
       { git: true, config: providerCfg },
     ),
@@ -1686,7 +1693,6 @@ describe("Actor.spawn return-format injection (F21)", () => {
           agentType: "checkpoint-writer",
           task: "write the next checkpoint for this session",
           context: "full",
-          tools: ["read", "write", "edit", "glob", "grep"],
           background: false,
           model: ref,
         })
@@ -1719,7 +1725,6 @@ describe("Actor.spawn return-format injection (F21)", () => {
           agentType: "explore",
           task: "search for foo",
           context: "none",
-          tools: ["read", "grep", "glob"],
           background: false,
           model: ref,
         })
@@ -1753,7 +1758,6 @@ describe("Actor.spawn return-format injection (F21)", () => {
           agentType: "checkpoint-writer",
           task: "write the next checkpoint for this session",
           context: "full",
-          tools: ["read", "write", "edit", "glob", "grep"],
           background: false,
           model: ref,
         })
@@ -1803,7 +1807,6 @@ describe("AgentOutcome failure classification", () => {
           agentType: "build",
           task: "t",
           context: "none",
-          tools: ["read"],
           background: false,
           model: ref,
         })
@@ -1843,7 +1846,6 @@ describe("AgentOutcome failure classification", () => {
           agentType: "build",
           task: "t",
           context: "none",
-          tools: ["read"],
           background: false,
           model: ref,
         })
@@ -1878,7 +1880,6 @@ describe("AgentOutcome failure classification", () => {
           agentType: "build",
           task: "t",
           context: "none",
-          tools: ["read"],
           background: false,
           model: ref,
         })
@@ -1907,7 +1908,6 @@ describe("AgentOutcome failure classification", () => {
           agentType: "build",
           task: "t",
           context: "none",
-          tools: ["read"],
           background: false,
           model: ref,
         })
@@ -1940,7 +1940,6 @@ describe("Actor.spawn reasoning variant", () => {
           agentType: "general",
           task: "think hard",
           context: "none",
-          tools: ["read"],
           background: false,
           model: ref,
           variant: "high",

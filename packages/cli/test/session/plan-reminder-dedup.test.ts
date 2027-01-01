@@ -74,7 +74,7 @@ describe("session.prompt plan reminder dedup", () => {
         // exercises entry-turn dedup (full reminder already present when the
         // plan→plan branch is reached); turn 2 step 2 exercises short-reminder
         // dedup.
-        const body = calls === 1 || calls === 3 ? chatToolCall("glob", { pattern: "*.md" }) : chat("ok")
+        const body = calls === 1 || calls === 3 ? chatToolCall("read", { file_path: ".", limit: 1 }) : chat("ok")
         return new Response(body, { status: 200, headers: { "Content-Type": "text/event-stream" } })
       },
     })
@@ -130,7 +130,8 @@ describe("session.prompt plan reminder dedup", () => {
               expect(entry).toHaveLength(1)
               const text = entry[0].type === "text" ? entry[0].text : ""
               expect(text).toContain("Plan mode is active")
-              expect(text).toContain("plan_exit")
+              expect(text).toContain("Switching to build mode requires user approval")
+              expect(text).not.toMatch(/plan_exit|question tool|\b(?:grep|glob|lsp)\b|launch .*agent/i)
 
               // Continuation turn ran two steps (tool call + final text) but
               // must carry exactly one short reminder.

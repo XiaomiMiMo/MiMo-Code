@@ -18,6 +18,7 @@ export type ToolSelection = {
   family?: string
   agent: Agent.Info
   harness?: HarnessMode
+  toolOverrides?: Record<string, boolean>
   /** The current user message explicitly names an agent. */
   mentionedAgents?: readonly string[]
 }

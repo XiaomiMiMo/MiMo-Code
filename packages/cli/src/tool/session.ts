@@ -6,32 +6,20 @@ import type { ForkContext, Interface as ActorInterface } from "@/actor/spawn"
 import type { SessionID, MessageID } from "../session/schema"
 import type { ProviderID, ModelID } from "../provider/schema"
 
-// Wraps the human/agent question in a side-boundary system-reminder:
-// one-shot, READ-ONLY, answer-to-caller.
-// The hard read-only guarantee comes from the tool whitelist at spawn (only
-// read/grep/glob); this prompt reinforces it and forbids continuing the task.
 function SIDE_QUESTION_PROMPT(question: string): string {
   return [
     "<system-reminder>",
     "This is a SIDE QUESTION about the session above (a frozen snapshot of its history).",
-    "Answer it in a single response from that frozen context.",
-    "You MAY use read-only tools (read/grep/glob) to inspect files, but you MUST NOT",
-    "modify any file, run any command, or change any state. Do NOT continue, resume, or",
-    "execute the session's underlying task — just answer the question, then stop.",
+    "The workspace is shared.",
+    "Do not continue or resume the session's underlying task. Answer the question, then stop.",
     "</system-reminder>",
     "",
     question,
   ].join("\n")
 }
 
-// One-shot, READ-ONLY fork-query: ask a (possibly running) target session a
-// side question over a FROZEN snapshot of its history without disturbing its
-// turn, and return the answer text. Mechanism mirrors tryStartCheckpointWriter
-// (checkpoint.ts): capture the target's prefix at its watermark into a frozen
-// ForkContext, spawn an ephemeral subagent over it with read-only tools,
-// BLOCK on the outcome, return finalText. Non-interrupting: the fork runs in
-// its own child session/actor over a frozen prefix; the target's own messages
-// and actor are untouched.
+// Answer in an ephemeral child using the target's frozen history. Tool calls
+// share the workspace. The fork leaves the target conversation and turn alone.
 export function forkQuery(deps: {
   sessions: Session.Interface
   provider: Provider.Interface
@@ -58,14 +46,11 @@ export function forkQuery(deps: {
     if (!watermark || msgs.length === 0 || !hasUserMessage)
       return `(session ${targetSessionID} has no activity yet — nothing to ask about.)`
 
-    // b. agentName for the prefix: the target's last assistant agent identity,
-    // falling back to "build". Only affects the captured system-prompt baseline;
-    // tools are OVERRIDDEN to read-only at spawn regardless.
+    // b. Use the target's last assistant for both the prefix and the fork.
     const lastAssistant = msgs.findLast((m) => m.info.role === "assistant")
     const agentName = (lastAssistant?.info as { agent?: string } | undefined)?.agent ?? "build"
 
-    // Model for the prefix + the fork's LLM call: the project default. The prefix
-    // captor needs a concrete provider/model; the answer quality is the default's.
+    // Capture and run the fork with the same model.
     const model = selectedModel ?? (yield* deps.provider.defaultModel())
     const providerID = model.providerID as ProviderID
     const modelID = model.modelID as ModelID
@@ -98,10 +83,7 @@ export function forkQuery(deps: {
       title: `ask: ${question.slice(0, 40)}`,
     })
 
-    // e. Spawn BLOCKING + READ-ONLY. The tools whitelist (read/grep/glob) is the
-    // HARD read-only guarantee: prompt.ts rejects any tool not in this list, so
-    // write/edit/bash/patch are unavailable to the fork. background:false so we
-    // await the answer; lifecycle:"ephemeral" so the host session is disposable.
+    // e. Wait for the ephemeral actor to return its answer.
     const result = yield* deps.actor.spawn({
       mode: "subagent",
       sessionID: childSession.id,
@@ -110,7 +92,6 @@ export function forkQuery(deps: {
       description: "fork-query",
       task: SIDE_QUESTION_PROMPT(question),
       context: "full",
-      tools: ["read", "grep", "glob"],
       model: { providerID, modelID },
       background: false,
       lifecycle: "ephemeral",

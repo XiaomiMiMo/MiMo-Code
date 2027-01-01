@@ -174,7 +174,7 @@ export const CronTool = Tool.define<typeof parameters, Metadata, Scheduler>(
         if (!t)
           return {
             title: `Job ${op.id}: not found`,
-            output: `No job ${op.id}. Use \`cron list\` to see ids.`,
+            output: `No job ${op.id}.`,
             metadata: {} as Metadata,
           }
         return {

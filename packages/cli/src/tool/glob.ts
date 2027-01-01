@@ -76,7 +76,7 @@ export const GlobTool = Tool.define(
             if (truncated) {
               output.push("")
               output.push(
-                `(Results are truncated: showing first ${limit} results. Consider using a more specific path or pattern.)`,
+                `(Results are truncated: showing first ${limit} results.)`,
               )
             }
           }

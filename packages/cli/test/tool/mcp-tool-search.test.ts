@@ -20,7 +20,6 @@ import {
   parseMcpToolSearchMode,
   renderMcpReadiness,
   renderMcpToolFunctions,
-  mcpSearchActionHint,
   mcpSearchMissOutput,
   searchMcpTools,
   shouldDeferMcpTools,
@@ -94,14 +93,14 @@ describe("MCP Tool Search", () => {
     expect(mcpToolCatalogBudget({ usable: 0, context: 0 })).toBe(20_000)
   })
 
-  test("entry reminder lists configured servers and points at search/use", () => {
+  test("entry reminder reports configured servers and readiness only", () => {
     const text = renderMcpEntryReminder(["exa", "github"])
     expect(text.startsWith("<system-reminder>\n")).toBe(true)
     expect(text.endsWith("\n</system-reminder>")).toBe(true)
     expect(text).toContain("MCP servers configured: exa, github.")
     expect(text).toContain("Servers may still be connecting")
-    expect(text).toContain("mcp_tool_search")
-    expect(text).toContain(MCP_TOOL_USE_ID)
+    expect(text).not.toContain("mcp_tool_search")
+    expect(text).not.toContain(MCP_TOOL_USE_ID)
   })
 
   test("server reminder lists tools with description previews on success", () => {
@@ -121,7 +120,7 @@ describe("MCP Tool Search", () => {
     expect(text).toContain("Current tools:")
     expect(text).toContain("- drive_lookup: Search files and documents in Google Drive.")
     expect(text).toContain("- drive_fetch: Fetch file contents.")
-    expect(text).toContain("mcp_tool_search")
+    expect(text).not.toContain("mcp_tool_search")
     expect(text).not.toContain("Words contained in the document")
   })
 
@@ -136,7 +135,7 @@ describe("MCP Tool Search", () => {
   test("connected server with zero tools says so", () => {
     const text = renderMcpServerReminder({ name: "empty", status: "connected", toolCount: 0, tools: [] }, 1_000)
     expect(text).toContain("No tools are available for this request")
-    expect(text).toContain("mcp_tool_search")
+    expect(text).not.toContain("mcp_tool_search")
   })
 
   test("falls back to names and then truncates large server tool lists", () => {
@@ -418,7 +417,7 @@ describe("checkMcpToolArguments", () => {
   })
 })
 
-test("server success reminder points the model at mcp_tool_use", () => {
+test("server success reminder lists tools without invocation advice", () => {
   const text = renderMcpServerReminder(
     {
       name: "slack",
@@ -428,7 +427,7 @@ test("server success reminder points the model at mcp_tool_use", () => {
     },
     1_000,
   )
-  expect(text).toContain(MCP_TOOL_USE_ID)
+  expect(text).not.toContain(MCP_TOOL_USE_ID)
 })
 
 describe("MCP readiness hint", () => {
@@ -499,16 +498,6 @@ describe("MCP readiness hint", () => {
     ).toBe("MCP status: connecting exa; github needs auth; playwright connected (2 tools).")
   })
 
-  test("mcpSearchActionHint says retry later only while something is connecting", () => {
-    expect(mcpSearchActionHint({ configured: true, servers: [{ name: "exa", status: "pending" }] })).toContain(
-      "Retry later",
-    )
-    expect(
-      mcpSearchActionHint({ configured: true, servers: [{ name: "exa", status: "connected", toolCount: 1 }] }),
-    ).toContain("select:")
-    expect(mcpSearchActionHint(undefined)).toContain("select:")
-  })
-
   test("search catalog readiness rides along for on-use diagnostics", () => {
     const catalog = createMcpToolSearchCatalog([], {
       configured: true,
@@ -525,7 +514,7 @@ describe("MCP readiness hint", () => {
     })
     expect(empty).toContain("No deferred MCP tools are currently visible.")
     expect(empty).toContain("MCP status: connecting exa.")
-    expect(empty).toContain("Retry later")
+    expect(empty).not.toMatch(/retry later|use select:/i)
 
     const miss = mcpSearchMissOutput(3, {
       configured: true,
@@ -534,7 +523,7 @@ describe("MCP readiness hint", () => {
     expect(miss).toContain("No matching deferred tools found (catalog has 3 tools).")
     expect(miss).toContain("MCP status: playwright connected (3 tools).")
     expect(miss).not.toContain("Retry later")
-    expect(miss).toContain("select:")
+    expect(miss).not.toContain("select:")
   })
 })
 
@@ -562,9 +551,8 @@ describe("always-direct MCP tools in status and reminders", () => {
     const text = renderMcpServerReminder(directOnly, 1_000)
     expect(text).toContain("MCP server kernel connected.")
     expect(text).not.toContain("No tools are available")
-    expect(text).toContain(
-      "Directly available tools: kernel_reset, kernel_run. Call these exact top-level names directly; they are not in mcp_tool_search or mcp_tool_use.",
-    )
+    expect(text).toContain("Directly available tools: kernel_reset, kernel_run.")
+    expect(text).not.toContain("Call these")
     expect(text).not.toContain("Current tools:")
     expect(text).not.toContain("Fetch or re-check tools")
 
@@ -583,7 +571,7 @@ describe("always-direct MCP tools in status and reminders", () => {
     expect(text).toContain("Directly available tools: kernel_run.")
     expect(text).toContain("Current tools:\n- kernel_lookup: Look up a record")
     expect(text).not.toContain("- kernel_run")
-    expect(text).toContain(`Call tools through ${MCP_TOOL_USE_ID}.`)
+    expect(text).not.toContain(MCP_TOOL_USE_ID)
     expect(renderMcpReadiness({ configured: true, servers: [mixed] })).toBe(
       "MCP status: kernel connected (2 tools, 1 direct).",
     )

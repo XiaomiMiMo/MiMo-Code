@@ -257,7 +257,6 @@ describe("ActorRegistry.listByParent", () => {
           contextMode: "none",
           background: true,
           lifecycle: "ephemeral",
-          tools: ["read"],
         })
 
         yield* reg.register({
@@ -270,7 +269,6 @@ describe("ActorRegistry.listByParent", () => {
           contextMode: "none",
           background: true,
           lifecycle: "ephemeral",
-          tools: ["read"],
         })
 
         yield* reg.register({
@@ -283,7 +281,6 @@ describe("ActorRegistry.listByParent", () => {
           contextMode: "none",
           background: true,
           lifecycle: "ephemeral",
-          tools: ["read"],
         })
 
         const children = yield* reg.listByParent(parent.id, "explore-1")
@@ -316,7 +313,6 @@ describe("Actor.cancel cascade", () => {
           contextMode: "none",
           background: true,
           lifecycle: "ephemeral",
-          tools: ["read"],
         })
         yield* reg.updateStatus(parent.id, "explore-1", { status: "running" })
 
@@ -330,7 +326,6 @@ describe("Actor.cancel cascade", () => {
           contextMode: "none",
           background: true,
           lifecycle: "ephemeral",
-          tools: ["read"],
         })
         yield* reg.updateStatus(parent.id, "general-1", { status: "running" })
 
@@ -344,7 +339,6 @@ describe("Actor.cancel cascade", () => {
           contextMode: "none",
           background: true,
           lifecycle: "ephemeral",
-          tools: ["read"],
         })
         yield* reg.updateStatus(parent.id, "general-2", { status: "running" })
 
@@ -386,7 +380,6 @@ describe("Actor.cancel cascade", () => {
           contextMode: "none",
           background: true,
           lifecycle: "ephemeral",
-          tools: ["read"],
         })
         yield* reg.updateStatus(parent.id, "explore-1", { status: "running" })
 
@@ -400,7 +393,6 @@ describe("Actor.cancel cascade", () => {
           contextMode: "none",
           background: true,
           lifecycle: "ephemeral",
-          tools: ["read"],
         })
         yield* reg.updateStatus(parent.id, "general-1", { status: "running" })
 
@@ -414,7 +406,6 @@ describe("Actor.cancel cascade", () => {
           contextMode: "none",
           background: true,
           lifecycle: "ephemeral",
-          tools: ["read"],
         })
         yield* reg.updateStatus(parent.id, "general-2", { status: "running" })
 

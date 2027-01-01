@@ -12,7 +12,6 @@ import { Config } from "../../src/config"
 import { Memory } from "../../src/memory"
 import { Session } from "../../src/session"
 import { SessionCheckpoint } from "../../src/session/checkpoint"
-import { checkpointPath } from "../../src/session/checkpoint-paths"
 import { TaskRegistry } from "../../src/task/registry"
 import { ActorRegistry } from "../../src/actor/registry"
 import { Instance } from "../../src/project/instance"
@@ -376,7 +375,7 @@ Next: implement renderRebuildContext 9-section render in src/session/checkpoint.
         expect(out).toContain("sections below are auto-loaded session context already in this message")
         expect(out).toContain("File:")
         expect(out).toContain("checkpoint.md")
-        expect(out).toContain("`grep` tool")
+        expect(out).not.toContain("`grep` tool")
       }),
     ),
   )
@@ -471,87 +470,6 @@ Next: implement renderRebuildContext 9-section render in src/session/checkpoint.
 
         const { text: out } = yield* cp.renderRebuildContext(sess.id)
         expect(out).not.toContain("# Session notes")
-      }),
-    ),
-  )
-
-  // F25b/F31: integration test for §4 dual-source HARD CONSTRAINT.
-  //
-  // Skipped: the writer-spawn end-to-end pipeline requires the full Actor layer
-  // (Actor → SessionPrompt → ToolRegistry + ~20 transitive deps; see
-  // `test/actor/spawn.test.ts:116-183` for the construction shape). The current
-  // file's test layer only mounts SessionCheckpoint.defaultLayer + immediate
-  // deps; without Actor.layer wired in, `spawnRef.current` is undefined and
-  // `tryStartCheckpointWriter` short-circuits to "skipped" before any writer
-  // fires. Wiring up the full Actor stack here would also pull in TestLLMServer
-  // + scripted-response harness for every writer LLM round-trip (multiple
-  // `task list` reads, template `Read`s, three `Write`s for checkpoint.md /
-  // memory.md / notes.md, then `stop`) — brittle plumbing that the v8.3 plan
-  // explicitly flags as the reason this test was deferred from v8.1 Task 4.
-  //
-  // The HARD CONSTRAINT it would validate (writer §4 must reflect only DB-truthy
-  // task IDs) is currently covered behaviorally by the harness validation in
-  // F30: post-run `grep -E "T[0-9]+ \(T[0-9]+\.[0-9]+\)|T[0-9]+\.[0-9]+ \(T[0-9]+\)" checkpoint.md`
-  // is required to return zero hits across long-running runs. That catches
-  // dual-naming regressions; F31's purpose is to make the same regression
-  // catchable in a fast unit cycle.
-  //
-  // To unskip, the work plan is:
-  //   1. Build a fixture layer that mounts Actor.layer + TestLLMServer in a
-  //      shape compatible with this file's existing layer composition.
-  //   2. Use `provideTmpdirServer` (not `provideTmpdirInstance`) so the
-  //      TestLLMServer URL is wired into the config provider.
-  //   3. Pre-seed `llm.tool("task", { action: "list", ... })` responses with the
-  //      writer's expected sequence: one `task list` returning [T1,T2,T3], a
-  //      few `read` results for templates, three `write` actions, then `stop`.
-  //   4. Spawn the writer via `cp.tryStartCheckpointWriter(...)` and await
-  //      `cp.waitForWriter(sess.id) === "success"`.
-  //   5. Read `checkpoint.md` and assert §4 contains T1/T2/T3 but not T7/T99.
-  //
-  // Skeleton preserved below for reference; flip to `it.live` once the layer
-  // wiring lands.
-  it.live.skip("writer §4 contains only DB-truthy task IDs (F25b/F31)", () =>
-    provideTmpdirInstance(() =>
-      Effect.gen(function* () {
-        const cp = yield* SessionCheckpoint.Service
-        const session = yield* Session.Service
-        const tasks = yield* TaskRegistry.Service
-
-        const sess = yield* session.create({ title: "F25b dual-source test" })
-
-        // Seed task DB with three rows. IDs are auto-allocated as T1/T2/T3.
-        const t1 = yield* tasks.create({ session_id: sess.id, summary: "Implement parser" })
-        const t2 = yield* tasks.create({ session_id: sess.id, summary: "Add lexer tests" })
-        const t3 = yield* tasks.create({ session_id: sess.id, summary: "Wire CLI flags" })
-        yield* tasks.done({ session_id: sess.id, id: t1.id })
-        yield* tasks.done({ session_id: sess.id, id: t2.id })
-
-        // TODO(F31): trigger writer fire here once Actor layer is wired in.
-        //   const outcome = yield* cp.tryStartCheckpointWriter({
-        //     sessionID: sess.id,
-        //     model: { providerID: "test", modelID: "test-model" },
-        //     promptOps: {} as ActorPromptOps,
-        //   })
-        //   expect(outcome).toBe("started")
-        //   const settled = yield* cp.waitForWriter(sess.id)
-        //   expect(settled).toBe("success")
-
-        // Read checkpoint.md and extract §4.
-        const cpPath = checkpointPath(sess.id)
-        const content = yield* Effect.promise(() => Bun.file(cpPath).text().catch(() => ""))
-        const sec4 = content.match(/## §4 [^]+?(?=\n## §5)/)?.[0] ?? ""
-
-        // Positive control: seeded IDs must appear.
-        expect(sec4).toContain(t1.id)
-        expect(sec4).toContain(t2.id)
-        expect(sec4).toContain(t3.id)
-
-        // Negative control: arbitrary unseeded IDs must NOT appear.
-        expect(sec4).not.toContain("T7")
-        expect(sec4).not.toContain("T99")
-
-        // Mark unused refs as intentionally referenced for the skeleton above.
-        void cp
       }),
     ),
   )

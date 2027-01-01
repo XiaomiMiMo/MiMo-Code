@@ -213,7 +213,6 @@ REPETITION DETECTED: Your recent output contains repeated phrases (sliding n-gra
 
 STOP repeating yourself and retry with a different approach:
 - Vary your wording and reasoning — do not reuse the same phrases
-- If you were about to call a tool, try a different tool or different arguments
 - If you are blocked, explain what is blocking you instead of looping
 
 Do NOT output the same phrases again.

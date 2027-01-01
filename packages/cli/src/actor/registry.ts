@@ -11,7 +11,6 @@ import type {
   ContextMode,
   Lifecycle,
   SpawnMode,
-  ToolWhitelist,
   Liveness,
 } from "./schema"
 import { deriveLiveness, DEFAULT_LIVENESS_ABANDON_MS } from "./schema"
@@ -69,7 +68,6 @@ function fromRow(row: ActorRow): Actor {
     contextMode: row.context_mode,
     contextWatermark: row.context_watermark ?? undefined,
     background: Boolean(row.background),
-    tools: row.tools ?? undefined,
     lastTurnTime: row.last_turn_time,
     turnCount: row.turn_count,
     lastActivityTime: row.last_activity_time ?? undefined,
@@ -94,7 +92,6 @@ export interface Interface {
     contextWatermark?: MessageID
     background: boolean
     lifecycle: Lifecycle
-    tools?: ToolWhitelist
   }) => Effect.Effect<Actor>
 
   readonly updateStatus: (
@@ -165,7 +162,6 @@ export const layer: Layer.Layer<Service, never, Bus.Service> = Layer.effect(
       contextWatermark?: MessageID
       background: boolean
       lifecycle: Lifecycle
-      tools?: ToolWhitelist
     }) {
       const now = Date.now()
       const row = {
@@ -182,7 +178,7 @@ export const layer: Layer.Layer<Service, never, Bus.Service> = Layer.effect(
         context_mode: input.contextMode,
         context_watermark: input.contextWatermark ?? null,
         background: input.background,
-        tools: input.tools ?? null,
+        tools: null,
         last_turn_time: now,
         turn_count: 0,
         // No part has landed for this actor yet. NULL, not `now`: deriveLiveness
@@ -446,7 +442,7 @@ export const layer: Layer.Layer<Service, never, Bus.Service> = Layer.effect(
       const lines: string[] = []
       lines.push("## Active Actors")
       lines.push("")
-      lines.push(`You have ${active.length} background actor(s) registered. Interact via the \`actor\` tool.`)
+      lines.push(`You have ${active.length} background actor(s) registered.`)
       lines.push("")
       const now = Date.now()
       for (const actor of active) {

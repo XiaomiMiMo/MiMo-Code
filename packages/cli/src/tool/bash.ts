@@ -959,11 +959,7 @@ export const BashTool = Tool.define(
       last = buildPreview()
 
       const meta: string[] = []
-      if (expired) {
-        meta.push(
-          `bash tool terminated command after exceeding timeout ${input.timeout} ms. If this command is expected to take longer and is not waiting for interactive input, retry with a larger timeout value in milliseconds.`,
-        )
-      }
+      if (expired) meta.push(`bash tool terminated command after exceeding timeout ${input.timeout} ms.`)
       if (signal) meta.push(`Command terminated by signal ${signal}`)
       if (aborted) meta.push("User aborted the command")
       const tailParts: string[] = []

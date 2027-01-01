@@ -1,3 +1,1 @@
-Apply skill catalog updates in order. Never guess a skill name.
-If a skill is currently listed, it covers the task, and it is not yet loaded for this invocation, call it first by its exact name. Otherwise, do not call it.
-Once loaded, follow its instructions without reloading it.
+Load a skill by its exact name from the current catalog. Later catalog updates supersede earlier entries. The returned skill body applies to this invocation.

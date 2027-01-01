@@ -1,10 +1,7 @@
-import ACTOR_EXEC from "./actor.exec.txt"
-import TASK_EXEC from "./task.exec.txt"
 import { Session } from "../session"
 import { QuestionTool } from "./question"
 import { BashTool } from "./bash"
 import { EditTool } from "./edit"
-import { MultiEditTool } from "./multiedit"
 import { GlobTool } from "./glob"
 import { GrepTool } from "./grep"
 import { HistoryTool } from "./history"
@@ -14,7 +11,6 @@ import { ReadAudioTool, ReadImageTool, ReadVideoTool, supportsMedia } from "./re
 import { mediaToolKind, type MediaKind } from "./media-kind"
 import { ViewImageTool } from "./view-image"
 import { ActorTool, actorControls, actorParameters, spawnableAgent, subagentMessaging } from "./actor"
-import { TaskTool } from "./task"
 import { CronTool } from "./cron"
 import { WorkflowTool } from "./workflow"
 import { WebFetchTool } from "./webfetch"
@@ -62,7 +58,6 @@ import { Team } from "@/team"
 import { Memory } from "@/memory"
 import { History } from "@/history"
 import { SessionCheckpoint } from "@/session/checkpoint"
-import { TaskRegistry } from "@/task/registry"
 import { defaultLayer as SchedulerDefaultLayer } from "@/cron/scheduler"
 import { Auth } from "@/auth"
 import * as BashInteractive from "./bash-interactive"
@@ -78,17 +73,15 @@ export function renderWorkflowCatalog(): string {
   if (list.length === 0) return ""
   const entries = list.map((w) => {
     const phases = w.phases?.length ? "\n  Phases: " + w.phases.map((p) => p.title).join(" → ") : ""
-    const when = w.whenToUse ? `\n  When to use: ${w.whenToUse}` : ""
-    return `- ${w.name}: ${w.description}${when}${phases}`
+    return `- ${w.name}: ${w.description}${phases}`
   })
   return [
     "",
     "## Built-in workflows",
-    'These named workflows are available via operation "run" with `name`. When a request matches one, invoke it instead of writing a script from scratch:',
+    'Named workflows accept operation "run" with `name`.',
     "",
     ...entries,
     "",
-    'Invoke a built-in: workflow({ operation: "run", name: "deep-research", args: "<the refined request>" })',
   ].join("\n")
 }
 
@@ -155,11 +148,9 @@ export const layer = Layer.effect(
     const mcptoolsearch = yield* McpToolSearchTool
     const historytool = yield* HistoryTool
     const memorytool = yield* MemoryTool
-    const tasktool = yield* TaskTool
     const crontool = yield* CronTool
     const workflowtool = yield* WorkflowTool
     const toolscript = yield* ToolScriptTool
-    const agent = yield* Agent.Service
 
     const state = yield* InstanceState.make<State>(
       Effect.fn("ToolRegistry.state")(function* (ctx) {
@@ -187,8 +178,7 @@ export const layer = Layer.effect(
                     const result = Exit.isSuccess(exit) ? exit.value : yield* Effect.failCause(exit.cause)
                     const output = typeof result === "string" ? result : result.output
                     const metadata = typeof result === "string" ? {} : (result.metadata ?? {})
-                    const info = yield* agent.get(toolCtx.agent)
-                    const out = yield* truncate.output(output, {}, info)
+                    const out = yield* truncate.output(output)
                     const normalized = {
                       title: "",
                       output: out.truncated ? out.content : output,
@@ -247,7 +237,6 @@ export const layer = Layer.effect(
           lsp: Tool.init(lsptool),
           memory: Tool.init(memorytool),
           history: Tool.init(historytool),
-          task: Tool.init(tasktool),
           cron: Tool.init(crontool),
           workflow: Tool.init(workflowtool),
           toolscript: Tool.init(toolscript),
@@ -279,7 +268,6 @@ export const layer = Layer.effect(
             ...(planExit ? [planExit] : []),
             ...(Flag.MIMOCODE_ENABLE_MEMORY_TOOL ? [tool.memory] : []),
             ...(Flag.MIMOCODE_ENABLE_HISTORY_TOOL ? [tool.history] : []),
-            tool.task,
             tool.toolscript,
             ...(Flag.MIMOCODE_EXPERIMENTAL_CRON ? [tool.cron] : []),
             ...(Flag.MIMOCODE_EXPERIMENTAL_WORKFLOW_TOOL ? [tool.workflow] : []),
@@ -314,17 +302,6 @@ export const layer = Layer.effect(
       return renderWorkflowCatalog()
     })
 
-    const describeToolScript = Effect.fn("ToolRegistry.describeToolScript")(function* (defs: Tool.Def[], sendOnly: boolean) {
-      const ids = new Set(defs.map((def) => def.id))
-      return [
-        ids.has(TaskTool.id) && TASK_EXEC.trim(),
-        !sendOnly && ids.has(ActorTool.id) && ACTOR_EXEC.trim(),
-        renderToolScriptDeclarations(defs),
-      ]
-        .filter(Boolean)
-        .join("\n")
-    })
-
     const describeActor = Effect.fn("ToolRegistry.describeActor")(function* (input: ToolSelection, tool: Tool.Def) {
       const enabled = (yield* config.get()).experimental?.enable_actor_tool !== false
       const list = (yield* agents.list())
@@ -336,7 +313,7 @@ export const layer = Layer.effect(
         .sort((a, b) => a.name.localeCompare(b.name))
       if (!list.length) {
         return {
-          description: "Manage existing actors by ID. Send messages to an actor or main. No new actors can be launched.",
+          description: "Manage existing actors and list configured models. No new actors can be launched.",
           parameters: actorControls,
         }
       }
@@ -344,7 +321,7 @@ export const layer = Layer.effect(
         description: [
           tool.description,
           "Available agent types:",
-          ...list.map((item) => `- ${item.name}: ${item.description ?? "Only use when explicitly requested."}`),
+          ...list.map((item) => item.description ? `- ${item.name}: ${item.description}` : `- ${item.name}`),
         ].join("\n"),
         parameters: actorParameters(list.map((item) => item.name)),
       }
@@ -353,12 +330,9 @@ export const layer = Layer.effect(
     // Keep named runtime dispatch (commands, workflows and system actors) independent
     // of the tools a model can call directly or through exec.
     const modelTools = Effect.fn("ToolRegistry.modelTools")(function* (explicitActor = false) {
-      const flags = (yield* config.get()).experimental
-      return (yield* all()).filter((tool) => {
-        if (tool.id === TaskTool.id) return flags?.enable_task_tool === true
-        if (tool.id === ActorTool.id) return explicitActor || flags?.enable_actor_tool !== false
-        return true
-      })
+      const tools = yield* all()
+      if (explicitActor || (yield* config.get()).experimental?.enable_actor_tool !== false) return tools
+      return tools.filter((tool) => tool.id !== ActorTool.id)
     })
 
     const available = Effect.fn("ToolRegistry.available")(function* (input: ToolSelection) {
@@ -369,17 +343,18 @@ export const layer = Layer.effect(
       const model = yield* provider
         .getModel(input.providerID, input.modelID)
         .pipe(Effect.catchDefect(() => Effect.succeed(undefined)))
-      const builtin = new Set((yield* InstanceState.get(state)).builtin)
+      const instance = yield* InstanceState.get(state)
+      const builtin = new Set(instance.builtin)
       let filtered = (yield* modelTools(Boolean(input.mentionedAgents?.length))).filter((tool) => {
         const mediaKind = builtin.has(tool) ? mediaToolKind(tool.id) : undefined
         if (mediaKind) return !useGPTTools && supportsMedia(model, mediaKind)
         if (tool.id === ToolScriptTool.id) return useGPTTools || Flag.MIMOCODE_ENABLE_EXEC_TOOL
         if (tool.id === CodeSearchTool.id || tool.id === WebSearchTool.id) return Flag.MIMOCODE_ENABLE_EXA
 
-        if (tool.id === ApplyPatchTool.id || tool.id === ViewImageTool.id) return useGPTTools
+        if (tool.id === ViewImageTool.id) return useGPTTools && (!builtin.has(tool) || model?.capabilities.input.image === true)
+        if (tool.id === ApplyPatchTool.id) return useGPTTools
         if (
           tool.id === EditTool.id ||
-          tool.id === MultiEditTool.id ||
           tool.id === WriteTool.id ||
           tool.id === ReadTool.id ||
           tool.id === GrepTool.id ||
@@ -404,13 +379,19 @@ export const layer = Layer.effect(
         )
       }
 
-      // Project before rendering both direct tools and exec declarations.
-      const sendOnly = sendOnlyActor(input.agent)
-      if (sendOnly) {
-        filtered = filtered.map((tool) => tool.id === ActorTool.id ? { ...tool, ...subagentMessaging } : tool)
+      // Exec declarations and the script catalog must reflect the same request
+      // permissions that LLM.resolveTools applies to top-level tools.
+      const disabled = Permission.disabled(filtered.map((tool) => tool.id), input.agent.permission)
+      const visible = (tool: Tool.Def) => !disabled.has(tool.id) && input.toolOverrides?.[tool.id] !== false
+      const actor = filtered.find((tool) => tool.id === ActorTool.id)
+      if (actor && sendOnlyActor(input.agent)) {
+        filtered = filtered.map((tool) => tool === actor ? { ...tool, ...subagentMessaging } : tool)
+      } else if (actor && actor === instance.actor) {
+        const projection = yield* describeActor(input, actor)
+        filtered = filtered.map((tool) => tool === actor ? { ...tool, ...projection } : tool)
       }
 
-      return { filtered, useGPTTools, sendOnly }
+      return { filtered, useGPTTools, script: filtered.filter(visible) }
     })
 
     // Late-bound ref (see tool-script-ref.ts): exec dispatches through the full
@@ -418,14 +399,13 @@ export const layer = Layer.effect(
     // compact Codex top-level schema.
     // The optional fallback is only for direct tool tests without model context.
     toolScriptRegistry.current = (input) =>
-      input ? available(input).pipe(Effect.map((result) => result.filtered)) : modelTools()
+      input ? available(input).pipe(Effect.map((result) => result.script)) : modelTools()
 
     const definitions = Effect.fn("ToolRegistry.definitions")(function* (
       input: ToolSelection,
       includeHidden: boolean,
     ) {
       const availableTools = yield* available(input)
-      const builtinActor = (yield* InstanceState.get(state)).actor
       const selected = availableTools.useGPTTools && !includeHidden
         ? availableTools.filtered.filter((tool) => GPT_TOP_LEVEL_TOOLS.has(tool.id))
         : availableTools.filtered
@@ -434,16 +414,14 @@ export const layer = Layer.effect(
         selected,
         Effect.fnUntraced(function* (tool: Tool.Def) {
           using _ = log.time(tool.id)
-          const output = tool === builtinActor && !availableTools.useGPTTools
-            ? yield* describeActor(input, tool)
-            : { description: tool.description, parameters: tool.parameters }
+          const output = { description: tool.description, parameters: tool.parameters }
           yield* plugin.trigger("tool.definition", { toolID: tool.id }, output)
           return {
             id: tool.id,
             description: [
               output.description,
               tool.id === WorkflowTool.id ? yield* describeWorkflow() : undefined,
-              tool.id === ToolScriptTool.id ? yield* describeToolScript(availableTools.filtered, availableTools.sendOnly) : undefined,
+              tool.id === ToolScriptTool.id ? renderToolScriptDeclarations(availableTools.script) : undefined,
             ]
               .filter(Boolean)
               .join("\n"),
@@ -505,7 +483,6 @@ export const defaultLayer = Layer.suspend(() =>
         Memory.defaultLayer,
         History.defaultLayer,
         SessionCheckpoint.defaultLayer,
-        TaskRegistry.defaultLayer,
         SchedulerDefaultLayer,
         Auth.defaultLayer,
       ),

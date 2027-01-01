@@ -11,7 +11,7 @@ import { Agent } from "@/agent/agent"
 import type { ModelID, ProviderID } from "../provider/schema"
 import { MessageV2 } from "../session/message-v2"
 import { evalScript, type HostFn } from "../workflow/sandbox"
-import { toolScriptRegistry, TOOL_SCRIPT_ALIASES, TOOL_SCRIPT_EXCLUDED } from "./tool-script-ref"
+import { type ToolSelection, toolScriptRegistry, TOOL_SCRIPT_ALIASES, TOOL_SCRIPT_EXCLUDED } from "./tool-script-ref"
 import type { HarnessMode } from "./gpt"
 import DESCRIPTION from "./tool-script.txt"
 import * as Tool from "./tool"
@@ -164,13 +164,13 @@ export function renderToolScriptDeclarations(defs: Tool.Def[]): string {
     "  /** Request-authorized MCP tools are callable by their exact ALL_TOOLS catalog name. */",
     "  [mcpToolName: string]: (input: Record<string, unknown>) => Promise<ToolResult>",
     "}",
-    "/** Every tool callable in this execution. Search names and descriptions to discover tools without mcp_tool_search. */",
+    "/** Tools callable in this execution, including request-authorized MCP tools. */",
     "declare const ALL_TOOLS: ReadonlyArray<{ name: string; description: string }>",
     "// Raw file IO for machine-to-machine data (pipelines across executions).",
     "declare const files: {",
     "  /** Raw file contents — no line numbers, no truncation. null if missing. Paths: worktree or OS tmp. */",
     "  readText(path: string): Promise<string | null>",
-    "  /** Write raw text; parent dirs auto-created. OS tmp dir ONLY — project writes go through tools.apply_patch. */",
+    "  /** Write raw text; parent dirs auto-created. OS tmp dir ONLY. */",
     "  writeText(path: string, content: string): Promise<void>",
     "}",
     "```",
@@ -343,7 +343,7 @@ function resolveJailed(roots: string[], p: string, kind: "read" | "write"): stri
   if (canonRoots.some((root) => abs === root || Filesystem.contains(root, abs))) return abs
   throw new Error(
     kind === "write"
-      ? `files.writeText is limited to the OS temp dir — write project files via tools.apply_patch: ${JSON.stringify(p)}`
+      ? `files.writeText is limited to the OS temp dir: ${JSON.stringify(p)}`
       : `path outside allowed roots (worktree, tmp): ${JSON.stringify(p)}`,
   )
 }
@@ -555,29 +555,22 @@ export const ToolScriptTool = Tool.define(
 
           const getDefs = toolScriptRegistry.current
           if (!getDefs) throw new Error("exec tool registry unavailable")
-          const agentInfo = yield* agents.get(ctx.agent)
+          const selection = ctx.extra?.toolSelection as ToolSelection | undefined
           const model = ctx.extra?.model as
             | { id: ModelID; providerID: ProviderID; api?: { id: string }; family?: string }
             | undefined
-          const harness = ctx.extra?.harness as HarnessMode | undefined
-          const whitelist = Array.isArray(ctx.extra?.toolWhitelist)
-            ? new Set(ctx.extra.toolWhitelist.filter((id): id is string => typeof id === "string"))
-            : undefined
-          const defs = (
-            yield* getDefs(
-              model
-                ? {
-                    providerID: model.providerID,
-                    modelID: model.id,
-                    apiModelID: model.api?.id,
-                    family: model.family,
-                    agent: agentInfo,
-                    mentionedAgents: ctx.mentionedAgents,
-                    harness,
-                  }
-                : undefined,
-            )
-          ).filter((def) => !TOOL_SCRIPT_EXCLUDED.has(def.id) && (!whitelist || whitelist.has(def.id)))
+          const input = selection ?? (model
+            ? {
+                providerID: model.providerID,
+                modelID: model.id,
+                apiModelID: model.api?.id,
+                family: model.family,
+                agent: yield* agents.get(ctx.agent),
+                mentionedAgents: ctx.mentionedAgents,
+                harness: ctx.extra?.harness as HarnessMode | undefined,
+              }
+            : undefined)
+          const defs = (yield* getDefs(input)).filter((def) => !TOOL_SCRIPT_EXCLUDED.has(def.id))
           const byId = new Map(defs.map((def) => [def.id, def]))
           // Request-authorized MCP tools (delivered via ctx.extra.execMcp and
           // filled by SessionPrompt's resolveTools for THIS request). Tool Search
@@ -586,9 +579,7 @@ export const ToolScriptTool = Tool.define(
           // A module-level ref would be overwritten by concurrent sessions.
           // Builtin ids win on collision — an MCP server must not shadow `read`.
           const mcpTools = (ctx.extra?.execMcp as { current?: Record<string, AiTool> } | undefined)?.current ?? {}
-          const mcpById = new Map(
-            Object.entries(mcpTools).filter(([id]) => !byId.has(id) && (!whitelist || whitelist.has(id))),
-          )
+          const mcpById = new Map(Object.entries(mcpTools).filter(([id]) => !byId.has(id)))
           const allTools = [
             ...[...byId.values()]
               .filter((def) => !Object.values(TOOL_SCRIPT_ALIASES).some((target) => target === def.id))
@@ -606,9 +597,7 @@ export const ToolScriptTool = Tool.define(
           // Non-git projects report worktree === "/" (see Instance.containsPath) —
           // "/" as a jail root would allow EVERYTHING. Fall back to the project
           // directory in that case. Relative guest paths resolve against roots[0].
-          // "/tmp" is allowed alongside os.tmpdir(): on macOS they are DIFFERENT
-          // directories (/private/tmp vs /private/var/folders/...), and the tool
-          // description's staging example uses "/tmp/..." — both must work.
+          // On macOS /tmp and os.tmpdir() may refer to different directories.
           const ins = yield* InstanceState.context
           const tmpRoots = [os.tmpdir(), ...(process.platform === "win32" ? [] : ["/tmp"])]
           const jailRoots = [ins.worktree === "/" ? ins.directory : ins.worktree, ...tmpRoots]
@@ -644,7 +633,7 @@ export const ToolScriptTool = Tool.define(
               })
               .join("\n")
             const importHint = hasImport
-              ? "\nnote: import/export are NOT supported — the code runs as a sandboxed function body. Use the provided `tools` / `files` globals instead of Node modules."
+              ? "\nnote: import/export are NOT supported — the code runs as a sandboxed function body."
               : ""
             return `TypeScript transpile failed:\n${rendered || "import/export declaration is not supported"}${importHint}`
           }

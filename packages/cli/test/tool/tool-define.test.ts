@@ -1,11 +1,9 @@
 import { describe, test, expect } from "bun:test"
-import { Effect, Layer, ManagedRuntime } from "effect"
+import { Effect, ManagedRuntime } from "effect"
 import z from "zod"
-import { Agent } from "../../src/agent/agent"
-import { Tool } from "../../src/tool"
-import { Truncate } from "../../src/tool"
+import { Tool, Truncate } from "../../src/tool"
 
-const runtime = ManagedRuntime.make(Layer.mergeAll(Truncate.defaultLayer, Agent.defaultLayer))
+const runtime = ManagedRuntime.make(Truncate.defaultLayer)
 
 const params = z.object({ input: z.string() })
 

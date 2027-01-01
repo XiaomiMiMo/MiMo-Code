@@ -58,18 +58,17 @@ When a request-authorized always-direct MCP tool exists and the model supports t
 
 It stays out of `mcpSearchEntries`, deferred `<system-reminder>` announcements, `mcp_tool_use` dispatch,
 and the structural `mcp_tool_use` argument pre-check. A `mcp_tool_use` call naming it returns the usual
-recoverable "not an available deferred MCP tool" error. Membership uses the same `searchable` gate as
-exec guests (available + actor whitelist), so a whitelist that omits the tool keeps it out of
-`activeTools`. A request whose deferred catalog is empty after this exclusion still exposes
+recoverable "not an available deferred MCP tool" error. Only tools available to this request
+can join `activeTools` or be called through `exec`. A request whose deferred catalog is empty after this exclusion still exposes
 `mcp_tool_search` / `mcp_tool_use` under `always` / `auto` empty-catalog rules, keeping the
 provider-facing list stable if ordinary MCP tools arrive later.
 
 ### S2.3 Execution
 
-The normal MCP execute wrapper remains: availability, actor whitelist, `tool.execute.before/after`
-hooks, permission ask keyed by the real tool name, truncation, metrics, progress metadata. Direct calls
-are never rejected as deferred. Exec `ALL_TOOLS` / `execMcpTools` still include them so scripts can call
-`tools.sandbox_run(...)` without a search round-trip.
+The MCP wrapper checks availability, runs `tool.execute.before/after` hooks and requests
+permission using the actual tool name. Truncation, metrics and progress metadata are unchanged.
+Direct calls are never rejected as deferred. Scripts can still call `tools.sandbox_run(...)`
+through `exec` without a search round-trip.
 
 ### S2.4 Deferral stickiness
 

@@ -66,7 +66,7 @@ describe("spawn ownership before detached work", () => {
       try {
         const pending = yield* actors.spawn({
           mode, sessionID: session.id, agentType: "custom", task: "do not execute after migration", context: "full",
-          tools: [], background: true, forkContext, notifyOnCompletion: notify,
+          background: true, forkContext, notifyOnCompletion: notify,
         }).pipe(Effect.provideService(WorkspaceRef, oldWorkspace), Effect.forkChild)
         const execution = yield* Deferred.await(entered)
         expect(yield* actors.getForkContext(execution.sessionID, execution.actorID)).toBe(forkContext)
@@ -132,7 +132,7 @@ describe("spawn ownership before detached work", () => {
     try {
       const spawn = (forkContext: ForkContext) => actors.spawn({
         mode: "subagent", sessionID: session.id, agentType: "custom", task: "fixture", context: "full",
-        tools: [], background: true, forkContext, notifyOnCompletion: notify,
+        background: true, forkContext, notifyOnCompletion: notify,
       })
       const oldPending = yield* spawn(oldContext).pipe(Effect.provideService(WorkspaceRef, oldWorkspace), Effect.forkChild)
       const old = yield* Deferred.await(oldEntered)

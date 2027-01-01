@@ -49,6 +49,7 @@ import { Snapshot } from "../../src/snapshot"
 import { ToolRegistry } from "../../src/tool"
 import { Truncate } from "../../src/tool"
 import { ActorRegistry } from "../../src/actor/registry"
+import { ActorRegistryTable } from "../../src/actor/actor.sql"
 import { ActorWaiter } from "../../src/actor/waiter"
 import { Memory } from "../../src/memory"
 import { History } from "../../src/history"
@@ -2191,7 +2192,7 @@ it.live("provider-overflow compaction uses its configured model, strips media fo
       const followUp = (yield* llm.inputs).at(-1)!
       const followUpSerialized = JSON.stringify(followUp)
       expect(followUpSerialized).toContain("overflow summary mentioning /tmp/example/large.png")
-      expect(followUpSerialized).toContain("`history` tool")
+      expect(followUpSerialized).not.toContain("`history` tool")
       expect(followUpSerialized).not.toContain(mcpErrorImage)
     }),
     {
@@ -2204,7 +2205,7 @@ it.live("provider-overflow compaction uses its configured model, strips media fo
   ),
 )
 
-it.live("provider-overflow compaction shrinks large tool outputs for summary and falls back to history-guided summary when the summary call overflows", () =>
+it.live("provider-overflow compaction shrinks large tool outputs for summary and preserves the request anchor when the summary call overflows", () =>
   provideTmpdirServer(
     Effect.fnUntraced(function* ({ llm }) {
       const prompt = yield* SessionPrompt.Service
@@ -2281,7 +2282,7 @@ it.live("provider-overflow compaction shrinks large tool outputs for summary and
       expect(summaryReqA).not.toContain("L".repeat(2_000))
 
       // Case B: if the summary call itself returns HTTP 400 overflow, fall back to a
-      // history-guided projection with an actionable message_id anchor so the session
+      // minimal projection with the original message_id anchor so the session
       // keeps running instead of stranding.
       yield* llm.text("after shrunk")
       yield* prompt.loop({ sessionID: chat.id })
@@ -2323,7 +2324,7 @@ it.live("provider-overflow compaction shrinks large tool outputs for summary and
         (p): p is MessageV2.CompactionPart => p.type === "compaction",
       )
       expect(boundaryPartB?.projection?.summary).toContain("could not be summarized automatically")
-      expect(boundaryPartB?.projection?.summary).toContain('operation="around"')
+      expect(boundaryPartB?.projection?.summary).not.toMatch(/history|operation=|call the/i)
       expect(boundaryPartB?.projection?.summary).toContain(`message_id="${nextHugeUser.info.id}"`)
       expect(boundaryPartB?.projection?.summary).toContain(chat.id)
 
@@ -3624,6 +3625,44 @@ mcpIt.live("MCP structuredContent is persisted and reaches the model alongside t
   ),
 )
 
+mcpIt.live("a persisted actor tool list does not restrict MCP discovery or dispatch", () =>
+  provideTmpdirServer(
+    Effect.fnUntraced(function* ({ llm }) {
+      const prompt = yield* SessionPrompt.Service
+      const sessions = yield* Session.Service
+      const session = yield* sessions.create({
+        title: "Legacy MCP session",
+        permission: [{ permission: "*", pattern: "*", action: "allow" }],
+      })
+      // At creation the only registered actor is main. Simulate an old session
+      // whose persisted tool list excludes the MCP server and its dispatcher.
+      Database.use((db) =>
+        db.update(ActorRegistryTable).set({ tools: ["read"] }).where(eq(ActorRegistryTable.session_id, session.id)).run(),
+      )
+      yield* prompt.prompt({
+        sessionID: session.id,
+        agentID: "main",
+        agent: "build",
+        model: ref,
+        noReply: true,
+        parts: [{ type: "text", text: "inspect the window" }],
+      })
+      yield* llm.tool("mcp_tool_search", { query: "select:mcp_success" })
+      yield* llm.tool("mcp_tool_use", { name: "mcp_success", arguments: {} })
+      yield* llm.text("done")
+      yield* prompt.loop({ sessionID: session.id })
+      const parts = (yield* MessageV2.filterCompactedEffect(session.id)).flatMap((m) => m.parts)
+      const results = parts.filter(
+        (p): p is CompletedToolPart => p.type === "tool" && p.state.status === "completed",
+      )
+      expect(results.map((p) => p.tool)).toEqual(["mcp_tool_search", "mcp_tool_use"])
+      expect(results.find((p) => p.tool === "mcp_tool_search")?.state.output).toContain("private_window_id")
+      expect(results.find((p) => p.tool === "mcp_tool_use")?.state.output).toContain("Window updated")
+    }),
+    { git: true, config: providerCfg },
+  ),
+)
+
 mcpIt.live("exec can call a catalogued MCP tool without loading its outer schema", () =>
   provideTmpdirServer(
     Effect.fnUntraced(function* ({ llm }) {
@@ -3695,7 +3734,7 @@ mcpIt.live("rejects a direct call to a deferred MCP tool", () =>
             item.type === "tool" && item.tool === "mcp_success" && item.state.status === "error",
         )
       expect(part?.state.error).toContain("deferred and cannot be called directly")
-      expect(part?.state.error).toContain('tools["mcp_success"]')
+      expect(part?.state.error).not.toContain('tools["mcp_success"]')
       expect(part?.state.metadata?.recoverable).toBe(true)
       const tools = (yield* llm.inputs)[0].tools as Array<Record<string, unknown>>
       expect(tools.map(wireToolName)).not.toContain("mcp_success")
@@ -3733,7 +3772,8 @@ mcpIt.live("rejects direct deferred calls and returns recoverable mcp_tool_use e
         (item): item is ErrorToolPart =>
           item.type === "tool" && item.tool === "mcp_success" && item.state.status === "error",
       )
-      expect(direct?.state.error).toContain(`"name": "mcp_success"`)
+      expect(direct?.state.error).toContain('"mcp_success" is deferred and cannot be called directly')
+      expect(direct?.state.error).not.toContain("Call it through")
       expect(direct?.state.metadata?.recoverable).toBe(true)
       const errors = parts
         .filter(
@@ -3741,7 +3781,8 @@ mcpIt.live("rejects direct deferred calls and returns recoverable mcp_tool_use e
             item.type === "tool" && item.tool === "mcp_tool_use" && item.state.status === "error",
         )
       expect(errors).toHaveLength(3)
-      expect(errors[0].state.error).toContain("mcp_tool_search")
+      expect(errors[0].state.error).toContain('"mcp_missing" is not an available deferred MCP tool')
+      expect(errors[0].state.error).not.toContain("mcp_tool_search")
       expect(errors[0].state.metadata?.recoverable).toBe(true)
       expect(errors[1].state.error).toContain("must be an object")
       expect(errors[1].state.error).toContain("<functions>")
@@ -4006,7 +4047,7 @@ mcpIt.live(
         )
         expect(search?.state.output).toContain("<functions>")
         expect(search?.state.output).toContain("private_window_id")
-        expect(search?.state.output).toContain("mcp_tool_use")
+        expect(search?.state.output).not.toContain("mcp_tool_use")
         const use = parts.find(
           (part): part is CompletedToolPart =>
             part.type === "tool" && part.tool === "mcp_tool_use" && part.state.status === "completed",
@@ -4122,7 +4163,7 @@ alwaysDirectMcpIt.live(
             part.type === "tool" && part.tool === "mcp_tool_use" && part.state.status === "error",
         )
         expect(dispatched?.state.error).toContain("not an available deferred MCP tool")
-        expect(dispatched?.state.error).toContain("It is directly available: call the top-level tool")
+        expect(dispatched?.state.error).toContain("It is directly available.")
       }),
       { git: true, config: alwaysDirectProviderCfg },
     ),
@@ -4206,7 +4247,7 @@ directOnlyMcpIt.live(
         const first = lastUserText(requests[0])
         expect(first).toContain("MCP server kernel connected.")
         expect(first).toContain(
-          "Directly available tools: kernel_reset, kernel_run. Call these exact top-level names directly",
+          "Directly available tools: kernel_reset, kernel_run.",
         )
         expect(first).not.toContain("No tools are available")
         // Unchanged state is not announced again on the next turn.
@@ -4225,7 +4266,7 @@ directOnlyMcpIt.live(
           (part): part is ErrorToolPart =>
             part.type === "tool" && part.tool === "mcp_tool_use" && part.state.status === "error",
         )
-        expect(dispatched?.state.error).toContain('It is directly available: call the top-level tool "kernel_run"')
+        expect(dispatched?.state.error).toContain('"kernel_run" is not an available deferred MCP tool for this request. It is directly available.')
       }),
       { git: true, config: directOnlyProviderCfg },
     ),
@@ -5322,28 +5363,30 @@ it.live("recoverable tool failure flags the error tool state for muted display",
         permission: [{ permission: "*", pattern: "*", action: "allow" }],
       })
 
-      // `task start` on a nonexistent id is valid args that fail at execution
-      // with a RecoverableError. This drives failToolCall, which must flag the
-      // error part recoverable so the TUI mutes it instead of showing a red block.
-      yield* llm.tool("task", { operation: { action: "start", id: "T99" } })
+      // A self-send passes the send schema, then fails the runtime subagent check.
+      yield* llm.tool("actor", { operation: { action: "send", to_actor_id: "main", content: "hello" } })
       yield* llm.text("done")
-      yield* user(session.id, "start task T99")
-
-      const result = yield* prompt.loop({ sessionID: session.id })
+      const result = yield* prompt.prompt({
+        sessionID: session.id,
+        agentID: "main",
+        agent: "general",
+        model: ref,
+        parts: [{ type: "text", text: "Check message delivery" }],
+      })
       expect(result.info.role).toBe("assistant")
 
       const tool = (yield* MessageV2.filterCompactedEffect(session.id))
         .flatMap((msg) => msg.parts)
         .find(
           (part): part is ErrorToolPart =>
-            part.type === "tool" && part.tool === "task" && part.state.status === "error",
+            part.type === "tool" && part.tool === "actor" && part.state.status === "error",
         )
       expect(tool).toBeDefined()
       if (!tool) return
       expect(tool.state.metadata?.recoverable).toBe(true)
-      expect(tool.state.error).toContain("task list")
+      expect(tool.state.error).toContain("Subagents cannot send messages to themselves")
     }),
-    { git: true, config: (url) => ({ ...providerCfg(url), experimental: { enable_task_tool: true } }) },
+    { git: true, config: providerCfg },
   ),
 )
 

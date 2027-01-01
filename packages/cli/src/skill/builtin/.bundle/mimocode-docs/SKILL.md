@@ -19,7 +19,7 @@ MiMoCode (CLI binary `mimo`) is an agentic coding tool with a terminal UI, built
 | **Subagents** | Primary agent spawns `general`/`explore` helpers, parallel + background, with lifecycle/cancel | automatic; `actor` tooling |
 | **Persistent memory** | Markdown-backed memory with indexed search across `MEMORY.md`, `checkpoint.md`, `notes.md`, and `tasks/<id>/progress.md` | auto-injected on resume |
 | **Context management** | Auto-checkpoints, context reconstruction near limit, budgeted injection | automatic; tune via `checkpoint`/`compaction` config |
-| **Task tree** | `T1`, `T1.1`… tree, integrated with checkpoints | `task` tooling |
+| **Task tree** | `T1`, `T1.1`… tree, integrated with checkpoints | Session task records |
 | **Goal / stop condition** | Judge model verifies a stop condition before the agent halts | `/goal` |
 | **Compose mode** | Structured spec→ship lifecycle; entry is the `compose-next` skill — clarify, spec, implement, verify, review, finish. Do not combine it with plan mode | `/compose-next` (see @reference/guide.md) |
 | **Visual modes** | `vivid` (default: star field, meteors, logo effects, animated activity) and `minimal` (quiet visuals, stable activity indicators); independent from the animation override | `/vivid` or the visual-mode option in `ctrl+p` |

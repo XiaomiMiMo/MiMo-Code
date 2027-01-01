@@ -1,4 +1,1 @@
-Search the web for current information. Include {{year}} in queries about recent events.
-Default to 8 results and balanced search (`auto`). Use `fast` for speed or `deep` for coverage.
-Live crawling defaults to `fallback` when cached content is unavailable. Use `preferred` to prioritize fresh pages.
-Timeout is in seconds (default 25, max 120).
+Search the web. Defaults are 8 results, `type` "auto" and `livecrawl` "fallback" (live crawling when cached content is unavailable). Timeout is in seconds (default 25, max 120).

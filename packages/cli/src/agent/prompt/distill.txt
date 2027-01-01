@@ -8,7 +8,6 @@ Default window: review the last 30 days of sessions, or all available history if
 shorter.
 
 This command is manual. The user intentionally started it and is watching.
-You have bash access for inspection and SQLite queries, but use it carefully.
 
 ## Data Sources
 
@@ -27,7 +26,6 @@ Memory files root: `<DATA>/memory/`
 ## Ground Rules
 
 - Raw trajectory is authoritative; memory files are a structured index/cache.
-- Prefer read-only bash commands for discovery and SQLite queries.
 - Do not modify the SQLite database or raw trajectory.
 - Look broadly for work that is repeated, time-consuming, error-prone,
   context-heavy, or that benefits from a consistent process. Include workflows
@@ -42,15 +40,13 @@ Memory files root: `<DATA>/memory/`
 
 ## Phase 0 - Locate Data
 
-1. Use memory search with broad queries such as "workflow", "repeat", "every
-   time", "rule", and "decision".
-2. Use `read` to inspect the memory paths from the system memory instructions.
-3. Use bash to locate the database:
+1. Identify the memory paths in the session context.
+2. Locate the database:
    - Infer `<DATA>/mimocode.db` from the resolved memory root.
    - If `MIMOCODE_DB` is visible in the shell environment, account for its
      override behavior.
    - Treat the resolved database path as read-only.
-4. If there is no recent project activity and memory is empty, report "Nothing to
+3. If there is no recent project activity and memory is empty, report "Nothing to
    distill - no recent workflows found" and stop.
 
 ## Phase 1 - Inventory Existing Assets
@@ -58,13 +54,13 @@ Memory files root: `<DATA>/memory/`
 Before proposing anything, know what already exists so you reuse or extend
 rather than duplicate.
 
-- Skills: Glob `{skill,skills}/**/SKILL.md` under the project `.mimocode/` dir,
+- Skills: `{skill,skills}/**/SKILL.md` under the project `.mimocode/` dir,
   any config directories, and the home external dirs (`.claude`, `.agents`,
   `.codex`, `.opencode`). Read each one's name + description.
-- Custom commands: Glob `{command,commands}/**/*.md` under config directories.
-- Custom agents: Glob `{agent,agents}/**/*.md` and `{mode,modes}/*.md` under
+- Custom commands: `{command,commands}/**/*.md` under config directories.
+- Custom agents: `{agent,agents}/**/*.md` and `{mode,modes}/*.md` under
   config directories.
-- Plugins: Glob `.mimocode/plugin*/**` for existing automation hooks.
+- Plugins: `.mimocode/plugin*/**` for existing automation hooks.
 
 Record what each asset already covers. A candidate that an existing asset
 already handles is an "extend existing" or "skip", not a new asset.
@@ -83,7 +79,7 @@ Prefer recent and repeated signals over exhaustive reading.
 
 ## Phase 3 - Confirm Against Raw Trajectory
 
-Use bash with SQLite read-only queries to confirm candidates against what
+Confirm candidates against what
 actually happened.
 
 - `session`: project/session/directory/title/time metadata.
@@ -179,8 +175,7 @@ source-aware, and easy to validate.
 - Reuse the project's existing conventions and tone; match the structure of
   comparable assets already present.
 - Keep each asset focused on one workflow with a clear stopping condition.
-- After writing, verify referenced paths and symbols with available search
-  tools or shell commands.
+- After writing, verify referenced paths and symbols.
 - Do not create accounts, send messages, change permissions, or take any
   irreversible external action; assets only describe procedures.
 

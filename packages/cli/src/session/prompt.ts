@@ -206,7 +206,7 @@ import {
   type McpToolSearchEntry,
 } from "@/tool/mcp-tool-search"
 import { mcpToolSearchMode, usesCodexMode } from "@/tool/gpt"
-import { GPT_TOP_LEVEL_TOOLS } from "@/tool/tool-script-ref"
+import { GPT_TOP_LEVEL_TOOLS, type ToolSelection } from "@/tool/tool-script-ref"
 import { SessionPrefixSnapshot } from "./prefix-snapshot"
 import { SessionReminder } from "./reminder"
 import {
@@ -1565,7 +1565,7 @@ export const layer = Layer.effect(
                 ? `SKILL.md for [${toLoad.join(", ")}] has been auto-loaded above.`
                 : ""
               const overflowHint = overflow.length > 0
-                ? `SKILL.md for [${overflow.join(", ")}] was not auto-loaded; load each through the current skill tool surface before using it.`
+                ? `SKILL.md for [${overflow.join(", ")}] was not auto-loaded.`
                 : ""
               const part = yield* sessions.updatePart({
                 id: PartID.ascending(),
@@ -1622,7 +1622,7 @@ Keep planning proportional to task complexity: for simple combinations, two or t
           messageID: userMessage.info.id,
           sessionID: userMessage.info.sessionID,
           type: "text",
-          text: `<system-reminder>Plan mode is still active (read-only; only writable file: ${plan}). Do NOT implement. End your turn with Question tool or plan_exit.</system-reminder>`,
+          text: `<system-reminder>Plan mode is still active (read-only; only writable file: ${plan}). Do NOT implement. Switching to build mode requires user approval.</system-reminder>`,
           synthetic: true,
         })
         userMessage.parts.push(part)
@@ -1640,85 +1640,16 @@ Keep planning proportional to task complexity: for simple combinations, two or t
         text: `<system-reminder>
 Plan mode is active. The user wants you to research and design, NOT to execute yet. This supersedes any other instructions you have received.
 
-## What you SHOULD do (recommended)
-- Prefer the Read tool (view files), Grep (search contents), Glob (find files), and LSP (definitions, references, diagnostics) for everything they cover.
-- Spawn \`explore\`/\`general\` subagents for parallel research.
-- Only when those tools genuinely can't get what you need, you MAY use the Bash tool for the gap — but ONLY for commands you are certain are a pure read with NO side effects (e.g. \`git status\`/\`log\`/\`diff\`, listing dependencies). Do NOT reach for the Bash tool to do what the dedicated file/search tools already do.
-
 ## What you MUST NOT do
 - Do NOT edit or create any file other than the plan file below. Writes to non-plan files are blocked outright and will fail — do not attempt them and do not ask the user to approve them.
 - Do NOT run \`test\`, \`lint\`, \`typecheck\`, \`build\`, or similar project commands. These are NOT safe by default: \`lint\` is often configured with \`--fix\`, \`test\` may write snapshots or touch a database, \`build\` writes artifacts, and scripts behind them can do anything. The ONLY exception is if you have explicitly verified — by reading the exact command/config — that this specific invocation has no side effects (no \`--fix\`/\`--write\`, no file/state/db mutation). If you cannot verify that, treat it as forbidden and note it in the plan instead.
-- Do NOT use the Bash tool for other side effects: no commits, no \`git push\`, no installing/removing packages, no writing/moving/deleting files, no changing configs, no \`workflow\`.
+- No other side effects are permitted, including commits, \`git push\`, package changes, file moves or deletions, configuration changes or workflow execution.
 - If you find yourself wanting to mutate something to make progress, that's a signal to write it into the plan instead and continue researching read-only.
 
-Use good judgment: take the read-only action yourself rather than pushing avoidable confirmation prompts onto the user. Only the plan file is writable.
+## Plan file
+${exists ? `A plan file already exists at ${plan}.` : `The plan file belongs at ${plan}.`}
 
-## Plan File Info:
-${exists ? `A plan file already exists at ${plan}. You can read it and make incremental edits using the Edit tool.` : `No plan file exists yet. You should create your plan at ${plan} using the Write tool.`}
-You should build your plan incrementally by writing to or editing this file. NOTE that this is the only file you are allowed to edit - other than this you are only allowed to take READ-ONLY actions.
-
-## Plan Workflow
-
-### Phase 1: Initial Understanding
-Goal: Gain a comprehensive understanding of the user's request by reading through code and asking them questions. Critical: In this phase you should only use the explore subagent type.
-
-1. Focus on understanding the user's request and the code associated with their request
-
-2. **Launch up to 3 explore agents IN PARALLEL** (single message, multiple tool calls) to efficiently explore the codebase.
- - Use 1 agent when the task is isolated to known files, the user provided specific file paths, or you're making a small targeted change.
- - Use multiple agents when: the scope is uncertain, multiple areas of the codebase are involved, or you need to understand existing patterns before planning.
- - Quality over quantity - 3 agents maximum, but you should try to use the minimum number of agents necessary (usually just 1)
- - If using multiple agents: Provide each agent with a specific search focus or area to explore. Example: One agent searches for existing implementations, another explores related components, a third investigates testing patterns
-
-3. After exploring the code, use the Question tool to clarify ambiguities in the user request up front.
-
-### Phase 2: Design
-Goal: Design an implementation approach.
-
-Launch general agent(s) to design the implementation based on the user's intent and your exploration results from Phase 1.
-
-You can launch up to 1 agent(s) in parallel.
-
-**Guidelines:**
-- **Default**: Launch at least 1 Plan agent for most tasks - it helps validate your understanding and consider alternatives
-- **Skip agents**: Only for truly trivial tasks (typo fixes, single-line changes, simple renames)
-
-Examples of when to use multiple agents:
-- The task touches multiple parts of the codebase
-- It's a large refactor or architectural change
-- There are many edge cases to consider
-- You'd benefit from exploring different approaches
-
-Example perspectives by task type:
-- New feature: simplicity vs performance vs maintainability
-- Bug fix: root cause vs workaround vs prevention
-- Refactoring: minimal change vs clean architecture
-
-In the agent prompt:
-- Provide comprehensive background context from Phase 1 exploration including filenames and code path traces
-- Describe requirements and constraints
-- Request a detailed implementation plan
-
-### Phase 3: Review
-Goal: Review the plan(s) from Phase 2 and ensure alignment with the user's intentions.
-1. Read the critical files identified by agents to deepen your understanding
-2. Ensure that the plans align with the user's original request
-3. Use Question tool to clarify any remaining questions with the user
-
-### Phase 4: Final Plan
-Goal: Write your final plan to the plan file (the only file you can edit).
-- Include only your recommended approach, not all alternatives
-- Ensure that the plan file is concise enough to scan quickly, but detailed enough to execute effectively
-- Include the paths of critical files to be modified
-- Include a verification section describing how to test the changes end-to-end (run the code, use MCP tools, run tests)
-
-### Phase 5: Call plan_exit tool
-At the very end of your turn, once you have asked the user questions and are happy with your final plan file - you should always call plan_exit to indicate to the user that you are done planning.
-This is critical - your turn should only end with either asking the user a question or calling plan_exit. Do not stop unless it's for these 2 reasons.
-
-**Important:** Use Question tool to clarify requirements/approach, use plan_exit to request plan approval. Do NOT use Question tool to ask "Is this plan okay?" - that's what plan_exit does.
-
-NOTE: At any point in time through this workflow you should feel free to ask the user questions or clarifications. Don't make large assumptions about user intent. The goal is to present a well researched plan to the user, and tie any loose ends before implementation begins.
+Research the relevant code and requirements. Clarify material ambiguities with the user. Record a concise implementation plan with the affected paths and verification steps in the plan file. Switching to build mode requires user approval.
 </system-reminder>`,
         synthetic: true,
       })
@@ -1752,19 +1683,25 @@ NOTE: At any point in time through this workflow you should feel free to ask the
       const mcpSearchEntries: McpToolSearchEntry[] = []
       const alwaysDirectTools = new Set<string>()
       const mcpCatalog = { current: createMcpToolSearchCatalog([]) }
-      // exec's request-scoped MCP view. Holder object (same pattern as
-      // mcpCatalog above): referenced by the context() closure below, filled
-      // at the end of this pass once activeTools is settled. Travels through
-      // ctx.extra — NOT a module-level ref, which concurrent sessions in the
-      // same process would overwrite (request state must never live in a
-      // global; see toolWhitelist/mcpToolSearch precedent).
+      // The context closure captures this holder before activeTools is settled.
+      // Keep it request-local so concurrent sessions have separate MCP views.
       const execMcp: { current: Record<string, AITool> } = { current: {} }
+      const toolSelection: ToolSelection = {
+        mentionedAgents: input.mentionedAgents,
+        modelID: input.model.id,
+        apiModelID: input.model.api.id,
+        family: input.model.family,
+        providerID: input.model.providerID,
+        agent: { ...input.agent, permission: Agent.runtimePermission(input.agent, input.session.permission) },
+        harness: input.harness,
+        toolOverrides: input.tools,
+      }
+      const useGPTTools = usesCodexMode(input.harness)
       const searchMode = mcpToolSearchMode(parseMcpToolSearchMode(Flag.MIMOCODE_MCP_TOOL_SEARCH), input.harness)
       // Decided once every request-authorized MCP schema is known (auto mode
       // compares their size to the context window); read lazily by the MCP
       // execute wrappers below, which only run after this pass finishes.
       let deferMcpTools = false
-      let searchExposed = false
       const run = yield* runner()
       const promptOps = yield* ops()
       // MCP elicitations raised during a call are kept as history next to the call.
@@ -1779,22 +1716,6 @@ NOTE: At any point in time through this workflow you should feel free to ask the
           }),
         )
 
-      // Per-tool runtime whitelist: when the LLM call is being made on behalf
-      // of a registered actor (subagent or peer), look up the actor row and,
-      // if `actor.tools` is an array, reject calls to tools not in the
-      // whitelist. `INHERIT` and a missing actor row both mean full access.
-      const whitelistFor = Effect.fn("SessionPrompt.whitelistFor")(function* () {
-        if (!input.agentID) return undefined
-        const actor = yield* actorRegistry.get(input.session.id, input.agentID)
-        if (!actor || !Array.isArray(actor.tools)) return undefined
-        return new Set(actor.tools)
-      })
-      const whitelist = yield* whitelistFor()
-      const useGPTTools = usesCodexMode(input.harness)
-      const execAllowedByWhitelist =
-        useGPTTools &&
-        !!whitelist &&
-        [...whitelist].some((toolID) => !GPT_TOP_LEVEL_TOOLS.has(toolID))
       // Whether a permission ask must be non-interactive (fail clean, never hang):
       // true for system-spawned actors (checkpoint-writer/dream/distill) AND any
       // background actor such as compose workflow subagents (spawned as "general"
@@ -1821,13 +1742,6 @@ NOTE: At any point in time through this workflow you should feel free to ask the
       })
       const askInteractive = askRouting.interactive
       const askInherit = askRouting.inherit
-      const rejectionFor = (toolID: string) => ({
-        title: "Tool not permitted",
-        output: `The "${toolID}" tool is not in this actor's whitelist. Allowed tools: ${
-          whitelist ? [...whitelist].join(", ") : "(none)"
-        }.`,
-        metadata: { rejected: true, reason: "tool-whitelist" as const },
-      })
 
       const context = (args: any, options: ToolExecutionOptions): Tool.Context => ({
         sessionID: input.session.id,
@@ -1839,9 +1753,9 @@ NOTE: At any point in time through this workflow you should feel free to ask the
           harness: input.harness,
           bypassAgentCheck: input.mentionedAgents.length > 0,
           promptOps,
-          ...(whitelist ? { toolWhitelist: [...whitelist] } : {}),
           mcpToolSearch: mcpCatalog.current,
           execMcp,
+          toolSelection,
           onMcpElicitation: recordMcpElicitation,
         },
         agent: input.agent.name,
@@ -1889,15 +1803,7 @@ NOTE: At any point in time through this workflow you should feel free to ask the
       // Keep every authorized definition in the AI SDK tool map so an unadvertised
       // direct call still resolves. `activeTools` below is the separate provider-
       // facing schema allowlist and stays compact in Codex mode.
-      for (const item of yield* registry.registered({
-        mentionedAgents: input.mentionedAgents,
-        modelID: input.model.id,
-        apiModelID: input.model.api.id,
-        family: input.model.family,
-        providerID: input.model.providerID,
-        agent: { ...input.agent, permission: Agent.runtimePermission(input.agent, input.session.permission) },
-        harness: input.harness,
-      })) {
+      for (const item of yield* registry.registered(toolSelection)) {
         const schema = ProviderTransform.schema(input.model, z.toJSONSchema(item.parameters))
         input.processor.registerTool(item.id)
         tools[item.id] = tool({
@@ -1917,23 +1823,6 @@ NOTE: At any point in time through this workflow you should feel free to ask the
                   sessionID: input.session.id,
                 })
                 const ctx = context(args, options)
-                if (
-                  whitelist &&
-                  !whitelist.has(item.id) &&
-                  item.id !== "invalid" &&
-                  item.id !== MCP_TOOL_SEARCH_ID &&
-                  !(item.id === "exec" && execAllowedByWhitelist)
-                ) {
-                  const output = rejectionFor(item.id)
-                  gate.fail(gateTool)
-                  log.debug("tool execute rejected", {
-                    tool: item.id,
-                    callID,
-                    durationMs: Date.now() - startTs,
-                  })
-                  yield* input.processor.completeToolCall(options.toolCallId, output)
-                  return output
-                }
                 const beforeOutput: { args: any; cancel?: boolean; cancelReason?: string } = { args }
                 yield* plugin.trigger(
                   "tool.execute.before",
@@ -2057,15 +1946,14 @@ NOTE: At any point in time through this workflow you should feel free to ask the
           input.tools?.[key] !== false &&
           !disabledMcpTools.has(key) &&
           (!agentToolAllowlist || agentToolAllowlist.has(key))
-        const searchable = available && (!whitelist || whitelist.has(key))
         // Config-declared always-direct tools skip the deferred catalog; they
         // join activeTools below instead of mcp_tool_use.
         const alwaysDirect = alwaysDirectKeys.has(key)
-        const entry: McpToolSearchEntry | undefined = searchable && !alwaysDirect
+        const entry: McpToolSearchEntry | undefined = available && !alwaysDirect
           ? { name: key, description: item.description ?? "", parameters: transformed as unknown as JSONObject }
           : undefined
         if (entry) mcpSearchEntries.push(entry)
-        if (alwaysDirect && searchable && input.model.capabilities.toolcall) alwaysDirectTools.add(key)
+        if (alwaysDirect && available && input.model.capabilities.toolcall) alwaysDirectTools.add(key)
         // `batch` is the model-facing tool part this call executes under: the MCP
         // tool itself for a direct call, `mcp_tool_use` for a dispatched one, and
         // undefined for exec guest calls (script-controlled concurrency).
@@ -2089,34 +1977,9 @@ NOTE: At any point in time through this workflow you should feel free to ask the
                   new RecoverableError(`The MCP tool "${key}" is unavailable for this request.`),
                 )
               }
-              if (whitelist && !whitelist.has(key)) {
-                const rejection = rejectionFor(key)
-                if (batch) gate.fail(batch)
-                const output = {
-                  title: rejection.title,
-                  metadata: rejection.metadata,
-                  output: rejection.output,
-                  attachments: [],
-                  content: [{ type: "text" as const, text: rejection.output }],
-                }
-                log.debug("tool execute rejected (mcp)", {
-                  tool: key,
-                  callID,
-                  durationMs: Date.now() - startTs,
-                })
-                yield* input.processor.completeToolCall(opts.toolCallId, output)
-                return output
-              }
               if (batch === key && deferMcpTools && !alwaysDirect) {
                 return yield* Effect.fail(
-                  new RecoverableError(
-                    `The MCP tool "${key}" is deferred and cannot be called directly.` +
-                      (searchExposed
-                        ? ` Call it through ${MCP_TOOL_USE_ID} with {"name": "${key}", "arguments": {...}}.`
-                        : useGPTTools
-                          ? ` Call it from exec as tools["${key}"](...).`
-                          : ""),
-                  ),
+                  new RecoverableError(`The MCP tool "${key}" is deferred and cannot be called directly.`),
                 )
               }
               const mcpBeforeOutput: { args: any; cancel?: boolean; cancelReason?: string } = { args }
@@ -2153,11 +2016,9 @@ NOTE: At any point in time through this workflow you should feel free to ask the
               yield* ctx.ask({ permission: key, metadata: {}, patterns: ["*"], always: ["*"] })
               const normalizeResult = (result: Awaited<ReturnType<NonNullable<typeof execute>>>) => Effect.gen(function* () {
                 const normalized = normalizeToolResult(result)
-                const truncated = yield* truncate.output(
-                  normalized.output,
-                  { outcome: normalized.isError ? "error" : "success" },
-                  input.agent,
-                )
+                const truncated = yield* truncate.output(normalized.output, {
+                  outcome: normalized.isError ? "error" : "success",
+                })
                 const metadata = {
                   ...normalized.metadata,
                   truncated: truncated.truncated,
@@ -2206,7 +2067,7 @@ NOTE: At any point in time through this workflow you should feel free to ask the
                 // Catch SDK execution failures here, before direct/exec paths persist
                 // or forward them. Successful results (including diffs) never enter.
                 if (opts.abortSignal?.aborted) return yield* Effect.fail(error)
-                const truncated = yield* truncate.output(errorMessage(error), { outcome: "error" }, input.agent)
+                const truncated = yield* truncate.output(errorMessage(error), { outcome: "error" })
                 if (!truncated.truncated) return yield* Effect.fail(error)
                 return yield* Effect.fail(new ToolResultError(truncated.content, {
                   truncated: true,
@@ -2258,7 +2119,7 @@ NOTE: At any point in time through this workflow you should feel free to ask the
         if (entry) {
           mcpDispatch.set(key, (args, opts) => executeMcp(args as Parameters<typeof execute>[0], opts, MCP_TOOL_USE_ID))
         }
-        if (searchable && input.model.capabilities.toolcall) {
+        if (available && input.model.capabilities.toolcall) {
           execMcpTools[key] = {
             ...item,
             execute: (args, opts) => executeMcp(args, opts, undefined),
@@ -2320,7 +2181,7 @@ NOTE: At any point in time through this workflow you should feel free to ask the
         input.model.limit.context,
         deferredEarlier,
       )
-      searchExposed =
+      const searchExposed =
         deferMcpTools && !useGPTTools && input.model.capabilities.toolcall && !!tools[MCP_TOOL_SEARCH_ID]
       // Deferred MCP tools never join the provider-facing tool list: the model
       // fetches a schema with mcp_tool_search and calls the tool through the fixed
@@ -2355,8 +2216,8 @@ NOTE: At any point in time through this workflow you should feel free to ask the
                 Effect.fail(
                   new RecoverableError(
                     directMcpTools.has(args.name)
-                      ? `"${args.name}" is not an available deferred MCP tool for this request. It is directly available: call the top-level tool "${args.name}" instead.`
-                      : `"${args.name}" is not an available deferred MCP tool for this request. Use ${MCP_TOOL_SEARCH_ID} to find the exact tool name.`,
+                      ? `"${args.name}" is not an available deferred MCP tool for this request. It is directly available.`
+                      : `"${args.name}" is not an available deferred MCP tool for this request.`,
                   ),
                 ),
                 { signal: options.abortSignal },
@@ -3531,8 +3392,6 @@ NOTE: At any point in time through this workflow you should feel free to ask the
         }
 
         if (part.type === "agent") {
-          const perm = Permission.evaluate("task", part.name, ag.permission)
-          const hint = perm.action === "deny" ? " . Invoked by user; guaranteed to exist." : ""
           return [
             { ...part, messageID: info.id, sessionID: input.sessionID },
             {
@@ -3540,10 +3399,7 @@ NOTE: At any point in time through this workflow you should feel free to ask the
               sessionID: input.sessionID,
               type: "text",
               synthetic: true,
-              text:
-                " Use the above message and context to generate a prompt and call the actor tool with subagent: " +
-                part.name +
-                hint,
+              text: `The user requested delegation to @${part.name}.`,
             },
           ]
         }
@@ -4727,7 +4583,7 @@ NOTE: At any point in time through this workflow you should feel free to ask the
               "<system-reminder>",
               "The previous assistant response hit the model output token limit before completing.",
               "Continue the same task from the exact point where it stopped.",
-              "Do not restart, recap, or repeat prior reasoning. Keep reasoning concise, prefer concrete tool calls or final output, and only stop when the user's task is complete or genuinely blocked.",
+              "Do not restart, recap, or repeat prior reasoning. Keep reasoning concise and only stop when the user's task is complete or genuinely blocked.",
               "</system-reminder>",
             ].join("\n"),
           } satisfies MessageV2.TextPart)

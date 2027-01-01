@@ -90,7 +90,7 @@ export function renderTailDigest(tail: readonly WithParts[]): string {
   return [
     "# Recent activity",
     "",
-    ...(interrupted ? ["(tool loop interrupted by rebuild — re-run any tools you still need)", ""] : []),
+    ...(interrupted ? ["(tool loop interrupted by rebuild)", ""] : []),
     ...lines,
   ].join("\n")
 }

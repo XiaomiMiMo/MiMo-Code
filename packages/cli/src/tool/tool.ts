@@ -5,7 +5,7 @@ import type { Permission } from "../permission"
 import type { SessionID, MessageID } from "../session/schema"
 import * as Truncate from "./truncate"
 import { RecoverableError } from "./recoverable"
-import { Agent } from "@/agent/agent"
+import type { Agent } from "@/agent/agent"
 
 export function mentionedAgents(messages: MessageV2.WithParts[]) {
   const user = messages.findLast((message) => message.info.role === "user")
@@ -99,7 +99,6 @@ function wrap<Parameters extends z.ZodType, Result extends Metadata>(
   id: string,
   init: Init<Parameters, Result>,
   truncate: Truncate.Interface,
-  agents: Agent.Interface,
 ) {
   return () =>
     Effect.gen(function* () {
@@ -129,8 +128,7 @@ function wrap<Parameters extends z.ZodType, Result extends Metadata>(
           if (result.metadata.truncated !== undefined) {
             return result
           }
-          const agent = yield* agents.get(ctx.agent)
-          const truncated = yield* truncate.output(result.output, {}, agent)
+          const truncated = yield* truncate.output(result.output)
           return {
             ...result,
             output: truncated.content,
@@ -149,13 +147,12 @@ function wrap<Parameters extends z.ZodType, Result extends Metadata>(
 export function define<Parameters extends z.ZodType, Result extends Metadata, R, ID extends string = string>(
   id: ID,
   init: Effect.Effect<Init<Parameters, Result>, never, R>,
-): Effect.Effect<Info<Parameters, Result>, never, R | Truncate.Service | Agent.Service> & { id: ID } {
+): Effect.Effect<Info<Parameters, Result>, never, R | Truncate.Service> & { id: ID } {
   return Object.assign(
     Effect.gen(function* () {
       const resolved = yield* init
       const truncate = yield* Truncate.Service
-      const agents = yield* Agent.Service
-      return { id, init: wrap(id, resolved, truncate, agents) }
+      return { id, init: wrap(id, resolved, truncate) }
     }),
     { id },
   )

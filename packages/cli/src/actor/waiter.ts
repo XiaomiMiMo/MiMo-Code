@@ -47,9 +47,9 @@ export interface WaitResult {
 
 export const DEFAULT_TIMEOUT_MS = 600_000
 export const WAIT_INTERRUPTED_HINT =
-  "A user message arrived while you were waiting. Stop calling tools and address the user. The subagent keeps running and will notify when done — do not wait again immediately."
+  "A user message interrupted the wait. The subagent keeps running and will notify when done."
 export const WAIT_TIMEOUT_HINT =
-  "This wait timed out; this does not mean the actor stopped. Do not blindly repeat waits. Use actor status to check executionState, turnCount, and lastTurnTime, but activity alone is not proof of progress. Inspect available tool results and concrete outputs; if evidence is insufficient, use actor send to request concrete progress, partial results, and a focused wrap-up. If necessary, use actor cancel, then actor status to confirm execution has exited. Do not infer failure from elapsed time alone."
+  "The wait timed out. The actor may still be running. Elapsed time and activity alone do not establish progress or failure."
 
 // Persistent actors stay idle without a lastOutcome before their first turn
 // runs. We only resolve wait once they've completed at least one turn AND

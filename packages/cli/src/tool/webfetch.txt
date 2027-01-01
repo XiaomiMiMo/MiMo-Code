@@ -1,2 +1,2 @@
-Fetch a complete HTTP or HTTPS URL using its specified scheme. Prefer a more targeted tool when available.
+Fetch a complete HTTP or HTTPS URL using its specified scheme.
 Responses over 5 MiB are rejected. The timeout includes the download (seconds, default 30, max 120).

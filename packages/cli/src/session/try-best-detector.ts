@@ -42,7 +42,7 @@ type Action = {
   progress: boolean
 }
 
-const EDIT_TOOLS = new Set(["edit", "write", "apply_patch", "multiedit", "notebook_edit", "str_replace"])
+const EDIT_TOOLS = new Set(["edit", "write", "apply_patch", "notebook_edit", "str_replace"])
 const VERIFY_COMMAND =
   /(?:^|[;&|]\s*|\s)(?:bun\s+(?:test|typecheck|run\s+(?:test|typecheck|lint|build))|npm\s+(?:test|run\s+(?:test|typecheck|lint|build))|pnpm\s+(?:test|run\s+(?:test|typecheck|lint|build))|yarn\s+(?:test|run\s+(?:test|typecheck|lint|build))|pytest\b|python(?:3)?\s+-m\s+pytest\b|cargo\s+(?:test|check|clippy|build)\b|go\s+test\b|make\s+(?:test|check|lint|build)\b|tsc\b)/i
 
@@ -69,14 +69,6 @@ function editRecords(part: MessageV2.ToolPart): { path: string; diff: string }[]
       const diff = text(value.patch)
       return filePath && diff ? [{ path: filePath, diff }] : []
     })
-  }
-  if (part.tool === "multiedit" && Array.isArray(meta.results)) {
-    const filePath = inputPath(part)
-    if (!filePath) return []
-    const diff = meta.results
-      .flatMap((value) => (isRecord(value) && typeof value.diff === "string" ? [value.diff] : []))
-      .join("\n")
-    return diff ? [{ path: filePath, diff }] : []
   }
   const filePath =
     inputPath(part) ?? text(meta.filepath) ?? (isRecord(meta.filediff) ? text(meta.filediff.file) : undefined)

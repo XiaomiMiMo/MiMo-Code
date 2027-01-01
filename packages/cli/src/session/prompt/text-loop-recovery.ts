@@ -21,7 +21,6 @@ export const RECOVERY_PROMPT_MILD = `<system-reminder>
 LOOP DETECTED: Your last several outputs were identical. You are stuck in a repetitive pattern.
 
 STOP what you are doing and take a DIFFERENT approach:
-- If you were about to call a tool, try a different tool or different arguments
 - If you were planning an action, reconsider and pick an alternative strategy
 - If you are blocked, explain what's blocking you and ask the user for help
 

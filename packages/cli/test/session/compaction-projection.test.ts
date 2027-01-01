@@ -135,14 +135,14 @@ describe("compaction projection", () => {
     expect(shrunk.type).toBe("tool")
     if (shrunk.type !== "tool" || shrunk.state.status !== "completed") return
     expect(shrunk.state.output).toContain("Tool result omitted during compaction: 10000 tokens")
-    expect(shrunk.state.output).toContain('Re-run "read"')
+    expect(shrunk.state.output).not.toContain("Re-run")
     expect(shrunk.state.metadata.compaction_tail_shrunk_tokens).toBe(10_000)
   })
 
-  test("summary wrapper records trigger, history retrieval guidance, and tail presence without an unreadable transcript path", () => {
+  test("summary wrapper records trigger and tail without recommending a retrieval tool", () => {
     const message = buildSummaryMessage("## Goal\nShip it", "provider-overflow", true)
     expect(message).toContain('trigger="provider-overflow"')
-    expect(message).toContain("`history` tool")
+    expect(message).not.toContain("`history` tool")
     expect(message).toContain("Complete API rounds")
     expect(message).toContain("## Goal")
     expect(message).not.toContain("transcript-path")

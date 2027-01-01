@@ -176,9 +176,7 @@ describe("tool.read_image vision harness", () => {
       expect(result.attachments).toBeUndefined()
       expect(result.output).toContain("no vision support")
       expect(result.output).not.toContain(nonVisionRef)
-      expect(result.output).toContain("actor models --vision")
-      expect(result.output).toContain("switch to a model that supports image input or delegate to a vision-capable subagent")
-      expect(result.output).toContain("Use OCR if you only need the text")
+      expect(result.output).not.toMatch(/actor models|delegate|OCR|hexdump/)
       expect(result.output).not.toContain("--model ")
     }),
   )

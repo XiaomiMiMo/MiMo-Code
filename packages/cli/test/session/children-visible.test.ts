@@ -43,7 +43,6 @@ describe("session.children visible filter", () => {
           contextWatermark: undefined,
           background: false,
           lifecycle: "persistent",
-          tools: undefined,
         })
 
         // 2. Subagent host child (e.g. checkpoint-writer / ask fork / workflow agent).
@@ -58,7 +57,6 @@ describe("session.children visible filter", () => {
           contextWatermark: undefined,
           background: true,
           lifecycle: "ephemeral",
-          tools: undefined,
         })
 
         // 3. Orphan child: no actor row at all.

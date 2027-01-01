@@ -35,7 +35,7 @@ source: https://github.com/XiaomiMiMo/MiMo-Code/pull/2390
 1. Models increasingly inspect files via bash (`cat` / `sed` / `python`), which never records a `read` tool part, so the subsequent `edit` fails with a recoverable error and burns a turn.
 2. Agents that read a path in the main worktree and then edit the same logical file inside their own worktree hit a path mismatch — `canon()` compares absolute paths, so the gate rejects a legitimate edit.
 3. Compaction / history loss can drop the original `read` parts, re-triggering the gate on a file the model has already seen.
-4. Self-authored files never count as read. `assertFileRead` only accepts completed `tool === "read"` parts; neither `write` nor `edit` (including `old_string=""` create) synthesizes a read-state entry. So `write` then `edit`, or multiedit's create-then-patch sequence on the same path, still trips the gate on the second step — even though the model just produced that content.
+4. Self-authored files never count as read. `assertFileRead` only accepts completed `tool === "read"` parts; neither `write` nor `edit` (including `old_string=""` create) synthesizes a read-state entry. So `write` then `edit` still trips the gate on the second step — even though the model just produced that content.
 
 The gate does not protect file integrity: `edit` still loads current disk contents and exact-matches `old_string` before writing. `write` documents the same rule but never enforces it; `apply_patch` has no gate. The hard check is inconsistent, easy to bypass via bash, and hostile to worktree workflows.
 

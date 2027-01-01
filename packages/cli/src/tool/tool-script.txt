@@ -2,51 +2,12 @@ Execute JavaScript to orchestrate the available tools.
 
 For a custom tool, supply raw source only. For a JSON function tool, pass `{"code":"<source>"}`. Never put the envelope or Markdown fences inside the source.
 
-Write the body of an async function. The global `tools` object exposes every tool available to this execution, and each method returns a promise:
+Scripts run as async function bodies. The sandbox provides JavaScript built-ins, `tools`, `ALL_TOOLS`, `files` and `console`. Node modules, import, require, process, fetch and timers are unavailable.
 
-```ts
-const results = await Promise.all(urls.map((url) => tools.webfetch({ url, format: "markdown" })))
-return results.map((result) => result.output)
-```
-
-Use `exec` for every tool declared below, including one small call. JavaScript can also batch multiple independent calls, programmatically transform their results, or keep large intermediate outputs out of the conversation. Run independent calls with `Promise.all` or `Promise.allSettled`, but keep dependent operations sequential.
-
-MCP tools inside `exec` are called through the same global `tools` object as built-in tools. MCP catalog names are opaque: they may use underscores, hyphens, or a server-specific prefix, and are not guaranteed to start with `mcp__`. Use the exact `name` from `ALL_TOOLS` and bracket notation:
-
-```ts
-const name = "github-get_issue"
-const result = await tools[name]({
-  owner: "openai",
-  repo: "codex",
-  issue_number: 123,
-})
-return result.structured ?? result.output
-```
-
-If the exact MCP name is unknown, inspect the read-only `ALL_TOOLS` catalog and dynamically call the matching name:
-
-```ts
-const tool = ALL_TOOLS.find(
-  ({ name, description }) => `${name} ${description}`.toLowerCase().includes("stock"),
-)
-if (!tool) return "No matching MCP tool"
-const result = await tools[tool.name]({ query: "latest stock market data" })
-return result.structured ?? result.output
-```
-
-The script environment provides JavaScript built-ins plus `tools`, `files`, and `console`. It does not provide Node.js modules, `import`, `require`, `process`, `fetch`, or timers. Use the available tools for external operations.
-
-- Call built-in tools, and other tool IDs that are valid JavaScript identifiers, with `await tools.name(input)`.
-- Search `ALL_TOOLS` names and descriptions for the capability you need, then call the exact catalog name with `await tools[name](input)`; the same permission checks as direct calls apply. Do not infer availability or MCP status from a name prefix.
-- Use `await tools.exec_command({ cmd, yield_time_ms?, max_output_tokens? })` for shell commands. Both limits default to 10000. The command is terminated on timeout.
-- MCP results carry parsed `structuredContent` in the `structured` field when the server provides it.
-- Use `Promise.all` or `Promise.allSettled` only for independent calls; at most 8 run concurrently.
-- Return a small JSON-serializable aggregate. Circular values, BigInt, and throwing getters fail execution.
-- Use `console.log` only for debugging; logs are included in the result.
-- Tool permissions are enforced for every nested call.
-- State does not persist between executions. For temporary cross-execution data, use `files.writeText` and `files.readText` under the OS temp directory.
-- `tools.bash(...)` remains accepted for backward compatibility, but `exec_command` is the code-mode interface exposed in the declarations and `ALL_TOOLS` catalog.
-- Declared conversation-control tools such as `question` and `skill` are available through the same `tools` object. Recursive `session` and `workflow` orchestration are excluded.
+- `ALL_TOOLS` lists available names and descriptions. `await tools[name](input)` takes the exact catalog name, including punctuation. Each call is permission-checked. Up to 8 calls run concurrently.
+- MCP responses may include parsed structured content in `structured`.
+- The return value must be JSON-serializable. Logs are included in the result.
+- Each execution starts with fresh state. File writes are confined to the OS temp directory.
 
 By default an execution may make 50 tool calls and use 60000 milliseconds of active compute. Only the JSON function tool accepts `max_tool_calls` and `timeout`. These inputs can raise those limits to 500 calls and 600000 milliseconds. `timeout` is always measured in milliseconds. Time waiting for nested tools does not count toward active compute.
 

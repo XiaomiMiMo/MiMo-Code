@@ -71,7 +71,8 @@ describe("ActorRegistry.renderForAgent", () => {
       )
 
       expect(result).toContain("## Active Actors")
-      expect(result).toContain("Interact via the `actor` tool")
+      expect(result).toContain("1 background actor(s) registered.")
+      expect(result).not.toContain("`actor` tool")
       expect(result).toContain(`actor_id: ${actorId}`)
       expect(result).not.toContain("## Active Background Tasks")
       expect(result).not.toContain("task_id:")

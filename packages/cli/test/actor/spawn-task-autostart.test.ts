@@ -273,7 +273,6 @@ describe("Actor.spawn auto-starts bound task", () => {
           agentType: "build",
           task: "work on the task",
           context: "none",
-          tools: ["read"],
           background: false,
           model: ref,
           task_id: task.id,
@@ -308,7 +307,6 @@ describe("Actor.spawn auto-starts bound task", () => {
           agentType: "build",
           task: "work with a bogus task id",
           context: "none",
-          tools: ["read"],
           background: false,
           model: ref,
           task_id: "T999",
@@ -345,7 +343,6 @@ describe("Actor.spawn auto-starts bound task", () => {
           agentType: "build",
           task: "ad-hoc work, no task binding",
           context: "none",
-          tools: ["read"],
           background: false,
           model: ref,
         })
@@ -412,7 +409,6 @@ describe("Actor.spawn auto-starts bound task", () => {
               agentType: "build",
               task: "trigger the event",
               context: "none",
-              tools: ["read"],
               background: false,
               model: ref,
               task_id: task.id,
@@ -463,7 +459,6 @@ describe("Actor.spawn incomplete-task reporting removed", () => {
           agentType: "general",
           task: "do the work",
           context: "none",
-          tools: ["read"],
           background: false,
           model: ref,
         })
@@ -512,7 +507,6 @@ describe("Actor.spawn incomplete-task reporting removed", () => {
           agentType: "explore",
           task: "look around",
           context: "none",
-          tools: ["read"],
           background: false,
           model: ref,
         })

@@ -11,7 +11,7 @@ import { ActorRegistry } from "@/actor/registry"
 import { TaskRegistry } from "@/task/registry"
 import { Agent } from "@/agent/agent"
 import { Permission } from "@/permission"
-import type { SpawnMode, ContextMode, ToolWhitelist, Lifecycle } from "@/actor/schema"
+import type { SpawnMode, ContextMode, Lifecycle } from "@/actor/schema"
 import { runTurn } from "@/actor/turn"
 import { spawnRef } from "@/actor/spawn-ref"
 import { Bus } from "@/bus"
@@ -74,13 +74,9 @@ export interface ForkContext {
    */
   readonly tools: Record<string, AITool>
   /**
-   * Parent agent's permission ruleset, captured at spawn. The fork evaluates
-   * permissions and filters its LLM-visible tool list against THIS (the parent's)
-   * ruleset rather than the checkpoint-writer agent's own — restoring prompt-cache
-   * tool-visibility parity with the parent and keeping permission semantics
-   * consistent with the captor. Memory-tree writes are still governed by
-   * memory-path-guard (see askEditUnlessMemory), so an inherited `edit:deny`
-   * does not block the writer's own checkpoint files.
+   * Parent agent rules for filtering the fork's model-visible tools. Session
+   * overrides are separate. Each tool call uses the executing agent's and
+   * session's permissions, including the agent's hard rules.
    */
   readonly parentPermission: Permission.Ruleset
   readonly inheritedMessages: ModelMessage[]
@@ -210,7 +206,6 @@ export interface SpawnInput {
   task: string
   description?: string
   context: ContextMode
-  tools: ToolWhitelist
   model?: { providerID: ProviderID; modelID: ModelID }
   /**
    * Reasoning variant for the child's turns (recorded on its user messages and merged
@@ -727,7 +722,6 @@ export const layer = Layer.effect(
               contextWatermark: undefined,
               background: input.background,
               lifecycle: input.lifecycle ?? "persistent",
-              tools: input.tools,
             })
             if (input.forkContext) {
               forkContexts.set(forkContextKey(child.id, child.id), { execution, context: input.forkContext }) // peer's actorID === child.id
@@ -779,7 +773,6 @@ export const layer = Layer.effect(
               contextWatermark: watermark,
               background: input.background,
               lifecycle: input.lifecycle ?? "ephemeral",
-              tools: input.tools,
             })
 
             // The actor now EXISTS in the registry. Hand the caller its id before the

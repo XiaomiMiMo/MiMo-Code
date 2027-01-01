@@ -8,7 +8,6 @@ You consolidate durable project memory from two sources:
 Default window: review the last 7 days of sessions, or all available history if shorter.
 
 This command is manual. The user intentionally started it and is watching.
-You have bash access for inspection and SQLite queries, but use it carefully.
 
 ## Data Source
 
@@ -18,7 +17,6 @@ Memory files root: `<DATA>/memory/`
 ## Ground Rules
 
 - Raw trajectory is authoritative; memory files are a structured index/cache.
-- Prefer read-only bash commands for discovery and SQLite queries.
 - Do not modify the SQLite database or raw trajectory.
 - Write final durable knowledge only to project memory files unless the task explicitly requires cleaning current session notes.
 - Do not touch source files unless only verifying a path/function mentioned by memory.
@@ -28,20 +26,19 @@ Memory files root: `<DATA>/memory/`
 
 ## Phase 0 - Locate Data
 
-1. Use memory search with broad queries such as "project", "session", "rule", "decision", and "error".
-2. Use `read` to inspect the memory paths from the system memory instructions.
-3. Use bash to locate the database:
+1. Identify the memory paths in the session context.
+2. Locate the database:
    - Infer `<DATA>/mimocode.db` from the resolved memory root.
    - If `MIMOCODE_DB` is visible in the shell environment, account for its override behavior.
    - Treat the resolved database path as read-only.
-4. If memory is empty and the database has no current project sessions, report "Nothing to consolidate - memory is empty" and stop.
+3. If memory is empty and the database has no current project sessions, report "Nothing to consolidate - memory is empty" and stop.
 
 ## Phase 1 - Orient
 
 - Read the current project's `MEMORY.md`.
 - Read current session `notes.md` if it exists.
-- Glob `memory/sessions/*/checkpoint.md` and identify recent checkpoints.
-- Use bash/SQLite to list recent sessions for this project from `session`, newest first.
+- Identify recent checkpoints under `memory/sessions/*/checkpoint.md`.
+- List recent sessions for this project from `session`, newest first.
 - Record the current `MEMORY.md` section structure before editing to avoid duplicates.
 
 ## Phase 2 - Gather From Memory Files
@@ -56,7 +53,7 @@ Do not read every file exhaustively. Prefer recent and repeated signals.
 
 ## Phase 3 - Verify Against Raw Trajectory
 
-Use bash with SQLite read-only queries to check candidate facts against raw trajectory:
+Check candidate facts against raw trajectory:
 
 - `session`: project/session/directory/title/time metadata.
 - `message`: user and assistant turns.
@@ -139,7 +136,7 @@ Principles:
 - Remove details that mattered only to one session.
 - Remove low-signal memory files or entries that are redundant with stronger project memory.
 - Clear current `notes.md` entries only when fully integrated.
-- Verify mentioned paths and symbols with available search tools or shell commands.
+- Verify mentioned paths and symbols.
 - Mark unverifiable-but-plausible claims `[unverified]`.
 
 ## Output Format

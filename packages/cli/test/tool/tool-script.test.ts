@@ -115,7 +115,6 @@ async function runToolScript(
     ask?: () => Effect.Effect<void>
     maxToolCalls?: number
     timeoutMs?: number
-    toolWhitelist?: string[]
     mcp?: Record<string, any>
     onMetadata?: (metadata: Record<string, unknown>) => void
   },
@@ -145,7 +144,6 @@ async function runToolScript(
               abort: abort ?? new AbortController().signal,
               callID: "call_test",
               extra: {
-                ...(opts?.toolWhitelist ? { toolWhitelist: opts.toolWhitelist } : {}),
                 ...(opts?.mcp ? { execMcp: { current: opts.mcp } } : {}),
               },
               messages: [],
@@ -173,19 +171,6 @@ describe("exec", () => {
     expect(parsed.timeout).toBe(120_000)
     expect(def.description).toContain("`timeout` is always measured in milliseconds")
     expect(def.description).toContain("600000 milliseconds")
-  })
-
-  test("cannot call tools outside the actor runtime whitelist", async () => {
-    const result = await runToolScript(
-      `return await tools.echo({ value: "blocked" })`,
-      [fakeDef("echo", async () => "unexpected")],
-      undefined,
-      { toolWhitelist: ["exec"] },
-    )
-
-    expect(result.metadata.status).toBe("code_error")
-    expect(result.output).toContain("echo")
-    expect(result.output).not.toContain("unexpected")
   })
 
   test("executes code, calls tools, returns aggregated result", async () => {
@@ -586,16 +571,16 @@ return r.output;`,
 
   test("internal tools are excluded while Codex control-flow tools remain dispatchable", async () => {
     const defs = [
-      fakeDef("task", async () => "task ran"),
+      fakeDef("actor", async () => "actor ran"),
       fakeDef("mcp_tool_search", async () => "should never run"),
     ]
     const result = await runToolScript(
-      `const task = await tools.task({});
+      `const actor = await tools.actor({});
        const listed = ALL_TOOLS.some((tool) => tool.name === "mcp_tool_search");
-       try { await tools.mcp_tool_search({ query: "docs" }) } catch (e) { return { task: task.output, listed, error: e.message } }`,
+       try { await tools.mcp_tool_search({ query: "docs" }) } catch (e) { return { actor: actor.output, listed, error: e.message } }`,
       defs,
     )
-    expect(result.output).toContain('"task": "task ran"')
+    expect(result.output).toContain('"actor": "actor ran"')
     expect(result.output).toContain('"listed": false')
     expect(result.output).toContain("unknown tool: mcp_tool_search")
   })
@@ -810,7 +795,7 @@ return r.output;`,
       [],
     )
     expect(result.metadata.status).toBe("completed")
-    expect(result.output).toContain("tools.apply_patch")
+    expect(result.output).not.toContain("tools.apply_patch")
   })
 
   test("files.readText reads worktree files raw (no line numbers)", async () => {
@@ -991,7 +976,7 @@ describe("renderToolScriptDeclarations", () => {
     const defs = [
       fakeDef("read", async () => "x"),
       fakeDef("mcp_tool_search", async () => "x"),
-      fakeDef("task", async () => "x"),
+      fakeDef("actor", async () => "x"),
       fakeDef("question", async () => "x"),
     ]
     const text = renderToolScriptDeclarations(defs)
@@ -999,7 +984,7 @@ describe("renderToolScriptDeclarations", () => {
     expect(text).not.toContain("mcp_tool_search(input:")
     expect(text).toContain("name: string; description: string")
     expect(text).toContain("declare const ALL_TOOLS")
-    expect(text).toContain("task(input:")
+    expect(text).toContain("actor(input:")
     expect(text).toContain("question(input:")
     expect(text).toContain("declare const tools")
   })
@@ -1008,7 +993,7 @@ describe("renderToolScriptDeclarations", () => {
     for (const id of ["exec", "mcp_tool_search", "invalid", "session", "workflow"]) {
       expect(TOOL_SCRIPT_EXCLUDED.has(id)).toBe(true)
     }
-    for (const id of ["bash", "task", "question", "actor", "skill", "cron"]) {
+    for (const id of ["bash", "question", "actor", "skill", "cron"]) {
       expect(TOOL_SCRIPT_EXCLUDED.has(id)).toBe(false)
     }
   })
@@ -1193,19 +1178,5 @@ describe("exec MCP dispatch", () => {
     )
     expect(result.metadata.status).not.toBe("completed")
     expect(result.output).toContain("budget exceeded")
-  })
-
-  test("whitelist filters MCP tools too", async () => {
-    const mcp = {
-      srv_blocked: fakeMcpTool(async () => ({ output: "should not run", metadata: {}, attachments: [] })),
-    }
-    const result = await runToolScript(
-      `try { await tools.srv_blocked({}) } catch (e) { return "denied: " + e.message }`,
-      [],
-      undefined,
-      { mcp, toolWhitelist: ["exec"] },
-    )
-    expect(result.output).toContain("denied:")
-    expect(result.output).toContain("unknown tool")
   })
 })

@@ -15,12 +15,10 @@ function glyph(status: string) {
   return "○"
 }
 
-// One-line meta tag for an agent call's parameters: model · tools · schema ·
-// isolated · duration. Empty parts are dropped.
+// Show only the options and duration recorded for this agent call.
 function agentMeta(n: AgentNode) {
   const parts: string[] = []
   if (n.model) parts.push(n.model)
-  if (n.tools && n.tools.length) parts.push(`${n.tools.length} tools`)
   if (n.schema) parts.push("schema")
   if (n.isolation) parts.push("isolated")
   if (n.durationMs !== undefined) parts.push(`${(n.durationMs / 1000).toFixed(1)}s`)

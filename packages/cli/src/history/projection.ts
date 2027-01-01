@@ -6,7 +6,7 @@ export function projection(preview = false) {
   const field = (path: string) => {
     const value = sql`json_extract(${PartTable.data}, ${path})`
     if (!preview) return value
-    return sql`CASE WHEN length(CAST(${value} AS BLOB)) > 4000 THEN '[large field omitted; use history get part_id]' ELSE ${value} END`
+    return sql`CASE WHEN length(CAST(${value} AS BLOB)) > 4000 THEN '[large field omitted]' ELSE ${value} END`
   }
   const toolOutput = () => {
     const value = sql`json_extract(${PartTable.data}, '$.state.output')`
@@ -18,9 +18,9 @@ export function projection(preview = false) {
           WHEN ${outputPreview} IS NOT NULL AND length(CAST(${outputPreview} AS BLOB)) <= 4000 THEN ${outputPreview}
           WHEN ${outputPreview} IS NOT NULL THEN substr(${outputPreview}, 1, 1300)
         END,
-        '[large field omitted; use history get part_id]'
+        '[large field omitted]'
       )
-      WHEN length(CAST(${value} AS BLOB)) > 4000 THEN '[large field omitted; use history get part_id]'
+      WHEN length(CAST(${value} AS BLOB)) > 4000 THEN '[large field omitted]'
       ELSE ${value}
     END`
   }

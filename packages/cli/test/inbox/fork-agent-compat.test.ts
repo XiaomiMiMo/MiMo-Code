@@ -277,7 +277,6 @@ describe("Fork-agent inbox compat (Plan 4 / Task 5)", () => {
           agentType: "explore",
           task: "fork-agent compat test task",
           context: "full",
-          tools: [],
           background: true,
           model: ref,
           forkContext: fakeForkCtx,

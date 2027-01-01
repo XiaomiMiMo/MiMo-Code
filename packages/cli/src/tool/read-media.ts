@@ -26,10 +26,10 @@ import { MEDIA_TOOL_IDS, type MediaKind } from "./media-kind"
 const SAMPLE_BYTES = 4096
 
 const KINDS = {
-  image: { mimes: READ_IMAGE_MIMES, convertExt: "png", description: IMAGE_DESCRIPTION },
-  audio: { mimes: READ_AUDIO_MIMES, convertExt: "wav", description: AUDIO_DESCRIPTION },
-  video: { mimes: READ_VIDEO_MIMES, convertExt: "mp4", description: VIDEO_DESCRIPTION },
-} as const satisfies Record<MediaKind, { mimes: ReadonlySet<string>; convertExt: string; description: string }>
+  image: { mimes: READ_IMAGE_MIMES, description: IMAGE_DESCRIPTION },
+  audio: { mimes: READ_AUDIO_MIMES, description: AUDIO_DESCRIPTION },
+  video: { mimes: READ_VIDEO_MIMES, description: VIDEO_DESCRIPTION },
+} as const satisfies Record<MediaKind, { mimes: ReadonlySet<string>; description: string }>
 
 /**
  * Whether `model`, through the adapter it runs on, accepts `kind` input. An
@@ -80,17 +80,8 @@ function define<ID extends string>(id: ID, kind: MediaKind) {
 
       const unsupported = (filepath: string) => {
         const name = path.basename(filepath)
-        if (kind !== "image") {
-          return [
-            `Cannot attach ${kind} "${name}" — the current model has no ${kind} input support through its provider, so the file was not read.`,
-            `Ask the user to switch to a model with ${kind} input, or use a shell tool (e.g. ffprobe) to inspect its metadata instead.`,
-          ].join("\n")
-        }
-        return [
-          `Cannot read image "${name}" — the current model has no vision support.`,
-          `To inspect the image, switch to a model that supports image input or delegate to a vision-capable subagent if available. If the actor tool is available, find candidates with \`actor models --vision\`.`,
-          `Use OCR if you only need the text, or \`hexdump -C ${filepath}\` to inspect the raw bytes.`,
-        ].join("\n")
+        if (kind === "image") return `Cannot read image "${name}" — the current model has no vision support.`
+        return `Cannot attach ${kind} "${name}" — the current model has no ${kind} input support through its provider, so the file was not read.`
       }
 
       const run = Effect.fn(`${label}Read.execute`)(function* (params: z.infer<typeof parameters>, ctx: Tool.Context) {
@@ -131,16 +122,12 @@ function define<ID extends string>(id: ID, kind: MediaKind) {
         const sample = yield* readSample(filepath, size)
         const mime = sniffAttachmentMime(sample, AppFileSystem.mimeType(filepath))
         const name = path.basename(filepath)
-        const convert = `Convert it first (e.g. ffmpeg -i "${filepath}" /tmp/example.${spec.convertExt}) and read the converted file.`
 
         // Finite allowlist only: mime-types maps code extensions such as .ts to
         // video/mp2t, so prefix matching must not decide an attach.
         if (!spec.mimes.has(mime)) {
           return notice(
-            [
-              `Cannot attach ${kind} "${name}" (${mime}) — ${id} only accepts ${[...spec.mimes].join(", ")}, so the file was not read.`,
-              convert,
-            ].join("\n"),
+            `Cannot attach ${kind} "${name}" (${mime}) — ${id} only accepts ${[...spec.mimes].join(", ")}, so the file was not read.`,
           )
         }
 
@@ -150,10 +137,7 @@ function define<ID extends string>(id: ID, kind: MediaKind) {
         const declared = ModelCapability.modelDeclaration(model, kind)
         if (declared.mimeTypes !== "any" && !declared.mimeTypes.includes(mime)) {
           return notice(
-            [
-              `Cannot attach ${kind} "${name}" (${mime}) — the current provider only accepts ${declared.mimeTypes.join(", ")}, so the file was not read.`,
-              convert,
-            ].join("\n"),
+            `Cannot attach ${kind} "${name}" (${mime}) — the current provider only accepts ${declared.mimeTypes.join(", ")}, so the file was not read.`,
           )
         }
 

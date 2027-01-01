@@ -41,23 +41,15 @@ for (const entry of [
   ...calls.map((call) => ({ ...call, disable: undefined, prefix: false })),
   ...["1", "true"].map((disable) => ({ ...calls[1], disable, prefix: false })),
   { ...calls[1], disable: undefined, prefix: true },
-  { ...calls[1], disable: undefined, prefix: false, whitelist: true },
-  { name: "read", args: { file_path: 123 }, disable: undefined, prefix: false, whitelist: true },
-  {
-    name: "read",
-    args: { file_path: 123 },
-    disable: undefined,
-    prefix: false,
-    whitelist: true,
-    deny: true,
-  },
+  { ...calls[1], disable: undefined, prefix: false, actor: true },
+  { name: "read", args: { file_path: 123 }, disable: undefined, prefix: false, actor: true },
 ])
   it.live(
     "invalidShape" in entry
       ? `rejects ${entry.invalidShape} ${entry.name} input without aborting the session`
       : entry.disable
         ? `cascade opt-out ${entry.disable} preserves the invalid ${entry.name} result and executes the following write`
-        : `invalid ${entry.name} handles later calls${"whitelist" in entry ? " with an actor whitelist" : ""}${"deny" in entry ? " excluding read" : ""}${entry.prefix ? " and preserves earlier successful writes" : ""}`,
+        : `invalid ${entry.name} handles later calls${"actor" in entry ? " for a peer actor" : ""}${entry.prefix ? " and preserves earlier successful writes" : ""}`,
     () =>
       Effect.gen(function* () {
         const previous = {
@@ -103,30 +95,29 @@ for (const entry of [
               const sessions = yield* Session.Service
               const prompt = yield* SessionPrompt.Service
               const session = yield* sessions.create({ title: "Invalid tool cascade" })
-              if ("whitelist" in entry) {
+              if ("actor" in entry) {
                 const registry = yield* ActorRegistry.Service
                 yield* registry.register({
                   sessionID: session.id,
                   actorID: "test-actor",
                   mode: "peer",
                   agent: "build",
-                  description: "Whitelisted actor",
+                  description: "Peer actor",
                   contextMode: "none",
-                  tools: "deny" in entry ? ["write"] : ["read", "write"],
                   background: false,
                   lifecycle: "persistent",
                 })
               }
               const result = yield* prompt.prompt({
                 sessionID: session.id,
-                agentID: "whitelist" in entry ? "test-actor" : undefined,
+                agentID: "actor" in entry ? "test-actor" : undefined,
                 agent: "build",
                 harness: "default",
                 parts: [{ type: "text", text: "Run the requested tools and recover from errors" }],
               })
               const tools = (yield* sessions.messages({
                 sessionID: session.id,
-                agentID: "whitelist" in entry ? "test-actor" : undefined,
+                agentID: "actor" in entry ? "test-actor" : undefined,
               }))
                 .flatMap((message) => message.parts)
                 .filter((part) => part.type === "tool")
@@ -144,15 +135,10 @@ for (const entry of [
                 expect(bad.tool).toBe(entry.name === "read" ? "read" : "invalid")
                 if (entry.name !== "read") expect(bad.state.input.tool).toBe(entry.name)
               }
-              expect(bad.state.status).toBe("deny" in entry ? "completed" : "error")
-              const failure =
-                bad.state.status === "error"
-                  ? bad.state.error
-                  : bad.state.status === "completed"
-                    ? bad.state.output
-                    : ""
+              expect(bad.state.status).toBe("error")
+              const failure = bad.state.status === "error" ? bad.state.error : ""
               expect(failure).toContain(entry.name)
-              expect(failure).toMatch("deny" in entry ? /whitelist/ : /unknown|unavailable|invalid|not available/i)
+              expect(failure).toMatch(/unknown|unavailable|invalid|not available/i)
               expect(yield* Effect.promise(() => Bun.file(path.join(dir, "original-marker.txt")).exists())).toBe(false)
               expect(yield* Effect.promise(() => Bun.file(path.join(dir, "tail-marker.txt")).exists())).toBe(
                 Boolean(entry.disable),

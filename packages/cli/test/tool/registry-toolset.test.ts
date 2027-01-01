@@ -17,12 +17,11 @@ const it = testEffect(
 )
 
 describe("ToolRegistry.tools: toolset selection", () => {
+  const legacy = { enable_actor_tool: true, enable_task_tool: true }
   for (const [name, experimental, expected] of [
     ["default", {}, ["actor"]],
     ["actor disabled", { enable_actor_tool: false }, []],
-    ["task only", { enable_task_tool: true, enable_actor_tool: false }, ["task"]],
-    ["actor only", { enable_actor_tool: true }, ["actor"]],
-    ["both", { enable_task_tool: true, enable_actor_tool: true }, ["actor", "task"]],
+    ["retired task switch", legacy, ["actor"]],
   ] as const) {
     it.live(`gates direct and exec tools independently: ${name}`, () =>
       provideTmpdirInstance(
@@ -30,6 +29,7 @@ describe("ToolRegistry.tools: toolset selection", () => {
           const reg = yield* ToolRegistry.Service
           const agent = yield* (yield* Agent.Service).get("build")
           const input = { providerID: ProviderID.make("test"), modelID: ModelID.make("model"), agent }
+          expect(yield* reg.ids()).not.toContain("task")
           const select = (tools: { id: string }[]) =>
             tools.map((tool) => tool.id).filter((id) => id === "task" || id === "actor").sort()
           expect(select(yield* reg.tools({ ...input, harness: "default" }))).toEqual([...expected])
@@ -37,8 +37,9 @@ describe("ToolRegistry.tools: toolset selection", () => {
           expect(select(yield* reg.registered(codex))).toEqual([...expected])
           const exec = (yield* reg.tools(codex)).find((tool) => tool.id === "exec")
           for (const id of ["task", "actor"]) {
-            expect(exec?.description.includes(`tools.${id}(...)`)).toBe(expected.some((item) => item === id))
+            expect(exec?.description.includes(`  ${id}(input:`)).toBe(expected.some((item) => item === id))
           }
+          expect(exec?.description).not.toContain("task_id")
           const dispatch = toolScriptRegistry.current
           if (!dispatch) throw new Error("missing exec registry")
           expect(select(yield* dispatch(codex))).toEqual([...expected])
@@ -74,7 +75,6 @@ describe("ToolRegistry.tools: toolset selection", () => {
         const nested = [
           "bash",
           "apply_patch",
-          "view_image",
           "question",
           "webfetch",
           "skill",
@@ -89,7 +89,7 @@ describe("ToolRegistry.tools: toolset selection", () => {
         expect(description.includes("memory(input:")).toBe(Flag.MIMOCODE_ENABLE_MEMORY_TOOL)
         expect(description.includes("history(input:")).toBe(Flag.MIMOCODE_ENABLE_HISTORY_TOOL)
         expect(description.includes("cron(input:")).toBe(Flag.MIMOCODE_EXPERIMENTAL_CRON)
-        expect(description).toContain("tools.actor(...)")
+        expect(description).toContain("actor(input:")
         expect(description).not.toContain("task(input:")
         expect(description).toContain("webfetch(input:")
         nested.filter((id) => id !== "bash").forEach((id) => expect(description).toContain(`${id}(input:`))
@@ -201,34 +201,9 @@ describe("ToolRegistry.tools: toolset selection", () => {
           agent: general,
           harness: "codex",
         })
-        for (const id of ["read", "write", "edit", "multiedit", "grep", "glob"])
+        for (const id of ["read", "write", "edit", "grep", "glob"])
           expect(tools.some((tool) => tool.id === id)).toBeFalse()
       }),
-    ),
-  )
-
-  it.live("task parameters expose the JSON operation schema (no script field)", () =>
-    provideTmpdirInstance(() =>
-      Effect.gen(function* () {
-        const reg = yield* ToolRegistry.Service
-        const agents = yield* Agent.Service
-        const general = yield* agents.get("general")
-        if (!general) throw new Error("no general agent")
-        const tools = yield* reg.tools({
-          providerID: ProviderID.opencode,
-          modelID: ModelID.make("opencode/claude-sonnet-4-6"),
-          agent: general,
-        })
-        const task = tools.find((t) => t.id === "task")
-        expect(task).toBeDefined()
-        // JSON mode → parameters is an object wrapping an `operation` discriminated
-        // union (discriminator "action"). Confirm `operation` is present and `script`
-        // (the shell-mode shape) is not.
-        const schema = task!.parameters as any
-        expect(schema.shape?.operation ?? schema._def?.shape?.operation).toBeDefined()
-        expect(schema.shape?.script ?? schema._def?.shape?.script).toBeUndefined()
-      }),
-      { config: { experimental: { enable_task_tool: true } } },
     ),
   )
 
@@ -301,6 +276,8 @@ describe("ToolRegistry.tools: toolset selection", () => {
           expect(only(yield* media("media-undeclared", "av"))).toEqual([])
           expect(only(yield* media("media-missing", "nope"))).toEqual([])
           expect(only(yield* media("media-compat", "image", "codex"))).toEqual(["view_image"])
+          expect(only(yield* media("media-compat", "text", "codex"))).toEqual([])
+          expect(only(yield* media("media-missing", "nope", "codex"))).toEqual([])
 
           const tools = yield* reg.tools({
             providerID: ProviderID.make("media-compat"),

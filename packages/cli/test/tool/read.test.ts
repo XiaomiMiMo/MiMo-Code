@@ -298,7 +298,7 @@ describe("tool.read truncation", () => {
       const result = yield* exec(dir, { file_path: path.join(dir, "large.json") })
       expect(result.metadata.truncated).toBe(true)
       expect(result.output).toContain("Output capped at")
-      expect(result.output).toContain("Use offset=")
+      expect(result.output).toContain("Next offset=")
     }),
   )
 
@@ -311,7 +311,7 @@ describe("tool.read truncation", () => {
       const result = yield* exec(dir, { file_path: path.join(dir, "many-lines.txt"), limit: 10 })
       expect(result.metadata.truncated).toBe(true)
       expect(result.output).toContain("Showing lines 1-10 of 100")
-      expect(result.output).toContain("Use offset=11")
+      expect(result.output).toContain("Next offset=11")
       expect(result.output).toContain("line0")
       expect(result.output).toContain("line9")
       expect(result.output).not.toContain("line10")
@@ -335,7 +335,7 @@ describe("tool.read truncation", () => {
       const tool = yield* provideInstance(dir)(init())
       const schema = z.toJSONSchema(tool.parameters)
       expect(tool.description).toContain("absolute path")
-      expect(tool.description).toContain("relevant range")
+      expect(tool.description).toContain("`limit` defaults to 2000")
       expect(JSON.stringify(schema)).not.toContain('"description"')
       expect(schema.required).toEqual(["file_path"])
       expect(schema.properties).toMatchObject({
@@ -427,12 +427,12 @@ describe("tool.read truncation", () => {
       )
 
       const page = yield* exec(dir, { file_path: path.join(dir, "dir"), offset: 3, limit: 3 })
-      expect(page.output).toContain("Showing entries 3-5 of 10. Use offset=6 to continue.")
+      expect(page.output).toContain("Showing entries 3-5 of 10. Next offset=6.")
       expect(page.metadata.truncated).toBe(true)
 
       const result = yield* exec(dir, { file_path: path.join(dir, "dir"), offset: 6, limit: 5 })
       expect(result.metadata.truncated).toBe(false)
-      expect(result.output).not.toContain("Use offset=")
+      expect(result.output).not.toContain("Next offset=")
     }),
   )
 
@@ -443,7 +443,7 @@ describe("tool.read truncation", () => {
 
       const result = yield* exec(dir, { file_path: path.join(dir, "long-line.txt") })
       expect(result.metadata.truncated).toBe(true)
-      expect(result.output).not.toContain("Use offset=")
+      expect(result.output).not.toContain("Next offset=")
       expect(result.output).toContain("(line truncated to 2000 chars)")
       expect(result.output.length).toBeLessThan(3000)
     }),

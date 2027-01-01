@@ -206,7 +206,7 @@ describe("journalKey", () => {
     expect(a).toBe(b)
   })
 
-  test("display-only opts (label, tools, isolation) do NOT change the hash; semantic opts do", () => {
+  test("label, isolation and legacy tools options leave the journal key unchanged", () => {
     const base = journalKey("p", { agentType: "g" }, 0)
     expect(journalKey("p", { agentType: "g", label: "x", tools: ["read"], isolation: "worktree" }, 0)).toBe(base)
     expect(journalKey("p", { agentType: "g", phase: "Verify" }, 0)).not.toBe(base)

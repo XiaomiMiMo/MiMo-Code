@@ -36,7 +36,7 @@ A bare string at the top level (`"permission": "allow"`) becomes `{ "*": action 
 
 ## Configurable tools
 
-Glob-keyed (accept the glob-map form): `read`, `edit`, `glob`, `grep`, `list`, `bash`, `task`, `actor`, `external_directory`, `lsp`, `skill`, `mcp_sampling`. The key is the tool's path or command argument, except for `mcp_sampling`, where it is the MCP server name.
+Glob-keyed (accept the glob-map form): `read`, `edit`, `glob`, `grep`, `list`, `bash`, `actor`, `external_directory`, `lsp`, `skill`, `mcp_sampling`. The key is the tool's path or command argument, except for `mcp_sampling`, where it is the MCP server name.
 
 Simple action-only: `question`, `webfetch`, `websearch`, `codesearch`, `doom_loop`.
 

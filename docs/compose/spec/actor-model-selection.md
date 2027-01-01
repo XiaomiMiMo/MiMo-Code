@@ -31,11 +31,11 @@ The actor tool describes how to override the child's model but not when to do so
 
 ### S2.1 · Omit the override by default
 
-For model-authored `actor spawn` and `actor run` calls, the detailed Actor description explains model choice once. Leave `model` unset unless the user or the active skill/workflow explicitly requires an override. Omission preserves existing routing: an explicitly configured subagent model takes precedence; otherwise the child uses the parent turn's provider and model. When a specific model is requested but its intended provider is unclear, ask the user before launching; the same model can be billed differently across providers. The description notes that a configured or listed model can still fail when called, so callers see the caveat even if they already have a model ID and skip discovery. The `operation.model` parameter description gives only the accepted reference formats. The general Actor introduction remains unchanged, including when shown in the compact `exec` declaration. This is guidance, not a runtime permission check.
+Actor launches inherit the configured subagent model or the parent turn’s model when `model` is omitted. The description notes provider billing differences and asks for clarification if a requested model’s provider is unclear. The schema lists accepted model reference formats.
 
 ### S2.2 · Discovery is not an availability check
 
-`actor models` lists configured models and can filter to models with image input. Its schema describes discovery; the nonempty results say that access, credentials, or quota can still cause a call to fail. When the current model cannot interpret images, the system guidance and the read failure lead with the next step: switch to a model with image input or delegate to a vision-capable subagent. Point to `actor models --vision` for candidates and offer OCR for text-only extraction. Keep model-override policy in the actor launch guidance (S2.1); the vision hints do not select a provider/model. No provider probing, retry policy, or routing behavior changes.
+The `models` operation lists configured models. Its optional `vision` filter selects models with image input. Access, credentials and quota can still cause a call to fail. The dynamic environment prompt does not query the model catalog.
 
 ### S2.3 · Reuse the persisted launch metadata
 
@@ -48,8 +48,8 @@ A created `spawn`/`run` actor's tool receipt already carries its identity (`sess
 - SQLite/SDK schema changes, historical backfill, APIs for actors not created through this tool, and tracking the model for subsequent turns.
 
 ## Tasks
-- [x] T1: Keep model-selection guidance in the detailed Actor description — acceptance: the original opening sentence and default examples are unchanged, the description covers omission, provider choice, and possible call failure without discovery, and both launch schemas describe only the accepted model reference formats (covers: S2.1).
-- [x] T2: Align the `models` discovery surface and vision hints — acceptance: the action schema describes what it lists; results warn that calls can fail; vision guidance leads with a capable model or subagent and keeps provider selection separate. Vision filtering/order remain unchanged (covers: S2.2).
+- [x] T1. Describe provider choice in the Actor description and accepted model references in the launch schemas (S2.1).
+- [x] T2. Keep vision filtering and ordering in the `models` operation. The environment prompt and media errors make no tool recommendations (S2.2).
 - [x] T3: Pin the current resolved model contract with regression coverage — acceptance: a recorded actor launch with omitted `model` exposes the parent's provider/model pair, and an explicit group exposes the resolved pair instead of the alias; the inputs stay unchanged and the receipt is available from persisted tool data (covers: S2.3).
 
 ## Journey log

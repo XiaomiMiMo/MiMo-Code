@@ -17,7 +17,7 @@ metric) use the real MCP tool name; the tool part and gate key are `mcp_tool_use
 
 Arguments are pre-checked (object + own top-level `required` properties) after `tool.execute.before`;
 failures return a recoverable error with the tool's `<functions>` schema. Unknown names point at
-`mcp_tool_search`. Direct calls to deferred tools are rejected after the actor-whitelist check, with a
+`mcp_tool_search`. Direct calls to deferred tools are rejected with a
 `mcp_tool_use` hint (or an `exec` hint on the GPT toolset). The TUI renders dispatched calls as the
 underlying tool. Harness prompts (anthropic, gemini, beast) and search/reminder wording were updated.
 
@@ -54,7 +54,7 @@ deferred MCP call through one fixed dispatcher tool.
   `<functions>` schema block (appended to history, so it never touches the cached prefix) and keeps its
   `matchedTools` metadata.
 - **Dispatch.** `mcp_tool_use` resolves `name` against the request's searchable MCP catalog and runs the
-  same MCP execution pipeline as a direct call (availability, actor whitelist, `tool.execute.before/after`
+  same MCP execution pipeline as a direct call (availability, `tool.execute.before/after`
   plugin hooks with the real MCP tool name, permission ask keyed by the real tool name, truncation,
   metrics with the real tool name, progress metadata). The processor batch/gate key is `mcp_tool_use`,
   matching the persisted tool part. Its result is the underlying tool's result.

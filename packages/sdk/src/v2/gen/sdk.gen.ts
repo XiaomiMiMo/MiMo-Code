@@ -2357,7 +2357,7 @@ export class Session2 extends HeyApiClient {
   /**
    * Ask session a side question
    *
-   * Ask the session a one-shot, read-only side question over a frozen snapshot of its history and return the answer text. Does NOT inject a message into the conversation or disturb the session's turn.
+   * Ask a side question using a frozen snapshot of the session's history. The answer stays out of the conversation and does not interrupt the current turn. Tool calls can change the shared workspace.
    */
   public ask<ThrowOnError extends boolean = false>(
     parameters: {

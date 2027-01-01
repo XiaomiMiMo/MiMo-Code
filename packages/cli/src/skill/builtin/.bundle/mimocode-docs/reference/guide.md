@@ -89,7 +89,7 @@ Where to put the file (all hot-reloaded on the next turn; `.claude/agent(s)` are
 
 Frontmatter fields (all optional except that the body should be non-empty):
 
-- `mode` — `primary` (selectable with `Tab`, replaces the base prompt for the session), `subagent` (spawnable by a primary via the `actor`/`task` tools), or `all`. Files under `mode/` are always primary.
+- `mode` — `primary` (selectable with `Tab`, replaces the base prompt for the session), `subagent` (spawnable by a primary via the `actor` tool), or `all`. Files under `mode/` are always primary.
 - `model` — a `provider/model` or a group name (`ultra`/`standard`/`lite`); `variant`, `temperature`, `top_p` tune generation.
 - `description` — when to use it (shown in the `@` autocomplete for subagents).
 - `permission`, `tool_allowlist`, `tools`, `steps`, `color`, `hidden` — see @config.md.

@@ -273,7 +273,6 @@ describe("spawn no-deadlock (F56)", () => {
               agentType: "general",
               task: "Reproduce a minimal coding task to verify no deadlock",
               context: "none",
-              tools: ["read"],
               background: false,
               model: ref,
             })
@@ -328,7 +327,6 @@ describe("spawn no-deadlock (F56)", () => {
               agentType: "checkpoint-writer",
               task: "write a checkpoint",
               context: "none",
-              tools: ["read", "write", "edit", "apply_patch", "glob", "grep", "task"],
               background: false,
               model: ref,
             })

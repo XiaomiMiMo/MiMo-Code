@@ -1,3 +1,1 @@
-Ask the user to clarify requirements, preferences or implementation choices.
-Put the recommended option first and suffix its label with "(Recommended)". Omit catch-all options such as "Other".
-Answers are arrays of selected labels.
+Ask the user to clarify requirements, preferences or implementation choices. Answers are arrays of selected labels.

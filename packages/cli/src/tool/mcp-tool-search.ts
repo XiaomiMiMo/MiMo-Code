@@ -103,16 +103,13 @@ type SearchIndex = {
 let cached: SearchIndex | undefined
 
 const DESCRIPTION = [
-  "Fetches full schema definitions for deferred MCP tools so they can be called.",
-  "",
-  `Deferred tools are announced by name in <system-reminder> blocks attached to user messages. Until fetched, only the name is known — there is no parameter schema. This tool takes a query, matches it against the deferred tool list, and returns the matched tools' complete JSONSchema definitions inside a <functions> block. Deferred tools are never added to the tool list: call one through ${MCP_TOOL_USE_ID} with its name and arguments matching the fetched schema.`,
+  "Search deferred MCP tools by name or keyword. Matches include the full JSON schemas in a <functions> block. Deferred tools are not top-level tools.",
   "",
   "Query forms:",
   '- "select:tool_a,tool_b" — fetch these exact tools by name',
   '- "slack send message" — keyword search, up to max_results best matches',
   '- "+slack send" — require "slack" in the name, rank by remaining terms',
   "",
-  "This tool is not available inside exec; exec scripts discover their request-authorized MCP tools through the global ALL_TOOLS catalog and call them through tools.",
 ].join("\n")
 
 const HARNESS_TAG = /<(\/?)(system-reminder|available-deferred-tools|functions|function)\b/gi
@@ -223,9 +220,7 @@ function boundedReminder(lines: string[], budget: number, fallback: string[] = [
 /** Model-facing line for always-direct tools; empty when there are none. */
 export function directToolsLine(names: string[]) {
   if (names.length === 0) return []
-  return [
-    `Directly available tools: ${names.map(normalizeMetadata).join(", ")}. Call these exact top-level names directly; they are not in ${MCP_TOOL_SEARCH_ID} or ${MCP_TOOL_USE_ID}.`,
-  ]
+  return [`Directly available tools: ${names.map(normalizeMetadata).join(", ")}.`]
 }
 
 /** Always-direct tools of connected servers, optionally narrowed to one exact name. */
@@ -238,17 +233,17 @@ export function mcpDirectToolNames(readiness: McpReadiness | undefined, name?: s
 
 /**
  * First injection when ≥1 MCP server is configured: names, possible pending work,
- * and how to discover/call. Not gated on the tool catalog.
+ * and connection state. Not gated on the tool catalog.
  */
 export function renderMcpEntryReminder(serverNames: string[], budget = Infinity) {
   return boundedReminder(
     [
       `MCP servers configured: ${serverNames.map(normalizeMetadata).join(", ")}.`,
-      `Servers may still be connecting. Find tools and schemas with ${MCP_TOOL_SEARCH_ID}, then call through ${MCP_TOOL_USE_ID}.`,
+      `Servers may still be connecting.`,
     ],
     budget,
     [
-      `${serverNames.length} MCP servers configured. Discover tools with ${MCP_TOOL_SEARCH_ID}, then call through ${MCP_TOOL_USE_ID}.`,
+      `${serverNames.length} MCP servers configured.`,
     ],
   )
 }
@@ -268,7 +263,7 @@ export function renderMcpServerReminder(
   const previousTools = [...(previous?.toolNames ?? []), ...(previous?.directToolNames ?? [])]
   const currentTools = new Set([...(server.tools ?? []), ...(server.directTools ?? [])].map((tool) => tool.name))
   const dropped = previousTools.filter((tool) => !currentTools.has(tool))
-  const replacement = `Tool list for ${name} changed; re-check with ${MCP_TOOL_SEARCH_ID}.`
+  const replacement = `Tool list for ${name} changed.`
   const removed = `No longer available from ${name}: ${dropped.map(normalizeMetadata).join(", ")}.`
   // Append-only channel: state the replacement claim so older lines are not trusted.
   const supersede =
@@ -312,16 +307,10 @@ export function renderMcpServerReminder(
   // "No tools" only when neither the deferred catalog nor the top-level tool
   // list carries anything from this server.
   const heading = `MCP server ${name} connected.${tools.length === 0 && direct.length === 0 ? " No tools are available for this request." : ""}`
-  const compact = [
-    heading,
-    ...supersede,
-    ...direct,
-    ...(tools.length > 0 || direct.length === 0 ? [`Fetch or re-check tools with ${MCP_TOOL_SEARCH_ID}.`] : []),
-  ]
+  const compact = [heading, ...supersede, ...direct]
   if (tools.length === 0) return boundedReminder(compact, limit)
-  const tail = [`Schemas: ${MCP_TOOL_SEARCH_ID}. Call tools through ${MCP_TOOL_USE_ID}.`]
   const head = [heading, ...supersede, ...direct, "Current tools:"]
-  const listBudget = limit - Token.estimate(reminderBody([...head, ...tail])) - 1
+  const listBudget = limit - Token.estimate(reminderBody(head)) - 1
   const detailed = tools.map((tool) => {
     const description = preview(tool.description)
     return description ? `- ${normalizeMetadata(tool.name)}: ${description}` : `- ${normalizeMetadata(tool.name)}`
@@ -334,7 +323,7 @@ export function renderMcpServerReminder(
           listBudget,
         )
   return listed.length > 0
-    ? boundedReminder([...head, ...listed, ...tail], limit, compact)
+    ? boundedReminder([...head, ...listed], limit, compact)
     : boundedReminder(compact, limit)
 }
 
@@ -511,14 +500,6 @@ export function renderMcpReadiness(readiness: McpReadiness | undefined): string 
   return `MCP status: ${parts.join("; ")}.`
 }
 
-/** Next-step hint after a search/use miss. Prefer "retry later" over "next step". */
-export function mcpSearchActionHint(readiness: McpReadiness | undefined): string {
-  const pending = readiness?.servers.some((server) => server.status === "pending") ?? false
-  if (pending) return "Retry later; connecting servers may still add tools. Use select:<name> for exact names."
-  return "Use select:<name> for exact names or different keywords. If a server failed or needs auth, address that first; otherwise the tool may not exist."
-}
-
-/** Empty-catalog or no-match tool output: primary sentence + readiness + hint. */
 export function mcpSearchMissOutput(catalogSize: number, readiness: McpReadiness | undefined) {
   const primary =
     catalogSize === 0
@@ -528,7 +509,6 @@ export function mcpSearchMissOutput(catalogSize: number, readiness: McpReadiness
     primary,
     ...directToolsLine(mcpDirectToolNames(readiness)),
     renderMcpReadiness(readiness),
-    mcpSearchActionHint(readiness),
   ].join("\n\n")
 }
 
@@ -609,15 +589,8 @@ export function renderMcpToolFunctions(entries: McpToolSearchEntry[]) {
   ].join("\n")
 }
 
-const MCP_TOOL_USE_HINT = `Call these tools through ${MCP_TOOL_USE_ID} with {"name": "<tool name>", "arguments": {...}}; they are not callable by name directly.`
-
-export const MCP_TOOL_USE_DESCRIPTION = [
-  "Calls a deferred MCP tool by name.",
-  "",
-  `Deferred MCP tools are announced in <system-reminder> blocks and are not in the tool list. Fetch a tool's schema with ${MCP_TOOL_SEARCH_ID}, then call it here: \`name\` is the exact tool name and \`arguments\` is an object matching that tool's parameters schema. The result is the MCP tool's own result.`,
-  "",
-  `If the arguments are rejected, the error includes the tool's schema; fix the arguments and retry. This tool is not available inside exec.`,
-].join("\n")
+export const MCP_TOOL_USE_DESCRIPTION =
+  "Calls a deferred MCP tool by its exact name. The arguments object must match the tool's schema. The result is the MCP tool's own result."
 
 export const McpToolUseParameters = z.object({
   name: z.string(),
@@ -686,7 +659,7 @@ export const McpToolSearchTool = Tool.define(
               : "No matching MCP tools",
           output:
             loaded.length > 0
-              ? `${renderMcpToolFunctions(loaded)}\n${MCP_TOOL_USE_HINT}`
+              ? renderMcpToolFunctions(loaded)
               : mcpSearchMissOutput(available.entries.length, readiness),
           metadata: { catalogKey: available.key, matchedTools: loaded.map((entry) => entry.name) },
         }

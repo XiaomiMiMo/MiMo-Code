@@ -76,8 +76,6 @@ export type WorkflowNode =
       prompt: string
       /** Resolved-ref model the call requested (undefined = run default). */
       model?: string
-      /** Tool allowlist the call passed, if any. */
-      tools?: string[]
       /** Whether the call requested structured output (a schema was passed). */
       schema?: boolean
       /** Whether the call ran in an isolated worktree. */
@@ -235,7 +233,6 @@ interface StartInput {
 /** Options the guest may pass to `agent(prompt, opts?)`. */
 interface AgentOpts {
   agentType?: string
-  tools?: readonly string[]
   /** A model reference resolved host-side via Provider.resolveModelRef: either a
    *  "provider/model" literal or a configured tier/group name (e.g. "lite").
    *  Omitted → the run's default model. Unknown group → falls back to the run
@@ -843,7 +840,6 @@ export const layer = Layer.effect(
                 description: spawnDescription(o),
                 task: prompt,
                 context: "none",
-                tools: o.tools ? [...o.tools] : "INHERIT",
                 background: true,
                 parentActorID: input.parentActorID,
                 model: resolvedModel,
@@ -953,7 +949,6 @@ export const layer = Layer.effect(
               description: spawnDescription(o),
               task: prompt,
               context: "none",
-              tools: o.tools ? [...o.tools] : "INHERIT",
               background: true,
               notifyOnCompletion,
               parentActorID: input.parentActorID,
@@ -1205,7 +1200,6 @@ export const layer = Layer.effect(
           agentType: o.agentType ?? "general",
           prompt: String(prompt),
           ...(o.model !== undefined ? { model: o.model } : {}),
-          ...(o.tools ? { tools: [...o.tools] } : {}),
           ...(o.schema ? { schema: true } : {}),
           ...(o.isolation === "worktree" ? { isolation: true } : {}),
           status: "running",

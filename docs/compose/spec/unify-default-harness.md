@@ -55,9 +55,8 @@ deleted. Their content is not merged; future polishing of `default.txt` may
 consult git history.
 
 ### S2.3 One environment block
-The Claude-only environment block (git branch/status/user/commits and its
-cache) is removed; every model gets the generic `<env>` block. The
-vision-capability notice depends only on `model.capabilities.input.image`.
+Every model gets the same `<env>` layout. Image input support and the
+provider catalog have no effect on this block.
 
 ### S2.4 Dead helpers
 `SessionRetry.isGptModel` (no callers) is removed.
@@ -80,7 +79,7 @@ unaffected.
 ## Tasks
 - [x] T1: Make Codex mode opt-in in `tool/gpt.ts` and its callers (registry, prompt, system, agent generate) — acceptance: GPT model ids with flag unset and harness auto/default get the default toolset and prompt; `harness:"codex"` or flag `true` enable Codex mode; flag `false` wins (covers: S2.1)
 - [x] T2: Collapse `SystemPrompt.provider` to default/gpt and delete vendor prompt files — acceptance: every non-Codex model returns `default.txt`; deleted files unreferenced (covers: S2.2)
-- [x] T3: Remove Claude env block and vision id mask — acceptance: Claude gets the generic env block; vision notice keyed on capability only (covers: S2.3)
+- [x] T3: Remove Claude env block and vision id mask — acceptance: Claude gets the generic env block; the environment prompt is independent of image input support (covers: S2.3)
 - [x] T4: Remove `SessionRetry.isGptModel` — acceptance: no references remain (covers: S2.4)
 - [x] T5: Update tests and regenerate SDK description text — acceptance: typecheck and affected test suites pass (depends: T1, T2, T3, T4)
 

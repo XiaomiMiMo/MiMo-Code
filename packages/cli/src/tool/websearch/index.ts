@@ -5,8 +5,7 @@ import * as Tool from "../tool"
 import * as McpExa from "../mcp-exa"
 import DESCRIPTION from "./websearch.txt"
 
-const NO_RESULTS =
-  "Web search returned no results. Try a different query, or use `webfetch` with a relevant URL."
+const NO_RESULTS = "Web search returned no results."
 const MAX_TIMEOUT = 120 * 1000 // 2 minutes
 
 const Parameters = z.object({
@@ -24,9 +23,7 @@ export const WebSearchTool = Tool.define(
     const http = yield* HttpClient.HttpClient
 
     return {
-      get description() {
-        return DESCRIPTION.replace("{{year}}", new Date().getFullYear().toString())
-      },
+      description: DESCRIPTION,
       parameters: Parameters,
       execute: (params: z.infer<typeof Parameters>, ctx: Tool.Context) =>
         Effect.gen(function* () {

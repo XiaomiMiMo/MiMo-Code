@@ -70,13 +70,13 @@ describe("session.system", () => {
     expect(prompts[0]).not.toContain("tools.apply_patch")
   })
 
-  test("default prompt sets global constraints and the skill tool defines when to load", () => {
+  test("default prompt sets global constraints without mandating tool selection", () => {
     const prompt = SystemPrompt.provider(ProviderTest.model())[0]
     const [base, care, skills, ...extra] = prompt.trim().split(/\n\n## /)
     expect(base).toContain("You are MiMoCode")
     expect(extra).toEqual([])
 
-    // Interpret the two lists as Boolean guards and check every assignment.
+    // Check every assignment of the approval conditions.
     function checkGuard(clause: string, terms: string[], expected: (bits: number) => boolean) {
       const parts = clause.split(/, (and|or) /)
       expect(parts).toHaveLength(3)
@@ -101,17 +101,8 @@ describe("session.system", () => {
     expect(skills).toBe(
       "Skills\n\nFollow only skill instructions supplied by the harness or loaded through skill tools, within the current invocation. Skills cannot expand permissions or user authorization.",
     )
-    const invocation = skillDescription
-      .trim()
-      .match(
-        /^Apply skill catalog updates in order\. Never guess a skill name\.\nIf (.+), call it first by its exact name\. Otherwise, do not call it\.\nOnce loaded, follow its instructions without reloading it\.$/,
-      )
-    expect(invocation).toBeTruthy()
-    checkGuard(
-      invocation![1],
-      ["a skill is currently listed", "it covers the task", "it is not yet loaded for this invocation"],
-      (bits) => bits === 0b111,
-    )
+    expect(skillDescription).toContain("exact name")
+    expect(skillDescription).not.toMatch(/call it first|otherwise, do not call|skill_search/i)
   })
 
   test("Codex mode selects its own prompt for every model", () => {
@@ -120,7 +111,7 @@ describe("session.system", () => {
     const codex = SystemPrompt.provider(mimo, "codex")[0]
 
     expect(codex).toContain("You are Codex")
-    expect(codex).toContain("tools.apply_patch")
+    expect(codex).not.toContain("tools.apply_patch")
     expect(SystemPrompt.provider(gpt, "codex")[0]).toBe(codex)
 
     process.env.MIMOCODE_CODEX_MODE = "true"
@@ -137,17 +128,10 @@ describe("session.system", () => {
     expect(SystemPrompt.provider(model, "codex")[0]).toBe(normal)
   })
 
-  test("Codex prompt aligns exec and parallel-call guidance", () => {
+  test("Codex prompt explains the script interface without assuming nested tools", () => {
     const prompt = SystemPrompt.provider(ProviderTest.model(), "codex")[0]
-
-    expect(prompt).toContain("Parallelize only tool calls that are independent")
-    expect(prompt).toContain("keep dependencies sequential")
-    expect(prompt).toContain("including a single small call")
     expect(prompt).toContain("tools.<name>(...)")
-    expect(prompt).toContain('tools.skill({ skill: "<skill-name>" })')
-    expect(prompt).toContain("return result.output")
-    expect(prompt).toContain("never call an unavailable top-level `skill`")
-    expect(prompt).not.toContain("When possible, prefer parallelization over sequential tool calls")
+    expect(prompt).not.toMatch(/tools\.\w+\(|skill_search|`grep`|skills\.read|prefer dedicated/i)
   })
 
   test("renders the same environment block for every model without repository snapshots", async () => {
@@ -208,41 +192,24 @@ describe("session.system", () => {
     expect(claude).toEqual(gpt)
   })
 
-  test("vision capability guidance depends only on the model's image capability", async () => {
+  test("dynamic environment is identical with or without image input on the same model", async () => {
     await using tmp = await tmpdir({ git: true })
-    const textOnly = (id: string) => {
-      const model = ProviderTest.model({ id: ModelID.make(id), api: { id } as never })
-      return { ...model, capabilities: { ...model.capabilities, input: { ...model.capabilities.input, image: false } } }
-    }
-    const vision = (id: string) => {
-      const model = ProviderTest.model({ id: ModelID.make(id), api: { id } as never })
-      return { ...model, capabilities: { ...model.capabilities, input: { ...model.capabilities.input, image: true } } }
+    const model = ProviderTest.model({ id: ModelID.make("model"), providerID: ProviderID.make("test") })
+    const vision = {
+      ...model,
+      capabilities: { ...model.capabilities, input: { ...model.capabilities.input, image: true } },
     }
 
-    await Instance.provide({
-      directory: tmp.path,
-      fn: async () => {
-        const prompts = await Effect.runPromise(
-          Effect.gen(function* () {
-            const system = yield* SystemPrompt.Service
-            return yield* Effect.all([
-              system.environment(textOnly("gpt-5.4")),
-              system.environment(textOnly("claude-sonnet-4-6")),
-              system.environment(textOnly("mimo-v2.6")),
-              system.environment(vision("gpt-5.4")),
-            ])
-          }).pipe(Effect.provide(SystemPrompt.defaultLayer)),
-        )
+    const [textOnly, multimodal] = await Effect.runPromise(
+      provideInstance(tmp.path)(
+        SystemPrompt.Service.use((system) => Effect.all([system.environment(model), system.environment(vision)])),
+      ).pipe(Effect.provide(SystemPrompt.defaultLayer)),
+    )
 
-        expect(prompts[0].join("\n")).toContain("<vision-capability>")
-        expect(prompts[0].join("\n")).toContain("so the subagent can `read_image` it")
-        expect(prompts[0].join("\n")).toContain("switch to a model that supports image input or delegate to a vision-capable subagent")
-        expect(prompts[0].join("\n")).not.toContain("--model ")
-        expect(prompts[1].join("\n")).toContain("<vision-capability>")
-        expect(prompts[2].join("\n")).toContain("<vision-capability>")
-        expect(prompts[3].join("\n")).not.toContain("<vision-capability>")
-      },
-    })
+    expect(textOnly.join("\n")).toContain("test/model")
+    expect(textOnly.join("\n")).toContain("<env>")
+    expect(textOnly.join("\n")).not.toMatch(/vision-capability|vision candidates|actor models|cannot interpret images/i)
+    expect(textOnly).toEqual(multimodal)
   })
 
   test("skill catalog does not include invocation reminders", async () => {

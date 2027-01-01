@@ -69,7 +69,6 @@ test("new main messages preserve four background actors awaiting model responses
                   agentType: "custom",
                   task: `Explore module ${i}`,
                   context: "none",
-                  tools: [],
                   background: true,
                 }),
               )
@@ -170,7 +169,6 @@ test("a pending wait receives a preStop failure's partial delivery before termin
               agentType: "custom",
               task: "work",
               context: "none",
-              tools: [],
               background: true,
             })
             yield* Effect.promise(() => entered.promise)
@@ -260,7 +258,6 @@ for (const scenario of [
                 task: "work",
                 task_id: task.id,
                 context: "none",
-                tools: [],
                 background: false,
               })
               const outcome = yield* Deferred.await(child.outcome)
@@ -312,7 +309,6 @@ test("leftover owned task leaves delivery body untouched", async () => {
               task: "work",
               task_id: task.id,
               context: "none",
-              tools: [],
               background: false,
             })
             const outcome = yield* Deferred.await(child.outcome)
@@ -386,7 +382,6 @@ test("hook steps claim queued inbox inputs and late inputs continue after execut
               agentType: "custom",
               task: "spawn probe",
               context: "none",
-              tools: [],
               background: true,
             })
             for (
@@ -502,7 +497,6 @@ test("cancellation at onActorID is retained before the spawn fiber is attached",
               agentType: "custom",
               task: "must not execute",
               context: "none",
-              tools: [],
               background: false,
               onActorID: (actorID) => {
                 cancellation = Effect.runPromiseWith(context)(attach(actor.cancel(parent.id, actorID, "forced")))

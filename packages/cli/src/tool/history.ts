@@ -29,8 +29,8 @@ const parameters = z
   .strict()
 
 const BUDGET = 19500
-const OMIT = "[More summaries omitted; narrow search/around or call get on the part_id you need.]"
-const ANCHOR_TRUNCATED = "[Anchor truncated; remaining parts omitted — call get on the part_id you need.]"
+const OMIT = "[More summaries omitted.]"
+const ANCHOR_TRUNCATED = "[Anchor truncated. Remaining parts omitted.]"
 
 function bounded(lines: string[]) {
   const result: string[] = []
@@ -140,16 +140,14 @@ export const HistoryTool = Tool.define(
             if (!result) return reply("Part not found.")
             if (args.attachment) {
               const attachment = result.attachments.find((x) => x.id === args.attachment)
-              if (!attachment) return reply("Attachment not found; use get without attachment to list locators.")
+              if (!attachment) return reply("Attachment not found.")
               // Engine-stored media (session/attachment-blob.ts) is readable here;
               // any other file:// URL is a user path and keeps its own permissions.
               const media = AttachmentBlob.hydrate(attachment)
               if (AttachmentBlob.isBlobUrl(media.url))
                 return reply("The stored copy of this attachment is no longer available; no file was read.")
               if (/^file:/i.test(media.url))
-                return reply(
-                  "Cannot display historical file:// media. Use read with normal path permissions; no file was read.",
-                )
+                return reply("Cannot display historical file:// media. No file was read.")
               const ref = [...ctx.messages]
                 .reverse()
                 .map((m) => m.info)
@@ -183,16 +181,23 @@ export const HistoryTool = Tool.define(
               })
               .join("; ")
             return reply(
-              `offset=${result.offset} next_offset=${result.next_offset} total_length=${result.total_length} has_more=${result.has_more}\n${result.has_more ? `Continue: history operation=get with the same part_id, offset=${result.next_offset}.` : "End of detail."}\n${result.text}\n\nAttachments (${result.attachments.length}; request one with attachment): ${ranges}\n${list}${Buffer.byteLength(locators.join("\n")) > 2000 ? "\n[Attachment list omitted beyond budget; all locators are in the pageable detail. Continue using next_offset to discover them.]" : ""}`,
+              [
+                `offset=${result.offset} next_offset=${result.next_offset} total_length=${result.total_length} has_more=${result.has_more}`,
+                result.text,
+                "",
+                `Attachments (${result.attachments.length}): ${ranges}`,
+                list,
+                ...(Buffer.byteLength(locators.join("\n")) > 2000 ? ["[Attachment list truncated.]"] : []),
+              ].join("\n"),
               1,
             )
           }
           if (args.operation === "search") {
             if (!args.query) return reply("operation=search requires query.")
             const hits = yield* history.search({ ...args, query: args.query })
-            if (!hits.length) return reply("0 matches. Broaden the query or use memory search.")
+            if (!hits.length) return reply("0 matches.")
             const out = bounded([
-              `Found ${hits.length} matches. Summaries only; use history operation=get part_id=... for full details.`,
+              `Found ${hits.length} matches. Summaries only.`,
               ...hits.map(
                 (h) =>
                   `### session_id=${h.session_id} message_id=${h.message_id} part_id=${h.part_id} time=${h.time_created}\n${h.tool_name ?? ""} score=${h.score.toFixed(3)}\n${h.snippet}`,
@@ -206,7 +211,7 @@ export const HistoryTool = Tool.define(
           const { picked, truncated } = aroundBlocks(result.messages)
           return reply(
             [
-              `Session ${result.session_id}. Summaries only; use history operation=get part_id=... for full details.`,
+              `Session ${result.session_id}. Summaries only.`,
               ...picked.flatMap((b) => b.lines),
               ...(truncated ? [OMIT] : []),
             ].join("\n"),

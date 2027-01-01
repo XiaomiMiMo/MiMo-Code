@@ -4,7 +4,6 @@ import ACTOR_DESCRIPTION from "../../src/tool/actor.txt"
 import ACTOR_CHECKPOINT from "../../src/tool/actor.checkpoint.txt"
 import MEMORY_DESCRIPTION from "../../src/tool/memory.txt"
 import MEMORY_CHECKPOINT from "../../src/tool/memory.checkpoint.txt"
-import TASK_DESCRIPTION from "../../src/tool/task.txt"
 import { withCheckpointClause, withCheckpointDescription } from "../../src/tool/checkpoint-description"
 
 const original = process.env.MIMOCODE_DISABLE_CHECKPOINT
@@ -17,10 +16,9 @@ function set(value?: string) {
 afterEach(() => set(original))
 
 describe("tool schema checkpoint copy is composed, not always-on", () => {
-  test("base actor/memory/task descriptions do not mention checkpoint", () => {
+  test("base actor/memory descriptions do not mention checkpoint", () => {
     expect(ACTOR_DESCRIPTION).not.toMatch(/checkpoint/i)
     expect(MEMORY_DESCRIPTION).not.toMatch(/checkpoint/i)
-    expect(TASK_DESCRIPTION).not.toMatch(/checkpoint/i)
   })
 
   test("checkpoint fragments teach the disabled lifecycle", () => {
