@@ -79,6 +79,23 @@ const FIXTURES = {
     `data: {"choices":[{"delta":{"reasoning_opaque":"opaque-b","tool_calls":[{"index":1,"id":"call_b","function":{"name":"diff","arguments":"{}"}}]},"finish_reason":"tool_calls"}]}`,
     `data: [DONE]`,
   ],
+
+  interleavedOverlappingToolCalls: [
+    `data: {"choices":[{"delta":{"reasoning_text":"Read the file."}}]}`,
+    `data: {"choices":[{"delta":{"reasoning_opaque":"opaque-a","tool_calls":[{"index":0,"id":"call_a","function":{"name":"read_file","arguments":"{"}}]}}]}`,
+    `data: {"choices":[{"delta":{"reasoning_text":"Check the diff."}}]}`,
+    `data: {"choices":[{"delta":{"reasoning_opaque":"opaque-b","tool_calls":[{"index":1,"id":"call_b","function":{"name":"diff","arguments":"{}"}}]}}]}`,
+    `data: {"choices":[{"delta":{"tool_calls":[{"index":0,"function":{"arguments":"}"}}]},"finish_reason":"tool_calls"}]}`,
+    `data: [DONE]`,
+  ],
+
+  interleavedUnfinishedToolCallFlush: [
+    `data: {"choices":[{"delta":{"reasoning_text":"Read the file."}}]}`,
+    `data: {"choices":[{"delta":{"reasoning_opaque":"opaque-a","tool_calls":[{"index":0,"id":"call_a","function":{"name":"read_file","arguments":"{\\"incomplete"}}]}}]}`,
+    `data: {"choices":[{"delta":{"reasoning_text":"Check the diff."}}]}`,
+    `data: {"choices":[{"delta":{"reasoning_opaque":"opaque-b","tool_calls":[{"index":1,"id":"call_b","function":{"name":"diff","arguments":"{}"}}]},"finish_reason":"tool_calls"}]}`,
+    `data: [DONE]`,
+  ],
 }
 
 function createMockFetch(chunks: string[]) {
@@ -507,6 +524,47 @@ describe("doStream", () => {
       { type: "reasoning-delta", delta: "Check the diff." },
       { type: "reasoning-end", providerMetadata: second },
       { type: "tool-call", toolCallId: "call_b", providerMetadata: second },
+    ])
+    expect(parts.at(-1)).toMatchObject({
+      type: "finish",
+      finishReason: { unified: "tool-calls" },
+      providerMetadata: second,
+    })
+  })
+
+  test("should keep each tool call paired with its starting opaque across overlapping fragments", async () => {
+    const model = createModel(createMockFetch(FIXTURES.interleavedOverlappingToolCalls))
+    const { stream } = await model.doStream({ prompt: TEST_PROMPT })
+    const parts = await convertReadableStreamToArray(stream)
+
+    const first = { copilot: { reasoningOpaque: "opaque-a" } }
+    const second = { copilot: { reasoningOpaque: "opaque-b" } }
+    expect(parts.filter((p) => p.type === "error")).toEqual([])
+    expect(
+      parts.filter((p) => p.type === "reasoning-end" || p.type === "tool-call"),
+    ).toMatchObject([
+      { type: "reasoning-end", providerMetadata: first },
+      { type: "reasoning-end", providerMetadata: second },
+      { type: "tool-call", toolCallId: "call_b", providerMetadata: second },
+      { type: "tool-call", toolCallId: "call_a", providerMetadata: first },
+    ])
+    expect(parts.at(-1)).toMatchObject({
+      type: "finish",
+      finishReason: { unified: "tool-calls" },
+      providerMetadata: second,
+    })
+  })
+
+  test("should preserve per-call opaque on unfinished tool calls emitted during flush", async () => {
+    const model = createModel(createMockFetch(FIXTURES.interleavedUnfinishedToolCallFlush))
+    const { stream } = await model.doStream({ prompt: TEST_PROMPT })
+    const parts = await convertReadableStreamToArray(stream)
+
+    const first = { copilot: { reasoningOpaque: "opaque-a" } }
+    const second = { copilot: { reasoningOpaque: "opaque-b" } }
+    expect(parts.filter((p) => p.type === "tool-call")).toMatchObject([
+      { type: "tool-call", toolCallId: "call_b", providerMetadata: second },
+      { type: "tool-call", toolCallId: "call_a", providerMetadata: first },
     ])
     expect(parts.at(-1)).toMatchObject({
       type: "finish",

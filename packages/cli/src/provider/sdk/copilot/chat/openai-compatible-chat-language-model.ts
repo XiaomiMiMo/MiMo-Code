@@ -336,6 +336,7 @@ export class OpenAICompatibleChatLanguageModel implements LanguageModelV3 {
         arguments: string
       }
       hasFinished: boolean
+      reasoningOpaque?: string
     }> = []
 
     let finishReason: {
@@ -557,6 +558,7 @@ export class OpenAICompatibleChatLanguageModel implements LanguageModelV3 {
                       arguments: toolCallDelta.function.arguments ?? "",
                     },
                     hasFinished: false,
+                    reasoningOpaque,
                   }
 
                   const toolCall = toolCalls[index]
@@ -584,7 +586,9 @@ export class OpenAICompatibleChatLanguageModel implements LanguageModelV3 {
                         toolCallId: toolCall.id ?? generateId(),
                         toolName: toolCall.function.name,
                         input: toolCall.function.arguments,
-                        providerMetadata: reasoningOpaque ? { copilot: { reasoningOpaque } } : undefined,
+                        providerMetadata: toolCall.reasoningOpaque
+                          ? { copilot: { reasoningOpaque: toolCall.reasoningOpaque } }
+                          : undefined,
                       })
                       toolCall.hasFinished = true
                     }
@@ -627,7 +631,9 @@ export class OpenAICompatibleChatLanguageModel implements LanguageModelV3 {
                     toolCallId: toolCall.id ?? generateId(),
                     toolName: toolCall.function.name,
                     input: toolCall.function.arguments,
-                    providerMetadata: reasoningOpaque ? { copilot: { reasoningOpaque } } : undefined,
+                    providerMetadata: toolCall.reasoningOpaque
+                      ? { copilot: { reasoningOpaque: toolCall.reasoningOpaque } }
+                      : undefined,
                   })
                   toolCall.hasFinished = true
                 }
@@ -661,6 +667,9 @@ export class OpenAICompatibleChatLanguageModel implements LanguageModelV3 {
                 toolCallId: toolCall.id ?? generateId(),
                 toolName: toolCall.function.name,
                 input: toolCall.function.arguments,
+                providerMetadata: toolCall.reasoningOpaque
+                  ? { copilot: { reasoningOpaque: toolCall.reasoningOpaque } }
+                  : undefined,
               })
             }
 
