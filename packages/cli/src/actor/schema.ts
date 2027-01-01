@@ -16,9 +16,6 @@ export type ContextMode = z.infer<typeof ContextMode>
 export const SpawnMode = z.enum(["peer", "subagent", "main"])
 export type SpawnMode = z.infer<typeof SpawnMode>
 
-export const ToolWhitelist = z.union([z.array(z.string()).readonly(), z.literal("INHERIT")])
-export type ToolWhitelist = z.infer<typeof ToolWhitelist>
-
 export const Actor = z
   .object({
     sessionID: SessionID.zod,
@@ -34,7 +31,6 @@ export const Actor = z
     contextMode: ContextMode,
     contextWatermark: MessageID.zod.optional(),
     background: z.boolean(),
-    tools: ToolWhitelist.optional(),
     lastTurnTime: z.number(),
     turnCount: z.number(),
     // Last part write for this actor's slice. Optional because the column is

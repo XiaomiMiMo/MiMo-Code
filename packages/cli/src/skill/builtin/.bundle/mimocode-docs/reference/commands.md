@@ -92,7 +92,7 @@ These commands are available while viewing a session. Some appear only when thei
 | `/timeline` | — | Open the message timeline |
 | `/fork` | — | Fork the session from an earlier message |
 | `/compact` | `/summarize` | Summarize a long session to free context |
-| `/btw <question>` | — | Ask a side question without adding it to the main conversation context |
+| `/btw <question>` | — | Ask a side question outside the main conversation. Tool calls can change the shared workspace. |
 | `/undo` | — | Undo the latest message and its file changes |
 | `/redo` | — | Restore an undone message and its file changes |
 | `/timestamps` | `/toggle-timestamps` | Toggle message timestamps |

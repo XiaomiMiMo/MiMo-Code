@@ -265,7 +265,6 @@ describe("Actor.spawn lifecycle defaults (Plan 1 / Task 5)", () => {
           agentType: "build",
           task: "lifecycle check",
           context: "none",
-          tools: ["read"],
           background: true,
           model: ref,
           // no lifecycle provided — should default to "ephemeral"
@@ -300,7 +299,6 @@ describe("Actor.spawn lifecycle defaults (Plan 1 / Task 5)", () => {
           agentType: "build",
           task: "lifecycle override check",
           context: "none",
-          tools: ["read"],
           background: true,
           model: ref,
           lifecycle: "persistent",
@@ -335,7 +333,6 @@ describe("Actor.spawn lifecycle defaults (Plan 1 / Task 5)", () => {
           agentType: "build",
           task: "peer lifecycle check",
           context: "none",
-          tools: ["read"],
           background: true,
           model: ref,
           // no lifecycle provided — should default to "persistent"

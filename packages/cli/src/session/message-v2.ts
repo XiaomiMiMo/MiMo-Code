@@ -824,7 +824,7 @@ function compactionProjection(messages: WithParts[]) {
         ...part,
         state: {
           ...part.state,
-          output: `[Tool result omitted during compaction: ${tokens} tokens. Re-run "${part.tool}" if this result is needed.]`,
+          output: `[Tool result omitted during compaction: ${tokens} tokens.]`,
           providerOutput: undefined,
           attachments: undefined,
         },

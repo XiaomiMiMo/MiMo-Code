@@ -375,9 +375,6 @@ const InfoSchema = Schema.Struct({
   ).annotate({ description: "Voice input provider and model configuration." }),
   experimental: Schema.optional(
     Schema.Struct({
-      enable_task_tool: Schema.optional(Schema.Boolean).annotate({
-        description: "Expose the task tool to models (default off).",
-      }),
       enable_actor_tool: Schema.optional(Schema.Boolean).annotate({
         description: "Allow autonomous actor delegation (default on). Explicit @agent requests remain available.",
       }),
@@ -959,7 +956,7 @@ export const layer = Layer.effect(
           const perms: Record<string, ConfigPermission.Action> = {}
           for (const [tool, enabled] of Object.entries(result.tools)) {
             const action: ConfigPermission.Action = enabled ? "allow" : "deny"
-            if (tool === "write" || tool === "edit" || tool === "patch" || tool === "multiedit") {
+            if (tool === "write" || tool === "edit" || tool === "patch") {
               perms.edit = action
               continue
             }

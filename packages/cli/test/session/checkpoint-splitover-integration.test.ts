@@ -190,7 +190,6 @@ describe("CheckpointSplitoverPlugin spawn-loop integration", () => {
                 agentType: "checkpoint-writer",
                 task: "produce a checkpoint",
                 context: "none",
-                tools: [],
                 background: false,
               })
               const out = yield* Deferred.await(result.outcome)

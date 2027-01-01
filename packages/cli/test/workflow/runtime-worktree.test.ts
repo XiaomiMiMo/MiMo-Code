@@ -69,7 +69,6 @@ describe("WorkflowRuntime worktree isolation", () => {
             agentType: "general",
             task: "report done",
             context: "none",
-            tools: [],
             background: true,
             notifyOnCompletion,
             model: ref,
@@ -88,7 +87,7 @@ describe("WorkflowRuntime worktree isolation", () => {
       { git: true, config: providerCfg },
     ), 30000,
   )
-  it.live("an isolated agent's relative file write lands in its worktree, not the parent tree", () =>
+  it.live("an isolated agent can write in its worktree even with a legacy empty tools list", () =>
     provideTmpdirServer(
       Effect.fnUntraced(function* ({ dir, llm }) {
         const runtime = yield* WorkflowRuntime.Service
@@ -106,7 +105,7 @@ describe("WorkflowRuntime worktree isolation", () => {
         yield* Effect.promise(() => $`git add -A && git commit -q -m wf-config`.cwd(dir).quiet().nothrow())
         const script = [
           `export const meta = { name: "t", description: "d" }`,
-          `return await agent("translate", { isolation: "worktree" })`,
+          `return await agent("translate", { isolation: "worktree", tools: [] })`,
         ].join("\n")
         const { runID } = yield* runtime.start({ script, sessionID: parent.id, parentActorID: "main", model: ref })
         const outcome = yield* runtime.wait({ runID })

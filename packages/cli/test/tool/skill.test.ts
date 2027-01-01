@@ -38,7 +38,7 @@ describe("tool.skill", () => {
         const registry = yield* ToolRegistry.Service
         const tool = (yield* registry.all()).find((item) => item.id === "skill")
         if (!tool) throw new Error("Skill tool not found")
-        expect(tool.description).toContain("follow its instructions")
+        expect(tool.description).toContain("exact name")
         expect(tool.description).not.toContain("run in a subagent")
         const schema = z.toJSONSchema(tool.parameters)
         expect(schema.required).toEqual(["skill"])
@@ -132,7 +132,7 @@ return {
     ),
   )
 
-  it.live("a built-in workflow name redirects to the workflow tool, not a dead-end error", () =>
+  it.live("a built-in workflow name identifies the mismatch without recommending a tool", () =>
     provideTmpdirInstance(
       () =>
         Effect.gen(function* () {
@@ -159,9 +159,8 @@ return {
           )
           expect(result.metadata.status).toBe("completed")
           const msg = result.output
-          expect(msg).toContain("built-in WORKFLOW")
-          expect(msg).toContain("workflow tool")
-          expect(msg).toContain('name: "fact-check"')
+          expect(msg).toContain('"fact-check" is a built-in workflow, not a skill.')
+          expect(msg).not.toMatch(/workflow tool|workflow\(/i)
         }),
       { git: true },
     ),

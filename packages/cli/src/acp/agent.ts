@@ -1574,7 +1574,6 @@ function toLocations(toolName: string, input: Record<string, any>): { path: stri
     case "read_video":
     case "write":
     case "edit":
-    case "multiedit":
     case "lsp":
       const filePath = stringField(input, "file_path", "filePath")
       return filePath ? [{ path: filePath }] : []

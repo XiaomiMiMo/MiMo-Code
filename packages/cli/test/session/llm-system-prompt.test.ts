@@ -349,7 +349,8 @@ describe("session.llm system prompt — memory-instructions guard", () => {
         const sysMsgs = messages.filter((m) => m.role === "system")
         const allSys = sysMsgs.map((m) => m.content).join("\n")
         expect(allSys).toContain("Active recall protocol")
-        expect(allSys).toContain("search by keyword with an available search tool or shell command")
+        expect(allSys).toContain("Budget-truncated sections may be incomplete.")
+        expect(allSys).not.toMatch(/search by keyword with|search first, then read|history\(operation=/i)
       },
     })
   })
@@ -492,7 +493,8 @@ describe("session.llm system prompt — memory-instructions guard", () => {
         expect(allSys).toContain(path.join(sessionTemplate, "checkpoint.md"))
         expect(allSys).toContain(path.join(sessionTemplate, "notes.md"))
         expect(allSys).toContain(path.join(sessionTemplate, "tasks", "<id>", "progress.md"))
-        expect(allSys).toContain("Their real paths are given in a system reminder")
+        expect(allSys).toContain("A system reminder contains the actual paths.")
+        expect(allSys).not.toContain("use those real paths in tool calls")
         expect(allSys).not.toContain(sessionID)
         expect(allSys).not.toContain(Instance.current.project.id)
         expect(allSys).not.toContain("current_session_id")
@@ -572,7 +574,7 @@ describe("session.llm system prompt — memory-instructions guard", () => {
           expect(allSys).toContain(path.join(Global.Path.data, "memory", "global", "MEMORY.md"))
           expect(allSys).toContain("Two file types")
           expect(allSys).toContain("When to edit MEMORY.md directly")
-          expect(allSys).toContain("search first, then read matching sections")
+          expect(allSys).not.toMatch(/search by keyword with|search first, then read|history\(operation=/i)
 
           // Checkpoint-write ownership extras stay off when the flag is on.
           // (Base agent.prompt may mention the checkpoint-writer agent name;

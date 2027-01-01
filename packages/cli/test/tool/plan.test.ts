@@ -94,7 +94,7 @@ describe("tool.plan", () => {
     ),
   )
 
-  it.live("plan_exit answering No resolves with continue-planning guidance", () =>
+  it.live("plan_exit answering No keeps plan mode without requiring another tool", () =>
     provideTmpdirInstance(() =>
       Effect.gen(function* () {
         const sessions = yield* Session.Service
@@ -109,8 +109,8 @@ describe("tool.plan", () => {
         const result = yield* Fiber.join(fiber)
         expect(result.metadata).toMatchObject({ switched: false, feedback: "" })
         expect(result.output).toContain("stay in plan mode")
-        expect(result.output).toContain("question tool")
-        expect(result.output).toContain("do NOT start implementing")
+        expect(result.output).not.toMatch(/question tool|call plan_exit/)
+        expect(result.output).toMatch(/do not start implementing/i)
       }),
     ),
   )

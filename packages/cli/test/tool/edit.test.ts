@@ -206,6 +206,31 @@ describe("tool.edit", () => {
       })
     })
 
+    test("matching only the first and last lines leaves the file unchanged", async () => {
+      await using tmp = await tmpdir()
+      const filepath = path.join(tmp.path, "file.txt")
+      const original = "start\naaaa\nend"
+      await fs.writeFile(filepath, original)
+
+      await Instance.provide({
+        directory: tmp.path,
+        fn: async () => {
+          const edit = await resolve()
+          for (const replace_all of [false, true]) {
+            await expect(
+              Effect.runPromise(
+                edit.execute(
+                  { file_path: filepath, old_string: "start\nzzzz\nend", new_string: "replacement", replace_all },
+                  ctx,
+                ),
+              ),
+            ).rejects.toThrow(/^String to replace not found in file\.$/)
+            expect(await fs.readFile(filepath, "utf-8")).toBe(original)
+          }
+        },
+      })
+    })
+
     test("replaces all occurrences with replaceAll option", async () => {
       await using tmp = await tmpdir()
       const filepath = path.join(tmp.path, "file.txt")

@@ -153,7 +153,6 @@ test("a subagent run fenced by a stop ends with a cancelled outcome instead of s
               agentType: "custom",
               task: "Explore the module.",
               context: "none",
-              tools: [],
               background: true,
             })
             // The child's first request failed and it is waiting out its one-minute retry.

@@ -75,17 +75,17 @@ describe("tool.registry", () => {
     ),
   )
 
-  it.live("registers task and excludes plan mode and retired tools by default", () =>
+  it.live("registers actor and excludes plan mode and retired tools by default", () =>
     provideTmpdirInstance(() =>
       Effect.gen(function* () {
         const registry = yield* ToolRegistry.Service
         const ids = yield* registry.ids()
         const agents = yield* Agent.Service
         expect(yield* agents.get("plan")).toBeUndefined()
-        for (const id of ["todowrite", "todo", "plan_enter", "plan_exit", "notebook_edit"]) {
+        for (const id of ["task", "multiedit", "todowrite", "todo", "plan_enter", "plan_exit", "notebook_edit"]) {
           expect(ids).not.toContain(id)
         }
-        expect(ids).toContain("task")
+        expect(ids).toContain("actor")
       }),
     ),
   )
@@ -116,7 +116,7 @@ describe("tool.registry", () => {
         expect(tools.find((tool) => tool.id === "example")?.description).toBe("example tool")
         const matches = tools.filter((tool) => tool.id === "mcp_tool_search")
         expect(matches).toHaveLength(1)
-        expect(matches[0].description).toContain("Fetches full schema definitions for deferred MCP tools")
+        expect(matches[0].description).toContain("Search deferred MCP tools by name or keyword")
         expect(matches[0].description).not.toContain("replacement")
       }),
     ),

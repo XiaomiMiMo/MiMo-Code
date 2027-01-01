@@ -346,7 +346,6 @@ describe("actor.preStop ReAct loop", () => {
                 agentType: "custom",
                 task: "say something",
                 context: "none",
-                tools: [],
                 background: false,
               })
               const outcome = yield* Deferred.await(result.outcome)
@@ -427,7 +426,6 @@ describe("actor.preStop ReAct loop", () => {
                 agentType: "custom",
                 task: "go",
                 context: "none",
-                tools: [],
                 background: false,
               })
               const outcome = yield* Deferred.await(result.outcome)
@@ -516,7 +514,6 @@ describe("actor.postStop ReAct loop", () => {
                 agentType: "custom",
                 task: "do something",
                 context: "none",
-                tools: [],
                 background: false,
               })
               const outcome = yield* Deferred.await(result.outcome)
@@ -599,7 +596,6 @@ describe("actor.postStop ReAct loop", () => {
                 agentType: "custom",
                 task: "go",
                 context: "none",
-                tools: [],
                 background: false,
               })
               const outcome = yield* Deferred.await(result.outcome)
@@ -678,7 +674,6 @@ describe("actor.postStop ReAct loop", () => {
                 agentType: "custom",
                 task: "go",
                 context: "none",
-                tools: [],
                 background: false,
               })
               const outcome = yield* Deferred.await(result.outcome)
@@ -764,7 +759,6 @@ describe("actor.preStop matcher behaviour (integration)", () => {
                 agentType: "explore",
                 task: "look around",
                 context: "none",
-                tools: [],
                 background: false,
               })
               yield* Deferred.await(result.outcome)
@@ -843,7 +837,6 @@ describe("actor.preStop matcher behaviour (integration)", () => {
                 agentType: "explore",
                 task: "look around",
                 context: "none",
-                tools: [],
                 background: false,
               })
               yield* Deferred.await(result.outcome)
@@ -928,7 +921,6 @@ describe("actor.preStop matcher behaviour (integration)", () => {
                 agentType: "explore",
                 task: "x",
                 context: "none",
-                tools: [],
                 background: false,
               })
               yield* Deferred.await(r1.outcome)
@@ -941,7 +933,6 @@ describe("actor.preStop matcher behaviour (integration)", () => {
                 agentType: "review-auth",
                 task: "y",
                 context: "none",
-                tools: [],
                 background: false,
               })
               yield* Deferred.await(r2.outcome)
@@ -1030,7 +1021,6 @@ describe("actor.preStop matcher behaviour (integration)", () => {
                 agentType: "custom-peer",
                 task: "x",
                 context: "none",
-                tools: [],
                 background: false,
               })
               yield* Deferred.await(r1.outcome)
@@ -1043,7 +1033,6 @@ describe("actor.preStop matcher behaviour (integration)", () => {
                 agentType: "custom-sub",
                 task: "y",
                 context: "none",
-                tools: [],
                 background: false,
               })
               yield* Deferred.await(r2.outcome)
@@ -1131,7 +1120,6 @@ describe("actor.postStop spawning child actors", () => {
                 agentType: "outer",
                 task: "do work",
                 context: "none",
-                tools: [],
                 background: false,
               })
               yield* Deferred.await(outer.outcome)
@@ -1145,7 +1133,6 @@ describe("actor.postStop spawning child actors", () => {
                 agentType: "progress-maintainer",
                 task: "fix progress.md",
                 context: "none",
-                tools: [],
                 background: false,
               })
               yield* Deferred.await(maintainer.outcome)
@@ -1252,7 +1239,6 @@ describe("hook observability events", () => {
                 agentType: "custom-events",
                 task: "go",
                 context: "none",
-                tools: [],
                 background: false,
               })
               yield* Deferred.await(result.outcome)
@@ -1342,7 +1328,6 @@ describe("hook observability events", () => {
                 agentType: "custom-skipped",
                 task: "go",
                 context: "none",
-                tools: [],
                 background: false,
               })
               yield* Deferred.await(result.outcome)
@@ -1442,7 +1427,6 @@ describe("hook observability events", () => {
                 agentType: "custom-react",
                 task: "go",
                 context: "none",
-                tools: [],
                 background: false,
               })
               yield* Deferred.await(result.outcome)

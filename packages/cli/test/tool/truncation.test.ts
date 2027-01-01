@@ -106,61 +106,22 @@ describe("Truncate", () => {
       }),
     )
 
-    it.live("writes full output to file when truncated", () =>
-      Effect.gen(function* () {
-        const svc = yield* Truncate.Service
-        const lines = Array.from({ length: 100 }, (_, i) => `line${i}`).join("\n")
-        const result = yield* svc.output(lines, { maxLines: 10 })
+    for (const [outcome, status] of [["success", "succeeded"], ["error", "failed"]] as const) {
+      it.live(`saves the full ${outcome} output and ends the hint at the file path`, () =>
+        Effect.gen(function* () {
+          const svc = yield* Truncate.Service
+          const lines = Array.from({ length: 100 }, (_, i) => `line${i}`).join("\n")
+          const result = yield* svc.output(lines, { maxLines: 10, outcome })
 
-        expect(result.truncated).toBe(true)
-        expect(result.content).toContain("The tool call succeeded but the output was truncated")
-        expect(result.content).toContain("`grep`")
-        if (!result.truncated) throw new Error("expected truncated")
-        expect(result.outputPath).toBeDefined()
-        expect(result.outputPath).toContain("tool_")
-
-        const written = yield* Effect.promise(() => Filesystem.readText(result.outputPath!))
-        expect(written).toBe(lines)
-      }),
-    )
-
-    it.live("labels truncated error output as failed", () =>
-      Effect.gen(function* () {
-        const svc = yield* Truncate.Service
-        const content = Array.from({ length: 100 }, (_, i) => `error line ${i}`).join("\n")
-        const result = yield* svc.output(content, { maxLines: 10, outcome: "error" })
-
-        expect(result.truncated).toBe(true)
-        expect(result.content).toContain("The tool call failed but the output was truncated")
-        expect(result.content).not.toContain("The tool call succeeded")
-      }),
-    )
-
-    it.live("suggests actor tool when agent has actor permission", () =>
-      Effect.gen(function* () {
-        const svc = yield* Truncate.Service
-        const lines = Array.from({ length: 100 }, (_, i) => `line${i}`).join("\n")
-        const agent = { permission: [{ permission: "actor", pattern: "*", action: "allow" as const }] }
-        const result = yield* svc.output(lines, { maxLines: 10 }, agent as any)
-
-        expect(result.truncated).toBe(true)
-        expect(result.content).toContain("`grep`")
-        expect(result.content).toContain("actor tool")
-      }),
-    )
-
-    it.live("omits actor tool hint when agent lacks actor permission", () =>
-      Effect.gen(function* () {
-        const svc = yield* Truncate.Service
-        const lines = Array.from({ length: 100 }, (_, i) => `line${i}`).join("\n")
-        const agent = { permission: [{ permission: "actor", pattern: "*", action: "deny" as const }] }
-        const result = yield* svc.output(lines, { maxLines: 10 }, agent as any)
-
-        expect(result.truncated).toBe(true)
-        expect(result.content).toContain("`grep`")
-        expect(result.content).not.toContain("actor tool")
-      }),
-    )
+          if (!result.truncated) throw new Error("expected truncated")
+          expect(result.outputPath).toContain("tool_")
+          expect(result.content.split("\n").at(-1)).toBe(
+            `The tool call ${status} but the output was truncated. Full output saved to: ${result.outputPath}`,
+          )
+          expect(yield* Effect.promise(() => Filesystem.readText(result.outputPath))).toBe(lines)
+        }),
+      )
+    }
 
     it.live("does not write file when not truncated", () =>
       Effect.gen(function* () {

@@ -148,7 +148,7 @@ function truncateVerbatimUserMsg(text: string, capTokens: number, messageID: str
   const elidedTokens = Math.max(0, Token.estimate(text) - Token.estimate(head) - Token.estimate(tail))
   return [
     head,
-    `[…elided ${elidedTokens} tokens; messageID=${messageID}; use the history tool with operation=around then get part_id to recover full content]`,
+    `[…elided ${elidedTokens} tokens; messageID=${messageID}]`,
     tail,
   ].join("\n")
 }
@@ -487,7 +487,7 @@ function composeWriterPrompt(input: {
 }): string {
   return [
     "<system-reminder>",
-    "You are now operating in checkpoint-writer mode. Ignore the general coding-assistant framing in the system prompt above. Use only the file tools listed below.",
+    "You are now operating in checkpoint-writer mode. Ignore the general coding-assistant framing in the system prompt above.",
     "",
     "========================================================================",
     "ABSOLUTE PATHS — USE THESE VERBATIM. NEVER COMPUTE, INFER, OR MODIFY.",
@@ -498,7 +498,7 @@ function composeWriterPrompt(input: {
     `TASK_MEM_DIR    = ${input.taskMemDir}`,
     `NOTES_PATH      = ${input.notesFile}`,
     "",
-    "When using the `write` tool, the first arg MUST be one of these literal",
+    "All changes must be confined to the listed files at their literal",
     "absolute paths (or for task narrative, TASK_MEM_DIR + '/' + task_id +",
     "'/progress.md' or '/notes.md'). Do NOT abbreviate. Do NOT change",
     "parent directories. Do NOT insert paths from memory of similar projects.",
@@ -519,7 +519,7 @@ function composeWriterPrompt(input: {
     "",
     input.rangeDesc,
     "",
-    "Use the `write` tool for the checkpoint, memory, and task narrative files at the CHECKPOINT_PATH / MEMORY_PATH / TASK_MEM_DIR locations declared above. After all writes and tool calls, reply with exactly CHECKPOINT_COMPLETE.",
+    "After all updates, reply with exactly CHECKPOINT_COMPLETE.",
   ].join("\n")
 }
 
@@ -907,11 +907,6 @@ export const layer: Layer.Layer<
         taskSnapshot: tasks.map(({ id, parent_task_id, status, summary }) => ({ id, parent_task_id, status, summary })),
       })
 
-      // v6: spawn writer as subagent — shared sessionID, automatic
-      // ActorRegistry registration, automatic tool whitelist enforcement
-      // via permission system. Replaces the legacy session.create + manual
-      // forkDetach + WriterState tracking that lived here pre-Task-27.
-      //
       // Resolved via spawnRef rather than `yield* Actor.Service` to break the
       // (Actor → SessionPrompt → SessionCheckpoint → Actor) layer cycle.
       const actor = spawnRef.current
@@ -1112,7 +1107,6 @@ export const layer: Layer.Layer<
         description: `checkpoint writer for session ${input.sessionID} covering ${rangeDesc}`,
         task: promptText,
         context: "full",
-        tools: ["read", "write", "edit", "apply_patch", "glob", "grep"],
         model: {
           providerID: input.model.providerID as ProviderID,
           modelID: input.model.modelID as ModelID,
@@ -1535,7 +1529,7 @@ export const layer: Layer.Layer<
       // to that file. Non-file sections are also H1 so nothing nests under
       // the previous file by accident.
       lines.push(
-        "The sections below are auto-loaded session context already in this message. File-backed sections list their path on a `File:` line — use the `grep` tool on that path for specific facts; do not `read` the whole file again.",
+        "The sections below are auto-loaded session context already in this message. File-backed sections list their path on a `File:` line.",
       )
       lines.push("")
 

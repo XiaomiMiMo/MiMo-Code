@@ -10,7 +10,7 @@ const parameters = z.object({
   operation: z.enum(["search"]).default("search"),
   query: z.string(),
   scope: z.enum(["global", "projects", "sessions", "cc"]).optional(),
-  scope_id: z.string().optional().describe("Filter by scope id (e.g., session id, task id, project id hash)"),
+  scope_id: z.string().optional().describe("Filter by scope ID (session ID, project ID or CC project slug)"),
   type: z.string().optional().describe("Filter by memory type (pinned, snapshot, learning, progress, free, ...)"),
   limit: z.number().optional().describe("Max results (default 10)"),
 })
@@ -34,28 +34,12 @@ export const MemoryTool = Tool.define(
           if (results.length === 0) {
             return {
               title: `Memory search: 0 results`,
-              output: [
-                `No matches for "${args.query}".`,
-                ``,
-                `0 results does NOT mean it was never recorded. Escalate before giving up:`,
-                `1. Retry with FEWER / more distinctive terms — queries are OR-joined and`,
-                `   ranked, so 1-2 rare words (an exact ID, function name, flag) beat a long`,
-                `   descriptive phrase. Drop generic words ("config", "params", "database").`,
-                `2. For a LITERAL string the tokenizer splits (URLs like postgres://…, ports`,
-                `   like 5433, paths) — \`grep\` the memory dir directly; FTS can't see it.`,
-                `3. For VERBATIM recall of something a summary may have glossed over (exact`,
-                `   command, the user's precise wording) — use the history tool: search/around`,
-                `   give summaries, then get(part_id) reads the original text.`,
-                `Widen scope progressively: session → project → global → history.`,
-              ].join("\n"),
+              output: `No matches for "${args.query}".`,
               metadata: { count: 0 },
             }
           }
           const lines = [
             `Found ${results.length} match${results.length === 1 ? "" : "es"} (BM25-ranked, best first).`,
-            `A hit here is authoritative — use it even if a parallel/sibling query returned nothing.`,
-            `If you need the FULL body (snippets are truncated), \`read\` the path.`,
-            `If you need an EXACT literal (a connection string, port, token, full command line, path) and the snippet/body only paraphrases or partially shows it, the curated memory may have dropped the precise form — search the history tool, then get(part_id) for the original text.`,
             ``,
           ]
           for (const r of results) {

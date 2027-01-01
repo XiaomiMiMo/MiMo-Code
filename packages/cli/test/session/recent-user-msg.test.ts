@@ -109,7 +109,7 @@ describe("renderRebuildContext — recent user input section", () => {
         expect(out).not.toContain("middle-noise middle-noise middle-noise")
         expect(out).toContain("…elided")
         expect(out).toContain(m.id)
-        expect(out).toContain("history tool")
+        expect(out).not.toContain("history tool")
       }),
     ),
   )

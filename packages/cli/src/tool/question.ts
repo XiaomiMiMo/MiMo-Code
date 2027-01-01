@@ -37,7 +37,7 @@ export const QuestionTool = Tool.define<typeof parameters, Metadata, Question.Se
                 "Pick the best option yourself and continue. " +
                 "IMPORTANT: You MUST explicitly state which option you chose and why in your response text (not just in thinking) — " +
                 "the user will review the conversation history later and needs to see what you decided without expanding thinking blocks. " +
-                "This applies only to this question; never-ask may be turned off later, so keep using the question tool at future decision points (the user may have returned).",
+                "This applies only to this question. Never-ask may be turned off later.",
               metadata: {
                 answers: params.questions.map(() => [autoAnswer]),
               },
@@ -57,7 +57,7 @@ export const QuestionTool = Tool.define<typeof parameters, Metadata, Question.Se
 
           return {
             title: `Asked ${params.questions.length} question${params.questions.length > 1 ? "s" : ""}`,
-            output: `User has answered your questions: ${formatted}. You can now continue with the user's answers in mind.`,
+            output: `User has answered your questions: ${formatted}.`,
             metadata: {
               answers,
             },

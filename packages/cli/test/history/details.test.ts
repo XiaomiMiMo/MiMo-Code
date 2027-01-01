@@ -165,7 +165,8 @@ it.live("get reads original parts without index; Unicode pages, errors, stable m
       const plain = yield* tool.execute({ operation: "get", part_id: "prt_0000", length: 8000 }, ctx)
       expect(Buffer.byteLength(plain.output)).toBeLessThanOrEqual(20480)
       expect(plain.output).toContain("offset=0 next_offset=")
-      expect(plain.output).toContain("Continue: history operation=get")
+      expect(plain.output).toContain("has_more=true")
+      expect(plain.output).not.toContain("history operation=")
       const info = yield* tool.execute({ operation: "get", part_id: "prt_0003" }, ctx)
       expect(info.attachments).toBeUndefined()
       expect(info.output).not.toContain("YWJj")
@@ -194,7 +195,7 @@ it.live("get reads original parts without index; Unicode pages, errors, stable m
           { operation: "get", part_id: "prt_0002", attachment: "file:0" },
           { ...ctx, extra: { model } },
         )).output,
-      ).toContain("no file was read")
+      ).toContain("No file was read.")
       for (const args of [{ offset: -1 }, { offset: 1.5 }, { length: 0 }, { length: 8001 }, { length: 1.2 }])
         expect(tool.parameters.safeParse({ operation: "get", part_id: "prt_0000", ...args }).success).toBe(false)
     }),
@@ -299,7 +300,7 @@ it.live("summary and many-attachment lists have total byte budgets, locators rem
       const tool = yield* (yield* HistoryTool).init()
       const get = yield* tool.execute({ operation: "get", part_id: "prt_0000", length: 8000 }, ctx)
       expect(Buffer.byteLength(get.output)).toBeLessThanOrEqual(20480)
-      expect(get.output).toContain("Attachment list omitted")
+      expect(get.output).toContain("Attachment list truncated.")
       expect(get.output).toContain("tool: 0..1199 (1200 attachments)")
       expect(
         (yield* tool.execute(
@@ -311,6 +312,7 @@ it.live("summary and many-attachment lists have total byte budgets, locators rem
       expect(Buffer.byteLength(search.output)).toBeLessThanOrEqual(20480)
       expect(search.output).toContain("omitted")
       expect(search.output).toContain("part_id=")
+      expect(search.output).not.toMatch(/(?:use|call) history/i)
     }),
   ),
 )

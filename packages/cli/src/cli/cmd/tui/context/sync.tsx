@@ -84,7 +84,6 @@ export type WorkflowNode =
       agentType: string
       prompt: string
       model?: string
-      tools?: string[]
       schema?: boolean
       isolation?: boolean
       actorID?: string

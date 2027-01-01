@@ -4,8 +4,7 @@ import { Instance } from "../project/instance"
 
 import PROMPT_DEFAULT from "./prompt/default.txt"
 import PROMPT_GPT from "./prompt/gpt.txt"
-import { Provider } from "@/provider"
-import { sortVisionModels } from "@/provider/provider"
+import type { Provider } from "@/provider"
 import type { Agent } from "@/agent/agent"
 import { Permission } from "@/permission"
 import { Skill } from "@/skill"
@@ -38,15 +37,14 @@ export const layer = Layer.effect(
   Service,
   Effect.gen(function* () {
     const skill = yield* Skill.Service
-    const providerService = yield* Provider.Service
 
     return Service.of({
       environment: Effect.fn("SystemPrompt.environment")(function* (model: Provider.Model) {
         if (!Flag.MIMOCODE_ENABLE_DYNAMIC_SYSTEM_PROMPT) return []
         const project = Instance.project
-        const base = [
+        return [
           [
-            `You are MiMo Code Agent, built by Xiaomi MiMo Team. You are an interactive agent that helps users with software engineering tasks. Use the instructions below and the tools available to you to assist the user.`,
+            `You are MiMo Code Agent, built by Xiaomi MiMo Team. You are an interactive agent that helps users with software engineering tasks.`,
             `You are powered by the model named ${model.api.id}. The exact model ID is ${model.providerID}/${model.api.id}`,
             `Here is some useful information about the environment you are running in:`,
             `<env>`,
@@ -58,36 +56,6 @@ export const layer = Layer.effect(
           ].join("\n"),
           `IMPORTANT: Your response must ALWAYS strictly follow the same major language as the user.`,
         ]
-        if (!model.capabilities.input.image) {
-          // If the provider list changes mid-session, this block may differ
-          // between turns and break the cached system prefix.
-          const visionModels = yield* providerService
-            .list()
-            .pipe(
-              Effect.map((providers) =>
-                sortVisionModels(
-                  Object.values(providers)
-                    .flatMap((info) => Object.values(info.models))
-                    .filter((m) => m.capabilities.input.image === true),
-                )
-                  .map((m) => `${m.providerID}/${m.id}`)
-                  .slice(0, 3),
-              ),
-            )
-            .pipe(Effect.orElseSucceed(() => [] as string[]))
-          base.push(
-            [
-              `<vision-capability>`,
-              `The current model cannot interpret images.`,
-              `For visual analysis, switch to a model that supports image input or delegate to a vision-capable subagent if available. Pass the image file path so the subagent can \`read_image\` it.`,
-              visionModels.length
-                ? `Configured vision candidates: ${visionModels.join(", ")}. If the actor tool is available, see \`actor models --vision\` for the full list.`
-                : `Configure a vision-capable model if needed.`,
-              `Use OCR if you only need the text, or \`hexdump -C <path>\` to inspect the raw bytes.`,
-            ].join("\n"),
-          )
-        }
-        return base
       }),
 
       skillCatalog: Effect.fn("SystemPrompt.skillCatalog")(function* (agent: Agent.Info) {
@@ -113,9 +81,6 @@ export const layer = Layer.effect(
   }),
 )
 
-export const defaultLayer = layer.pipe(
-  Layer.provide(Skill.defaultLayer),
-  Layer.provide(Provider.defaultLayer),
-)
+export const defaultLayer = layer.pipe(Layer.provide(Skill.defaultLayer))
 
 export * as SystemPrompt from "./system"

@@ -1,2 +1,1 @@
-Search Exa for API references, library documentation and code examples. Include the framework and task in the query, e.g. "React useState examples".
-Lower `tokensNum` for focused questions or raise it for comprehensive documentation.
+Search Exa for API references, library documentation and code examples. `tokensNum` controls the result size.

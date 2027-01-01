@@ -2095,7 +2095,6 @@ export type PermissionConfig =
       grep?: PermissionRuleConfig
       list?: PermissionRuleConfig
       bash?: PermissionRuleConfig
-      task?: PermissionRuleConfig
       actor?: PermissionRuleConfig
       external_directory?: PermissionRuleConfig
       question?: PermissionActionConfig
@@ -3061,10 +3060,6 @@ export type Config = {
     control_model?: string
   }
   experimental?: {
-    /**
-     * Expose the task tool to models (default off).
-     */
-    enable_task_tool?: boolean
     /**
      * Allow autonomous actor delegation (default on). Explicit @agent requests remain available.
      */

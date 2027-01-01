@@ -10,11 +10,7 @@ import { RecoverableError } from "@/tool/recoverable"
 
 const DAY_MS = 24 * 60 * 60 * 1000
 
-// Shared recovery message for every mutate-by-id miss, so the agent learns one
-// pattern. Wrapped in RecoverableError at each call site so the TUI mutes it
-// (agent-recoverable) while the guidance still reaches the model.
-const notFoundMessage = (id: string) =>
-  `Task ${id} not found. Use \`task list\` to see valid task IDs, or \`task create\` to add one.`
+const notFoundMessage = (id: string) => `Task ${id} not found.`
 
 type TaskRow = typeof TaskTable.$inferSelect
 type TaskEventRow = typeof TaskEventTable.$inferSelect

@@ -20,7 +20,7 @@ function canonical(value: unknown): unknown {
 }
 
 // Content hash for one agent() call: sha256 over the SEMANTIC fields only
-// (prompt + agentType/model/schema/phase). label/tools/isolation are
+// (prompt + agentType/model/schema/phase). label/isolation are
 // display/dispatch only and are excluded so they never bust the cache.
 export function journalKeyBase(prompt: string, opts: {
   agentType?: string

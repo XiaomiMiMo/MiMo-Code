@@ -54,7 +54,6 @@ import type { WebFetchTool } from "@/tool/webfetch"
 import type { CodeSearchTool } from "@/tool/codesearch"
 import type { WebSearchTool } from "@/tool/websearch"
 import type { ActorTool } from "@/tool/actor"
-import type { TaskTool } from "@/tool/task"
 import type { QuestionTool } from "@/tool/question"
 import type { SkillTool } from "@/tool/skill"
 import type { WorkflowTool } from "@/tool/workflow"
@@ -667,10 +666,10 @@ export function Session() {
           })
           return
         }
-        // Ask a read-only side question via fork-query. Keep the prompt dialog
+        // Ask a side question via fork-query. Keep the prompt dialog
         // mounted in a busy/spinner state across the (multi-second) blocking
         // `ask` so the user gets immediate feedback, then swap in the answer.
-        // READ-ONLY + EPHEMERAL: the answer is shown in a dismissible dialog and
+        // The answer is shown in a dismissible dialog and
         // never injected into the conversation.
         await DialogPrompt.ask(
           dialog,
@@ -2251,9 +2250,6 @@ function ToolPart(props: { last: boolean; part: ToolPart; message: AssistantMess
         <Match when={props.part.tool === "actor"}>
           <Task {...toolprops} />
         </Match>
-        <Match when={props.part.tool === "task"}>
-          <WorkItemTask {...toolprops} />
-        </Match>
         <Match when={props.part.tool === "apply_patch"}>
           <ApplyPatch {...toolprops} />
         </Match>
@@ -2345,27 +2341,6 @@ function GenericTool(props: ToolProps<any>) {
         </box>
       </BlockTool>
     </Show>
-  )
-}
-
-// Inline renderer for the work-item `task` tool (distinct from <Task>, which
-// renders the subagent-spawning `actor` tool). Shows the operation as a concise
-// one-liner derived from the nested `{ operation: { action } }` discriminator,
-// so task create/start/done don't fall through to GenericTool's raw-JSON dump.
-function WorkItemTask(props: ToolProps<typeof TaskTool>) {
-  const summary = createMemo(() => {
-    const op = (props.input as { operation?: Record<string, any> }).operation
-    if (!op || typeof op !== "object") return "task"
-    const verb = typeof op.action === "string" ? op.action : "task"
-    if (verb === "create") return op.summary ? `create "${op.summary}"` : "create"
-    if (verb === "list") return op.status ? `list ${op.status}` : "list"
-    if (op.id) return `${verb} ${op.id}`
-    return verb
-  })
-  return (
-    <InlineTool icon="#" pending="Updating tasks..." complete={true} part={props.part}>
-      task {summary()}
-    </InlineTool>
   )
 }
 

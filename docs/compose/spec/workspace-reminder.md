@@ -105,7 +105,6 @@ Client-owned reminders are still placed only on the message the client sends, so
 
 - Compose protocol promotion (`COMPOSE_REMINDER_MARKER`) and skill catalog recognition (`isSkillCatalogReminder`): their producers live outside this repository or carry legacy text-only data; migrating them needs coordinated producer changes.
 - Restructuring MCP's announcement diff.
-- `<vision-capability>` still sits behind the dynamic system prompt flag; moving it is a separate change.
 - The Desktop-side deletion (S2.5) ships as a follow-up PR in the Desktop repository.
 - Re-injecting client-owned reminders per context window (e.g. a client-declared `scope: "window"` replayed from the latest tagged part); not needed while the remaining Desktop first-message facts are non-blocking.
 

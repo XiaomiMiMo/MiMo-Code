@@ -17,6 +17,7 @@ export interface LLMCapture {
   model: string
   /** Raw messages array from the OpenAI-compatible request body */
   messages: Array<{ role: string; content: unknown }>
+  tools?: Array<{ function: { name: string } }>
 }
 
 type ScriptedResponse = {
@@ -261,8 +262,8 @@ export function startScriptedLLMServer(responses: ScriptedResponse[]): ScriptedL
         return new Response("not found", { status: 404 })
       }
 
-      const body = (await req.json()) as { model: string; messages: Array<{ role: string; content: unknown }> }
-      captures.push({ model: body.model, messages: body.messages })
+      const body = (await req.json()) as LLMCapture
+      captures.push({ model: body.model, messages: body.messages, tools: body.tools })
 
       const response = responses[Math.min(callIdx, responses.length - 1)]
       callIdx++

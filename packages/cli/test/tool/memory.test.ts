@@ -51,6 +51,9 @@ describe("memory tool", () => {
         const result = yield* tool.execute({ operation: "search", query: "JWT" }, ctx)
 
         expect(result.output).toContain("auth.md")
+        expect(result.output).toContain("<<JWT>> signing notes")
+        expect(result.output).not.toMatch(/`read`|`grep`|history tool|authoritative|EXACT literal/i)
+        expect(tool.description).not.toMatch(/history tool|`grep`|Read tool|escalate|authoritative/i)
         // [TP-R6-07] The public tool searches Chinese and presents original text.
         for (const query of ["项目知识", "项目 知识", "文档"]) {
           const result = yield* tool.execute({ operation: "search", query }, ctx)
@@ -69,7 +72,8 @@ describe("memory tool", () => {
         const tool = yield* info.init()
         const result = yield* tool.execute({ operation: "search", query: "nonexistent" }, ctx)
 
-        expect(result.output).toContain("No matches")
+        expect(result.output).toBe('No matches for "nonexistent".')
+        expect(result.metadata.count).toBe(0)
       }),
     ),
   )

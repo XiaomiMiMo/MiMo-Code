@@ -1184,7 +1184,7 @@ export function Prompt(props: PromptProps) {
       // slashes match the exact `/btw` token and drop args, so handle the
       // arg-bearing form here. Show a busy/spinner dialog immediately for
       // instant feedback across the blocking fork-query, then swap in the
-      // answer. READ-ONLY + EPHEMERAL: render the answer in a dismissible
+      // answer. Render the answer in a dismissible
       // dialog, never inject it into the conversation.
       const question = inputText.slice("/btw ".length).trim()
       if (question)

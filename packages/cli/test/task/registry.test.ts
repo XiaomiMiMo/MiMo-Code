@@ -118,7 +118,7 @@ describe("TaskRegistry not-found is agent-recoverable", () => {
         if (exit._tag !== "Failure") return
         const err = Cause.squash(exit.cause)
         expect(isRecoverableError(err)).toBe(true)
-        expect((err as Error).message).toContain("task list")
+        expect((err as Error).message).toMatch(/^Task \S+ not found\.$/)
       }),
     ),
   )

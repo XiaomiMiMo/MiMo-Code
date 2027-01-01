@@ -1,14 +1,1 @@
-Request to exit plan mode and switch to build agent for implementation.
-
-Only call this tool in plan mode. Switching to build requires user approval.
-
-Call this tool:
-- After you have written a complete plan to the plan file
-- After you have clarified any questions with the user
-- When you are confident the plan is ready for implementation
-
-Do NOT call this tool:
-- If you are not currently in plan mode
-- Before you have created or finalized the plan
-- If you still have unanswered questions about the implementation
-- If the user has indicated they want to continue planning
+Request user approval to switch from plan mode to build mode for implementation. Requires plan mode and a completed plan file.

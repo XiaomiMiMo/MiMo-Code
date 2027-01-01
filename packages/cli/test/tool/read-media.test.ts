@@ -197,7 +197,7 @@ describe("tool.read_image", () => {
     }),
   )
 
-  it.live("refuses a sniffed BMP outside the allowlist with a conversion hint", () =>
+  it.live("refuses a sniffed BMP outside the allowlist without suggesting a converter", () =>
     Effect.gen(function* () {
       const dir = yield* tmpdirScoped()
       const bmp = Buffer.alloc(58)
@@ -208,7 +208,7 @@ describe("tool.read_image", () => {
       expect(result.attachments).toBeUndefined()
       expect(result.output).toContain('Cannot attach image "screenshot.png" (image/bmp)')
       expect(result.output).toContain("image/jpeg, image/png, image/webp, image/gif")
-      expect(result.output).toContain("/tmp/example.png")
+      expect(result.output).not.toMatch(/ffmpeg|convert it first/i)
     }),
   )
 
@@ -259,7 +259,7 @@ describe("tool.read_image", () => {
     }),
   )
 
-  it.live("returns a vision-subagent hint without reading for a model without image input", () =>
+  it.live("reports missing image support without reading or suggesting another tool", () =>
     Effect.gen(function* () {
       const dir = yield* tmpdirScoped()
       yield* put(path.join(dir, "image.png"), png)
@@ -271,7 +271,7 @@ describe("tool.read_image", () => {
       })
       expect(result.attachments).toBeUndefined()
       expect(result.output).toContain('Cannot read image "image.png" — the current model has no vision support')
-      expect(result.output).toContain("actor models --vision")
+      expect(result.output).not.toMatch(/actor models|delegate|OCR|hexdump/)
       expect(result.output).not.toContain("--model ")
       expect(items).toEqual([])
     }),
@@ -343,7 +343,7 @@ describe("tool.read_audio and read_video", () => {
       expect(result.attachments).toBeUndefined()
       expect(result.output).toContain('Cannot attach audio "clip.aac" (audio/aac)')
       expect(result.output).toContain("audio/wav")
-      expect(result.output).toContain("/tmp/example.wav")
+      expect(result.output).not.toMatch(/ffmpeg|convert it first/i)
     }),
   )
 
@@ -356,7 +356,7 @@ describe("tool.read_audio and read_video", () => {
       expect(result.attachments).toBeUndefined()
       expect(result.output).toContain('Cannot attach video "clip.webm" (video/webm)')
       expect(result.output).toContain("video/mp4")
-      expect(result.output).toContain("/tmp/example.mp4")
+      expect(result.output).not.toMatch(/ffmpeg|convert it first/i)
     }),
   )
 

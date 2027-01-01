@@ -9,7 +9,7 @@ source: https://github.com/XiaomiMiMo/MiMo-Code/pull/2829
 
 ## Report
 
-**What was built** — Three built-in tools, `read_image`, `read_audio` and `read_video` (`src/tool/read-media.ts`, shared path/miss helpers in `src/tool/read-common.ts`). Each has a single `file_path` parameter and a static description. The registry offers a tool only when the turn's model, through its adapter, supports that input kind (an `unknown` adapter verdict hides it, and so does an unresolvable model). The tools are hidden in Codex mode, and each one re-checks the gate when it runs. `read` now handles text and directories only: media fails with `Cannot read binary file`, and the model-dependent `describeMedia` paragraph is gone. `@`-mentions of media files are sniffed. Images, audio and video go to the matching media tool; a PDF is inlined only for a model with PDF input and otherwise stays a path reference. Permission (`read` governs the three tools), parallel-readonly gating, dream/distill allowlists, compaction, the system-prompt vision hint, TUI/run rendering and ACP kinds are all wired. A follow-up ([S2.6]) labels media calls in the TUI and `mimo run` as `Read image|audio|video <path>`, rendered by the existing `Read` renderer through a dependency-free id → kind mapping (`tool/media-kind.ts`).
+**What was built** — Three built-in tools, `read_image`, `read_audio` and `read_video` (`src/tool/read-media.ts`, shared path/miss helpers in `src/tool/read-common.ts`). Each has a single `file_path` parameter and a static description. The registry offers a tool only when the turn's model, through its adapter, supports that input kind (an `unknown` adapter verdict hides it, and so does an unresolvable model). The tools are hidden in Codex mode, and each one re-checks the gate when it runs. `read` now handles text and directories only: media fails with `Cannot read binary file`, and the model-dependent `describeMedia` paragraph is gone. `@`-mentions of media files are sniffed. Images, audio and video go to the matching media tool; a PDF is inlined only for a model with PDF input and otherwise stays a path reference. Permission (`read` governs the three tools), parallel-readonly gating, dream/distill allowlists, compaction, TUI/run rendering and ACP kinds are all wired. A follow-up ([S2.6]) labels media calls in the TUI and `mimo run` as `Read image|audio|video <path>`, rendered by the existing `Read` renderer through a dependency-free id → kind mapping (`tool/media-kind.ts`).
 
 **Verification**
 - `bun run typecheck` (packages/cli): PASS.
@@ -54,14 +54,14 @@ PDF gets no tool. The bundled pdf skill already covers it — text extraction by
 
 `ToolRegistry.available()` resolves the turn's model (`provider.getModel(providerID, modelID)`, defect → `undefined`) and drops each media tool whose gate in [S2.1] fails. An unresolvable model hides all three.
 
-- Codex/GPT mode (`useGPTTools`) is unchanged: the three tools are hidden there exactly like `read`, and `view_image` keeps its current behavior.
+- Codex mode hides the three media tools and exposes `view_image` only for models with image input.
 - Agent `toolAllowlist` and subagent filtering apply after this, as today.
 - Exec/tool-script dispatch goes through `available()`, so it sees the same set.
 - The model-dependent `describeMedia` paragraph and `describeReadMedia` are removed; each media tool has a static description (formats and size limit). The tool **list** now varies with model capability where the `read` **description** varied before, so prefix-cache stability across turns of one model is unchanged.
 
 ### [S2.3] Execution-time gate
 
-Each media tool re-checks its gate at execution against the model resolved the same way `read` does today (`ctx.extra.model`, else the last user message's model). On failure it returns an output (not an error) stating the current model has no such input support and the file was not read. For `read_image` on a non-vision model the existing vision-subagent dispatch hint is kept.
+Each media tool re-checks its gate at execution against the model resolved the same way `read` does today (`ctx.extra.model`, else the last user message's model). On failure it returns an output (not an error) stating the current model has no such input support and the file was not read.
 
 ### [S2.4] `read` becomes text and directory only
 
@@ -71,7 +71,7 @@ Each media tool re-checks its gate at execution against the model resolved the s
 
 ### [S2.5] Callers and wiring
 
-- `session/system.ts` `<vision-capability>`: the subagent hint says the subagent can `read_image` the file.
+- The dynamic environment prompt is independent of image input support and the provider catalog.
 - `session/prompt.ts` `@file` resolution: text and directory parts still call `read`. Media parts keep their current inline path; the synthetic "Called the `…` tool" line names `read_audio`/`read_video` for audio/video and stays `read` for PDF.
 - `@`-mentions (TUI autocomplete, `insertFileReference`, ACP resource links, command-template `@path`) arrive as `text/plain` whatever the file holds. Their MIME is sniffed first: a PDF takes the inline PDF path above when the model declares PDF input, and otherwise stays a path reference (`[Attached local file: <path>]` plus a no-PDF-input note) without its bytes being read or stored; an image, audio or video file is passed to `read_image`/`read_audio`/`read_video` with the turn's model (synthetic line names that tool), so a capable model still receives the attachment and an incapable one gets the tool's gate output.
 - `ToolRegistry.named()` also returns the three media tools (`media.image|audio|video`) for that dispatch. The registry gates only the built-in media tools; a plugin tool that replaces one of those ids is not gated.
@@ -108,9 +108,9 @@ Stored sessions need no migration: past `read` tool parts keep their name, outpu
 ## Tasks
 
 - [x] T1: `src/tool/read-media.ts` with `read_image`, `read_audio`, `read_video` and their descriptions — acceptance: tests cover each tool's success attachment, wrong-format refusal, oversized refusal before read (image shrink path included), missing file, directory, and the execution-time gate output for an incapable model (covers: S2.1, S2.3)
-- [x] T2: Registry visibility — acceptance: registry tests show a text-only model sees none of the three; an image-only model sees only `read_image`; an audio+video model on `@ai-sdk/anthropic` or an undeclared adapter sees neither `read_audio` nor `read_video`, on `@ai-sdk/openai-compatible` sees both; Codex mode sees none and keeps `view_image`; `describeMedia` is gone (covers: S2.2; depends: T1)
+- [x] T2: Registry visibility — acceptance: registry tests show a text-only model sees none of the three; an image-only model sees only `read_image`; an audio+video model on `@ai-sdk/anthropic` or an undeclared adapter sees neither `read_audio` nor `read_video`, on `@ai-sdk/openai-compatible` sees both; Codex mode sees none and gates `view_image` on image input; `describeMedia` is gone (covers: S2.2; depends: T1)
 - [x] T3: Strip media from `read` — acceptance: `read` on png/pdf/wav/mp4 fails with `Cannot read binary file`, including for a model that declares those modalities; text and directory behavior and existing text tests unchanged; `read.txt` updated (covers: S2.4; depends: T1)
-- [x] T4: Callers and wiring per [S2.5] — acceptance: permission test shows denying `read` disables the three tools; system prompt vision hint names `read_image`; TUI/run render the tools; `bun typecheck` passes (covers: S2.5; depends: T2, T3)
+- [x] T4: Callers and wiring per [S2.5] — acceptance: permission test shows denying `read` disables the three tools; image input does not affect the system prompt; TUI/run render the tools; `bun typecheck` passes (covers: S2.5; depends: T2, T3)
 - [x] T5: Kind-labelled media rendering per [S2.6] — acceptance: `mediaToolKind` maps exactly the three ids and nothing else (unit test); TUI and `run.ts` print `Read image|audio|video <path>` (a `mimo run` from source shows `Read image <path>` for a `read_image` call); `bun typecheck` passes (covers: S2.6)
 
 ## Journey log

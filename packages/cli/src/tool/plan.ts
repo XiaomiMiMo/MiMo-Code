@@ -61,8 +61,7 @@ export const PlanExitTool = Tool.define(
           if (answer === "No") {
             return {
               title: "Staying in plan mode",
-              output:
-                "User chose to stay in plan mode and continue refining the plan. Plan mode is still active — do NOT start implementing. Use the question tool to ask the user which aspects of the plan they want to refine or change, then update the plan file accordingly and call plan_exit again when ready.",
+              output: "User chose to stay in plan mode and continue refining the plan. Do NOT start implementing.",
               metadata: { switched: false, feedback: "" },
             }
           }
@@ -70,7 +69,7 @@ export const PlanExitTool = Tool.define(
           if (answer !== "Yes") {
             return {
               title: "User provided feedback",
-              output: `User chose not to switch yet and provided feedback: ${answer}\n\nPlan mode is still active — do NOT start implementing. Address the feedback by refining the plan file, then call plan_exit again when the plan is ready.`,
+              output: `User chose not to switch yet and provided feedback: ${answer}\n\nPlan mode is still active — do NOT start implementing.`,
               metadata: { switched: false, feedback: answer },
             }
           }

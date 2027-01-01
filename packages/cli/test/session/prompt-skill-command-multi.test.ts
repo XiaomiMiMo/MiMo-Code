@@ -468,7 +468,6 @@ describe("skill catalog inheritance with memory enabled", () => {
             contextWatermark: undefined,
             background: true,
             lifecycle: "ephemeral",
-            tools: ["read", "write", "edit"],
           })
 
           yield* prompt

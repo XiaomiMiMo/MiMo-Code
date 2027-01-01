@@ -414,12 +414,12 @@ function PermissionRequestPrompt(props: { request: PermissionRequest }) {
               }
             }
 
-            if (permission === "task") {
+            if (permission === "actor") {
               const type = typeof data.subagent_type === "string" ? data.subagent_type : "Unknown"
               const desc = typeof data.description === "string" ? data.description : ""
               return {
                 icon: "#",
-                title: `${Locale.titlecase(type)} Task`,
+                title: `${Locale.titlecase(type)} Actor`,
                 body: (
                   <Show when={desc}>
                     <box paddingLeft={1}>

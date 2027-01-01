@@ -1,3 +1,2 @@
 Search file contents by regex and return matching paths and line numbers sorted by modification time.
 Omit `path` to search the current directory. Filter files with an `include` glob such as "*.{ts,tsx}".
-Use Bash with `rg` to count matches. For open-ended searches requiring multiple rounds, consider Actor when available.

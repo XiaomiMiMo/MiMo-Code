@@ -87,7 +87,6 @@ const scaffold = Effect.gen(function* () {
     contextWatermark: undefined,
     background: false,
     lifecycle: "persistent",
-    tools: undefined,
   })
 
   const writerHost = yield* sessions.create({ parentID: root.id as SessionID, title: "checkpoint-writer: root" })
@@ -101,7 +100,6 @@ const scaffold = Effect.gen(function* () {
     contextWatermark: undefined,
     background: true,
     lifecycle: "ephemeral",
-    tools: undefined,
   })
 
   const askFork = yield* sessions.create({ parentID: root.id as SessionID, title: "ask: what is the status" })
@@ -115,7 +113,6 @@ const scaffold = Effect.gen(function* () {
     contextWatermark: undefined,
     background: false,
     lifecycle: "ephemeral",
-    tools: undefined,
   })
 
   const unregistered = yield* sessions.create({
@@ -134,7 +131,6 @@ const scaffold = Effect.gen(function* () {
     contextWatermark: undefined,
     background: true,
     lifecycle: "ephemeral",
-    tools: undefined,
   })
 
   return { sessions, root, peer, writerHost, askFork, unregistered, writerRoot }

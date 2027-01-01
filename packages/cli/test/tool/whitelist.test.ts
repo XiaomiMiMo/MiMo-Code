@@ -1,7 +1,7 @@
 import { Worktree } from "../../src/worktree"
 import { NodeFileSystem } from "@effect/platform-node"
 import { FetchHttpClient } from "effect/unstable/http"
-import { afterEach, describe, expect, test } from "bun:test"
+import { afterEach, describe, expect } from "bun:test"
 import { Effect, Layer } from "effect"
 import { Agent as AgentSvc } from "../../src/agent/agent"
 import { Bus } from "../../src/bus"
@@ -36,6 +36,8 @@ import { SystemPrompt } from "../../src/session/system"
 import { Snapshot } from "../../src/snapshot"
 import { ToolRegistry } from "../../src/tool"
 import { Truncate } from "../../src/tool"
+import { ActorRegistryTable } from "../../src/actor/actor.sql"
+import { Database, and, eq } from "../../src/storage"
 import { ActorRegistry } from "../../src/actor/registry"
 import { ActorWaiter } from "../../src/actor/waiter"
 import { Memory } from "../../src/memory"
@@ -274,178 +276,91 @@ function providerCfg(url: string) {
   }
 }
 
-describe("Tool whitelist (Task 14)", () => {
-  it.live("rejects bash when actor.tools = ['read'] and tool is not in whitelist", () =>
-    provideTmpdirServer(
-      Effect.fnUntraced(function* ({ llm }) {
-        const prompt = yield* SessionPrompt.Service
-        const sessions = yield* Session.Service
-        const reg = yield* ActorRegistry.Service
-
-        const session = yield* sessions.create({
-          title: "whitelist test",
-          permission: [{ permission: "*", pattern: "*", action: "allow" }],
-        })
-
-        // Register a subagent actor on this session with a tools whitelist
-        // that excludes "bash". The runtime guard should reject the bash
-        // call below and the model should still finish via the second turn.
-        const actorID = "build-1"
-        yield* reg.register({
-          sessionID: session.id,
-          actorID,
-          mode: "subagent",
-          agent: "build",
-          description: "test actor",
-          contextMode: "none",
-          background: false,
-          lifecycle: "ephemeral",
-          tools: ["read"],
-        })
-
-        // Turn 1: model emits a bash tool call. Turn 2: model wraps up.
-        yield* llm.tool("bash", { command: "echo hello" })
-        yield* llm.text("done")
-
-        yield* prompt.prompt({
-          sessionID: session.id,
-          agent: "build",
-          agentID: actorID,
-          model: ref,
-          parts: [{ type: "text", text: "please run echo" }],
-        })
-
-        // Locate the bash tool part in the persisted message stream.
-        // Use agentID="*" to include the subagent slice (actorID="build-1"),
-        // since filterCompactedEffect defaults to the "main" slice only.
-        const msgs = yield* MessageV2.filterCompactedEffect(session.id, { agentID: "*" })
-        const tool = msgs
-          .flatMap((msg) => msg.parts)
-          .find(
-            (part): part is MessageV2.ToolPart & { state: MessageV2.ToolStateCompleted } =>
-              part.type === "tool" && part.tool === "bash" && part.state.status === "completed",
-          )
-
-        expect(tool).toBeDefined()
-        if (!tool) return
-        // The rejection branch routes through completeToolCall with our
-        // rejection metadata. The body must mention the tool is not permitted.
-        expect(tool.state.metadata?.rejected).toBe(true)
-        expect(tool.state.metadata?.reason).toBe("tool-whitelist")
-        expect(tool.state.output).toContain("not in this actor's whitelist")
-        expect(tool.state.output.toLowerCase()).toContain("bash")
-      }),
-      { git: true, config: providerCfg },
-    ),
-  )
-
-  it.live("permits bash when actor.tools = 'INHERIT' (no runtime restriction)", () =>
-    provideTmpdirServer(
-      Effect.fnUntraced(function* ({ llm }) {
-        const prompt = yield* SessionPrompt.Service
-        const sessions = yield* Session.Service
-        const reg = yield* ActorRegistry.Service
-
-        const session = yield* sessions.create({
-          title: "inherit test",
-          permission: [{ permission: "*", pattern: "*", action: "allow" }],
-        })
-        const actorID = "build-2"
-        yield* reg.register({
-          sessionID: session.id,
-          actorID,
-          mode: "subagent",
-          agent: "build",
-          description: "inherit test actor",
-          contextMode: "none",
-          background: false,
-          lifecycle: "ephemeral",
-          tools: "INHERIT",
-        })
-
-        // The bash tool should NOT be rejected here. We don't actually run a
-        // bash command — instead we just send a text reply so the loop exits
-        // and verify there is no rejected tool part.
-        yield* llm.text("done")
-
-        yield* prompt.prompt({
-          sessionID: session.id,
-          agent: "build",
-          agentID: actorID,
-          model: ref,
-          parts: [{ type: "text", text: "no tool call needed" }],
-        })
-
-        // Use agentID="*" to include the subagent slice (actorID="build-2"),
-        // since filterCompactedEffect defaults to the "main" slice only.
-        const msgs = yield* MessageV2.filterCompactedEffect(session.id, { agentID: "*" })
-        const rejected = msgs
-          .flatMap((msg) => msg.parts)
-          .find((part) => part.type === "tool" && part.state.status === "completed" && (part.state.metadata?.rejected as unknown) === true)
-        expect(rejected).toBeUndefined()
-      }),
-      { git: true, config: providerCfg },
-    ),
-  )
-
-  it.live("permits the exec gateway while enforcing its nested Codex-mode tool whitelist", () =>
-    provideTmpdirServer(
-      Effect.fnUntraced(function* ({ llm }) {
-        const prompt = yield* SessionPrompt.Service
-        const sessions = yield* Session.Service
-        const reg = yield* ActorRegistry.Service
-        const session = yield* sessions.create({
-          title: "nested whitelist test",
-          permission: [{ permission: "*", pattern: "*", action: "allow" }],
-        })
-        const actorID = "build-3"
-        yield* reg.register({
-          sessionID: session.id,
-          actorID,
-          mode: "subagent",
-          agent: "build",
-          description: "nested whitelist actor",
-          contextMode: "none",
-          background: false,
-          lifecycle: "ephemeral",
-          tools: ["bash"],
-        })
-
-        yield* llm.tool("exec", {
-          code: 'return await tools.bash({ command: "printf nested-ok" })',
-        })
-        yield* llm.text("done")
-
-        yield* prompt.prompt({
-          sessionID: session.id,
-          agent: "build",
-          agentID: actorID,
-          model: gptRef,
-          harness: "codex",
-          parts: [{ type: "text", text: "run the nested command" }],
-        })
-
-        const exec = (yield* MessageV2.filterCompactedEffect(session.id, { agentID: "*" }))
-          .flatMap((message) => message.parts)
-          .find(
-            (part): part is MessageV2.ToolPart & { state: MessageV2.ToolStateCompleted } =>
-              part.type === "tool" && part.tool === "exec" && part.state.status === "completed",
-          )
-        expect(exec?.state.metadata?.rejected).not.toBe(true)
-        expect(exec?.state.output).toContain("nested-ok")
-      }),
-      { git: true, config: providerCfg },
-    ),
-  )
-
-  test("checkpoint-writer config has toolAllowlist [read, write, edit, glob, grep] (F3a)", async () => {
-    const src = await Bun.file(`${import.meta.dir}/../../src/agent/agent.ts`).text()
-    const checkpointWriterBlock = src.match(/"checkpoint-writer":\s*\{[\s\S]*?toolAllowlist:\s*\[[^\]]*\]/)
-    expect(checkpointWriterBlock).toBeTruthy()
-    expect(checkpointWriterBlock![0]).toContain('"read"')
-    expect(checkpointWriterBlock![0]).toContain('"write"')
-    expect(checkpointWriterBlock![0]).toContain('"edit"')
-    expect(checkpointWriterBlock![0]).toContain('"glob"')
-    expect(checkpointWriterBlock![0]).toContain('"grep"')
+describe("Actors registered before tool lists were retired", () => {
+  const legacyActor = Effect.fnUntraced(function* (tools: string[], bash: "allow" | "deny") {
+    const registry = yield* ActorRegistry.Service
+    const sessions = yield* Session.Service
+    const session = yield* sessions.create({
+      title: "Legacy actor",
+      permission: [{ permission: "bash", pattern: "*", action: bash }],
+    })
+    const actorID = "build-1"
+    const actor = yield* registry.register({
+      sessionID: session.id,
+      actorID,
+      mode: "subagent",
+      agent: "build",
+      description: "Legacy actor",
+      contextMode: "none",
+      background: false,
+      lifecycle: "ephemeral",
+    })
+    expect(actor).not.toHaveProperty("tools")
+    // Simulate opening a session from a version that persisted per-actor tool lists.
+    Database.use((db) =>
+      db
+        .update(ActorRegistryTable)
+        .set({ tools })
+        .where(and(eq(ActorRegistryTable.session_id, session.id), eq(ActorRegistryTable.actor_id, actorID)))
+        .run(),
+    )
+    const restored = yield* registry.get(session.id, actorID)
+    expect(restored?.actorID).toBe(actorID)
+    expect(restored).not.toHaveProperty("tools")
+    return { sessionID: session.id, agentID: actorID, agent: "build" }
   })
+
+  for (const harness of ["default", "codex"] as const) {
+    it.live(`ignores a persisted read-only list for ${harness} tool calls`, () =>
+      provideTmpdirServer(
+        Effect.fnUntraced(function* ({ llm }) {
+          const prompt = yield* SessionPrompt.Service
+          const actor = yield* legacyActor(["read"], "allow")
+          const command = "printf '%s%s' legacy- result"
+          const tool = harness === "codex" ? "exec" : "bash"
+          if (harness === "codex") {
+            yield* llm.tool("exec", { code: `return await tools.bash(${JSON.stringify({ command })})` })
+          } else {
+            yield* llm.tool("bash", { command })
+          }
+          yield* llm.text("done")
+          yield* prompt.prompt({
+            ...actor,
+            harness,
+            model: harness === "codex" ? gptRef : ref,
+            parts: [{ type: "text", text: "run the command" }],
+          })
+
+          const requests = yield* llm.inputs
+          const tools = requests[0].tools as { function: { name: string } }[]
+          expect(tools.map((t) => t.function.name)).toContain(tool)
+          const messages = yield* MessageV2.filterCompactedEffect(actor.sessionID, { agentID: actor.agentID })
+          const part = messages.flatMap((m) => m.parts).find((p) => p.type === "tool" && p.tool === tool)
+          expect(part?.type === "tool" && part.state.status === "completed" && part.state.output).toContain("legacy-result")
+        }),
+        { git: true, config: providerCfg },
+      ),
+    )
+  }
+
+  it.live("a legacy tool list cannot grant a tool denied by session permissions", () =>
+    provideTmpdirServer(
+      Effect.fnUntraced(function* ({ llm }) {
+        const prompt = yield* SessionPrompt.Service
+        const actor = yield* legacyActor(["bash"], "deny")
+        yield* llm.text("done")
+        yield* prompt.prompt({
+          ...actor,
+          model: ref,
+          harness: "default",
+          parts: [{ type: "text", text: "describe the workspace" }],
+        })
+        const tools = (yield* llm.inputs)[0].tools as { function: { name: string } }[]
+        const names = tools.map((t) => t.function.name)
+        expect(names).toContain("read")
+        expect(names).not.toContain("bash")
+      }),
+      { git: true, config: providerCfg },
+    ),
+  )
 })

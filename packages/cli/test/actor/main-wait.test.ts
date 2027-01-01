@@ -1821,7 +1821,7 @@ describe("main automatically waits for subagent executions", () => {
       yield* Effect.acquireRelease(Effect.sync(() => GlobalBus.on("event", onReceipt)),
         () => Effect.sync(() => { GlobalBus.off("event", onReceipt) }))
       const spawned = yield* actor.spawn({ sessionID: parent.id, mode: "subagent", agentType: "build",
-        task: "CANCELLED-SPAWN", context: "none", tools: [], background: true })
+        task: "CANCELLED-SPAWN", context: "none", background: true })
       expect((yield* Deferred.await(spawned.outcome).pipe(Effect.timeout("5 seconds"))).status).toBe("cancelled")
       if (!receiptID || !actorID || !childSessionID || !cancellation) throw new Error("Spawn cancellation missing")
       yield* Fiber.join(cancellation).pipe(Effect.timeout("5 seconds"))
@@ -1855,7 +1855,7 @@ describe("main automatically waits for subagent executions", () => {
       yield* llm.text("INITIAL-CHILD-RESULT")
       const child = yield* actor.spawn({
         sessionID: parent.id, mode: "subagent", agentType: "build", task: "initial task",
-        context: "none", tools: [], background: true,
+        context: "none", background: true,
       })
       expect((yield* Deferred.await(child.outcome)).status).toBe("success")
       const initialExecution = yield* executions.current(child.sessionID, child.actorID)

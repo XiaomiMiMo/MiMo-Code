@@ -1,1 +1,1 @@
-Create or overwrite a file at an absolute path. Use Edit for partial changes.
+Create or overwrite a file at an absolute path.

@@ -101,8 +101,7 @@ describe("ToolRegistry.tools: checkpoint writer", () => {
 
   // checkpoint-writer is a fork agent: its LLM-visible tool schema must stay
   // byte-identical to the primary parent's captured ForkContext.tools or the
-  // prefix cache breaks. Its real authority is the actor.tools whitelist in
-  // tryStartCheckpointWriter, which already omits `actor`.
+  // prefix cache breaks.
   it.live("checkpoint-writer keeps actor in its schema (fork prefix-cache parity)", () =>
     provideTmpdirInstance(() =>
       Effect.gen(function* () {

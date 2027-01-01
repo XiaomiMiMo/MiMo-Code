@@ -774,7 +774,6 @@ export const layer: Layer.Layer<Service, never, Bus.Service | Storage.Service | 
         contextWatermark: undefined,
         background: false,
         lifecycle: "persistent",
-        tools: "INHERIT",
       }).pipe(Effect.ignore)
 
       if (!Flag.MIMOCODE_EXPERIMENTAL_WORKSPACES) {

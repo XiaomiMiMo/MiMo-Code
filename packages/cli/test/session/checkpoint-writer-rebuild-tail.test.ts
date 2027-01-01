@@ -174,6 +174,8 @@ describe("checkpoint writer after a rebuild", () => {
                 for (let attempt = 0; attempt < 200 && !findWriter(); attempt++) yield* Effect.sleep("50 millis")
                 const writer = findWriter()
                 expect(writer).toBeDefined()
+                expect(writer?.tools?.map((tool) => tool.function.name)).toContain("bash")
+                if (fork) expect(writer?.tools).toEqual(server.captures[before - 1].tools)
 
                 const stored = yield* sessions.messages({ sessionID: session.id })
                 const boundary = stored.find((message) => message.parts.some((part) => part.type === "checkpoint"))!

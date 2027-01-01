@@ -819,7 +819,7 @@ describe("assertMemoryWriteAllowed — memory write switch", () => {
     ).not.toThrow()
   })
 
-  test("refusal names the config key and forbids retrying another memory path", () => {
+  test("refusal names the config key and covers the entire memory tree", () => {
     let message = ""
     try {
       assertMemoryWriteAllowed({
@@ -834,6 +834,6 @@ describe("assertMemoryWriteAllowed — memory write switch", () => {
       message = (err as Error).message
     }
     expect(message).toContain("memory.disable_write")
-    expect(message).toContain("Do NOT retry with another memory path")
+    expect(message).toContain(`all paths under ${MEMORY_ROOT}`)
   })
 })

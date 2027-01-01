@@ -611,7 +611,7 @@ export function merge(...rulesets: Ruleset[]): Ruleset {
   return rulesets.flat()
 }
 
-const EDIT_TOOLS = ["edit", "write", "apply_patch", "multiedit"]
+const EDIT_TOOLS = ["edit", "write", "apply_patch"]
 const READ_TOOLS = ["read", "read_image", "read_audio", "read_video", "view_image"]
 
 export function disabled(tools: string[], ruleset: Ruleset): Set<string> {

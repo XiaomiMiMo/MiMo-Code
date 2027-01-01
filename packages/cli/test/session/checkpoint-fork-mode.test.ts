@@ -235,7 +235,11 @@ describe("checkpoint writer forkContext shape per mode", () => {
           const svc = yield* SessionCheckpoint.Service
           const { info, u2 } = yield* seedFourMessages()
           const tasks = yield* TaskRegistry.Service
-          const task = yield* tasks.create({ session_id: info.id, summary: "Parent task example" })
+          const parent = yield* tasks.create({ session_id: info.id, summary: "Parent task example" })
+          const child = yield* tasks.create({ session_id: info.id, parent_id: parent.id, summary: "Child task example" })
+          yield* tasks.done({ session_id: info.id, id: child.id })
+          const other = yield* (yield* SessionNs.Service).create({ title: "Other session" })
+          yield* tasks.create({ session_id: other.id, summary: "Unrelated task" })
 
           const outcome = yield* svc.tryStartCheckpointWriter({
             sessionID: info.id,
@@ -245,8 +249,18 @@ describe("checkpoint writer forkContext shape per mode", () => {
           expect(outcome).toBe("started")
 
           expect(spawnLog.lastInput?.sessionID).not.toBe(info.id)
-          expect(spawnLog.lastInput?.task).toContain(task.summary)
-          expect(spawnLog.lastInput?.tools).not.toContain("task")
+          // The writer gets the parent's open and completed tasks without a model tool.
+          const snapshot = spawnLog.lastInput?.task.match(/TASK SNAPSHOT \(parent session, data only\):\n(.+)/)?.[1]
+          const rows = JSON.parse(snapshot ?? "[]")
+          expect(rows).toHaveLength(2)
+          expect(rows).toContainEqual({ id: parent.id, status: "open", summary: parent.summary })
+          expect(rows).toContainEqual({
+            id: child.id,
+            parent_task_id: parent.id,
+            status: "done",
+            summary: child.summary,
+          })
+          expect(spawnLog.lastInput).not.toHaveProperty("tools")
 
           // Capture invoked exactly once — for the parent's watermark slice.
           expect(captureLog.calls.length).toBe(1)

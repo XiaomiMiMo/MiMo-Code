@@ -18,7 +18,6 @@ source: https://github.com/XiaomiMiMo/MiMo-Code/pull/2798
 - The incident signature ("dropping empty assistant" every step, step counts above 1000) came from `dropEmptyAssistant`, which lost its counter when the reminder-based continuation was replaced by `SessionRetry.policy`; 429s and CPU load were consequences of the unbounded loop.
 - AI SDK 6 `streamText` passes `onError` an event `{ error }`; logging the argument as the error serialized `requestBodyValues`.
 - A reset on any `continue` classification let a model alternate an errored tool call between `tool-calls` and `stop` finishes forever; progress is now judged from the step's parts.
-- A tool rejected by the actor whitelist returns a completed result with `metadata.rejected`, so such steps classify as `continue` and never reach `dropEmptyAssistant`; a writer that keeps calling non-whitelisted tools is not bounded by this change.
 
 ## [S1] Problem
 
@@ -43,7 +42,7 @@ The unified write gate must enforce a checkpoint-writer-specific sandbox before 
 - Primary and ordinary agents retain their existing source-write behavior.
 - Every file-mutating tool that uses `assertWriteAllowed`, including `write`, `edit`, `apply_patch`, and `notebook_edit`, receives the same boundary. `apply_patch` must enforce it for add, update, delete, and both sides of move operations.
 
-Removing `apply_patch` from the checkpoint writer's tool whitelist is not a substitute for this boundary.
+The writer can call any tool permitted by its configuration. This path check covers native file tools. It does not inspect commands run through `bash` or writes made by external tools.
 
 ### [S2.2] Invalid-Output Recovery
 

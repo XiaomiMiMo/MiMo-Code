@@ -132,15 +132,13 @@ function ctxFor(sessionID: SessionID) {
   }
 }
 
-it.live("actor gives model-selection guidance once, in the detailed tool description", () =>
+it.live("actor documents model inheritance and the override format", () =>
   provideTmpdirInstance(() =>
     Effect.gen(function* () {
       const def = yield* (yield* ActorTool).init()
-      expect(def.description.split("\n")[0]).toBe("Launch a new actor (subagent) to handle complex, multi-step tasks autonomously.")
-      expect(def.description).toContain("Leave `model` unset unless the user or active skill/workflow")
+      expect(def.description).toContain("use their configured model or inherit the parent's")
       expect(def.description).toContain("ask the user which provider to use")
-      expect(def.description).toContain("A configured or listed model can still fail when called.")
-      expect(def.description).toContain("billed differently")
+      expect(def.description).toContain("Providers may bill differently")
 
       for (const action of ["spawn", "run"] as const) {
         const schema = def.parameters.shape.operation.options.find((option) => option.shape.action.value === action)

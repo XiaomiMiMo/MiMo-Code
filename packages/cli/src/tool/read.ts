@@ -160,7 +160,7 @@ export const ReadTool = Tool.define(
             `<entries>`,
             sliced.join("\n"),
             truncated
-              ? `\n(Showing entries ${offset}-${last} of ${items.length}. Use offset=${last + 1} to continue.)`
+              ? `\n(Showing entries ${offset}-${last} of ${items.length}. Next offset=${last + 1}.)`
               : `\n(${items.length} entries)`,
             `</entries>`,
           ].join("\n"),
@@ -201,9 +201,9 @@ export const ReadTool = Tool.define(
       const next = last + 1
       const truncated = file.more || file.cut || file.lineTruncated
       if (file.cut) {
-        output += `\n\n(Output capped at ${MAX_BYTES_LABEL}. Showing lines ${file.offset}-${last}. Use offset=${next} to continue.)`
+        output += `\n\n(Output capped at ${MAX_BYTES_LABEL}. Showing lines ${file.offset}-${last}. Next offset=${next}.)`
       } else if (file.more) {
-        output += `\n\n(Showing lines ${file.offset}-${last} of ${file.count}. Use offset=${next} to continue.)`
+        output += `\n\n(Showing lines ${file.offset}-${last} of ${file.count}. Next offset=${next}.)`
       } else {
         output += `\n\n(End of file - total ${file.count} lines)`
       }

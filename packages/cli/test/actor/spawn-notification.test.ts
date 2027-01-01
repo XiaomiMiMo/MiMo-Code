@@ -272,7 +272,6 @@ describe("Actor.spawn inbox notifications (Plan 3 / Task 2)", () => {
           task: "write a hello world file",
           description: "background build task",
           context: "none",
-          tools: ["read"],
           background: true,
           model: ref,
         })
@@ -327,7 +326,6 @@ describe("Actor.spawn inbox notifications (Plan 3 / Task 2)", () => {
           agentType: "checkpoint-writer",
           task: "write checkpoint",
           context: "none",
-          tools: ["read"],
           background: true,
           model: ref,
         })
@@ -373,7 +371,6 @@ describe("Actor.spawn inbox notifications (Plan 3 / Task 2)", () => {
           task: "check something",
           description: "foreground build task",
           context: "none",
-          tools: ["read"],
           background: false,
           model: ref,
         })
@@ -425,7 +422,6 @@ describe("Actor.spawn inbox notifications (Plan 3 / Task 2)", () => {
           task: "peer that will be woken",
           description: "woken peer task",
           context: "none",
-          tools: ["read"],
           background: true,
           model: ref,
         })
@@ -532,7 +528,6 @@ describe("Actor.spawn inbox notifications (Plan 3 / Task 2)", () => {
           task: "system peer that will be woken",
           description: "woken system peer task",
           context: "none",
-          tools: ["read"],
           background: true,
           model: ref,
         })

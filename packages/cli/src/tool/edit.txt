@@ -1,2 +1,2 @@
-Replace exact text in a file at an absolute path. Match indentation and omit Read's line numbers and tabs.
+Replace exact text in a file at an absolute path. Matching includes indentation and excludes displayed line numbers.
 `old_string` must be unique unless `replace_all` is true. `new_string` must differ from `old_string`.

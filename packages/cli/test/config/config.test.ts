@@ -1698,31 +1698,18 @@ test("migrates legacy patch tool to edit permission", async () => {
   })
 })
 
-test("migrates legacy multiedit tool to edit permission", async () => {
-  await using tmp = await tmpdir({
-    init: async (dir) => {
-      await Filesystem.write(
-        path.join(dir, "mimocode.json"),
-        JSON.stringify({
-          $schema: "https://opencode.ai/config.json",
-          agent: {
-            test: {
-              tools: {
-                multiedit: false,
-              },
-            },
-          },
-        }),
-      )
-    },
-  })
+test("retired tool names do not change edit or actor permissions", async () => {
+  const tools = { read: false, multiedit: false, task: false }
+  await using tmp = await tmpdir({ config: { tools, agent: { example: { tools } } } })
   await Instance.provide({
     directory: tmp.path,
     fn: async () => {
       const config = await load()
-      expect(config.agent?.["test"]?.permission).toEqual({
-        edit: "deny",
-      })
+      for (const permission of [config.permission, config.agent?.example?.permission]) {
+        expect(permission?.read).toBe("deny")
+        expect(permission?.edit).toBeUndefined()
+        expect(permission?.actor).toBeUndefined()
+      }
     },
   })
 })

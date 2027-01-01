@@ -15,16 +15,14 @@ import { Config } from "../config"
 import { ActorRegistry } from "@/actor/registry"
 import { ActorWaiter } from "@/actor/waiter"
 import { spawnRef } from "@/actor/spawn-ref"
-import { TaskRegistry } from "@/task/registry"
 import { SYSTEM_SPAWNED_AGENT_TYPES } from "@/agent/config"
-import { TaskID } from "@/task/schema"
 import { EffectBridge } from "@/effect"
 import { inboxServiceRef } from "@/inbox/inbox-ref"
 import { inboxControllerRef } from "@/inbox"
 import { Effect, Deferred } from "effect"
 
 export const subagentMessaging = {
-  description: 'Send a text message to another subagent in this session or to "main". Use an ID supplied by the parent or an inbox sender. Do not delegate work or reply just to acknowledge a message.',
+  description: 'Send a text message to another subagent in this session or to "main". Only text messages within this session are supported.',
   parameters: z.strictObject({
     operation: z.strictObject({
       action: z.literal("send"),
@@ -78,7 +76,6 @@ export function actorParameters(names: string[]) {
     subagent_type: z.enum(names),
     model: z.string().min(1).optional().describe("A full provider/model ID or a model group name."),
     command: z.string().min(1).optional().describe("Command that triggered the task."),
-    task_id: z.string().min(1).optional(),
     output_schema: z.record(z.string(), z.any()).optional().describe("JSON Schema for one StructuredOutput result."),
   }
   return z.strictObject({
@@ -99,7 +96,6 @@ export const ActorTool = Tool.define(
     const sessions = yield* Session.Service
     const actorRegistry = yield* ActorRegistry.Service
     const waiter = yield* ActorWaiter.Service
-    const tasks = yield* TaskRegistry.Service
 
     // Resolve the Actor service through the late-bound spawnRef rather than as
     // a Layer dependency: pulling Actor.Service in here would create a layer
@@ -331,9 +327,9 @@ export const ActorTool = Tool.define(
           const shown = ordered.slice(0, limit)
           const lines = shown.map((m) => `${m.providerID}/${m.id}${m.capabilities.input.image ? " (vision)" : ""}`)
           const header = op.vision ? "Configured vision-capable model candidates" : "Configured model candidates"
-          const more = ordered.length > shown.length ? `\n… and ${ordered.length - shown.length} more (raise limit)` : ""
+          const more = ordered.length > shown.length ? `\n… and ${ordered.length - shown.length} more` : ""
           const output = shown.length === 0
-            ? (op.vision ? "No vision-capable models are configured. Configure a vision model or use an OCR tool." : "No models are configured.")
+            ? (op.vision ? "No vision-capable models are configured." : "No models are configured.")
             : `${header} (${shown.length} of ${ordered.length}):\n${lines.join("\n")}${more}\nA listed model can still fail when called (for example, due to access, credentials, or quota).`
           return { title: header, output, metadata: { count: shown.length, total: ordered.length, vision: !!op.vision } as Record<string, any> }
         }
@@ -361,7 +357,7 @@ export const ActorTool = Tool.define(
         if (!next) {
           return yield* Effect.fail(
             new RecoverableError(
-              `Unknown agent type "${op.subagent_type}". Valid subagent_type values are listed in the actor tool description — pass one of those.`,
+              `Unknown agent type "${op.subagent_type}".`,
             ),
           )
         }
@@ -400,26 +396,6 @@ export const ActorTool = Tool.define(
           }
         }
 
-        // Validate task_id by reference at execute time (NOT in the schema, so a
-        // bad value degrades instead of hard-failing the call). A malformed shape
-        // or an ID that names no task in this session ⇒ run ad-hoc (task_id
-        // dropped) and tell the model why, so a fabricated ID becomes harmless
-        // instead of recording progress for a nonexistent task.
-        let effectiveTaskId = op.task_id
-        let taskNotice = ""
-        if (op.task_id) {
-          if (!TaskID.safeParse(op.task_id).success) {
-            effectiveTaskId = undefined
-            taskNotice = `note: task_id "${op.task_id}" is not a valid task ID (expected Tn or Tn.m); ran ad-hoc. Task IDs come from the \`task\` tool.`
-          } else {
-            const existing = yield* tasks.get({ session_id: ctx.sessionID, id: op.task_id })
-            if (!existing) {
-              effectiveTaskId = undefined
-              taskNotice = `note: task_id "${op.task_id}" does not exist in this session; ran ad-hoc. Create it with the \`task\` tool first, or omit task_id.`
-            }
-          }
-        }
-
         // v6: subagents share the parent's sessionID and run as registered actors
         // under the parent. Actor.spawn handles registry registration, forking
         // the agent loop, and sending inbox notifications on terminal — replacing
@@ -449,13 +425,11 @@ export const ActorTool = Tool.define(
           description: op.description,
           task: prompt,
           context: "none",
-          tools: next.toolAllowlist ? [...next.toolAllowlist] : "INHERIT",
           model,
           ...(variant ? { variant } : {}),
           // run owns an interruptible wait; the child must outlive it and still notify.
           background: true,
           notifyOnCompletion,
-          task_id: effectiveTaskId,
           onActorID: (id) => {
             actorID = id
             if (op.action === "run" && ctx.abort.aborted)
@@ -475,9 +449,7 @@ export const ActorTool = Tool.define(
           return {
             title: op.description,
             metadata: { sessionId: spawnResult.sessionID, actorId: spawnResult.actorID, model },
-            output:
-              (taskNotice ? taskNotice + "\n" : "") +
-              `Background sub-session started. actor_id: ${spawnResult.actorID}\nThe result will be delivered as a notification when complete.`,
+            output: `Background sub-session started. actor_id: ${spawnResult.actorID}\nThe result will be delivered as a notification when complete.`,
           }
         }
 
@@ -498,11 +470,9 @@ export const ActorTool = Tool.define(
               status: snap.status,
               model,
             } as Record<string, any>,
-            output:
-              (taskNotice ? taskNotice + "\n" : "") +
-              (snap.status === "interrupted"
-                ? JSON.stringify(snap) + "\n" + ActorWaiter.WAIT_INTERRUPTED_HINT
-                : JSON.stringify({ ...snap, hint: ActorWaiter.WAIT_TIMEOUT_HINT })),
+            output: snap.status === "interrupted"
+              ? JSON.stringify(snap) + "\n" + ActorWaiter.WAIT_INTERRUPTED_HINT
+              : JSON.stringify({ ...snap, hint: ActorWaiter.WAIT_TIMEOUT_HINT }),
           }
         }
         // Only spawn's reconciled outcome is authoritative. If execution exits
@@ -538,8 +508,7 @@ export const ActorTool = Tool.define(
           title: op.description,
           metadata: { sessionId: spawnResult.sessionID, actorId: spawnResult.actorID, model } as Record<string, any>,
           output: [
-            ...(taskNotice ? [taskNotice, ""] : []),
-            `actor_id: ${spawnResult.actorID} (to give this subagent more work, \`send\` it another message)`,
+            `actor_id: ${spawnResult.actorID}`,
             "",
             `<actor_result status="${statusAttr}"${summaryAttr}>`,
             resultText,

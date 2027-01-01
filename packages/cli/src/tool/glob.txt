@@ -1,2 +1,1 @@
 Find paths by glob (e.g. "**/*.ts"), sorted by modification time. Omit `path` to search the current directory.
-For open-ended searches requiring multiple rounds, consider Actor when available.

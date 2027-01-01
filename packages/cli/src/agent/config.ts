@@ -1,13 +1,9 @@
 import type { Info } from "./agent"
 
-/** Agent types that are spawned by the runtime (prune, scheduler, system code),
- *  NOT by the model. They get tool whitelist defaults and are skipped by
- *  prune/bootstrap/memory/recall scans.
- */
+/** Runtime-spawned agents are skipped by prune, bootstrap, memory and recall scans. */
 export const SYSTEM_SPAWNED_AGENT_TYPES: ReadonlySet<string> = new Set(["checkpoint-writer", "dream", "distill"])
 
-/** Forked system actors retain the parent's schema for prefix-cache parity.
- * Their actual tools are restricted by the runtime whitelist. */
+/** Ordinary subagents use the send-only actor tool. System forks keep the parent's schema. */
 export function sendOnlyActor(agent: Pick<Info, "name" | "mode">) {
   return agent.mode === "subagent" && !SYSTEM_SPAWNED_AGENT_TYPES.has(agent.name)
 }

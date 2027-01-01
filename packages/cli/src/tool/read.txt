@@ -1,2 +1,1 @@
-Read a file or list a directory by absolute path. Read only the relevant range when known.
-`offset` starts at line or entry 1 (0 also means the beginning). `limit` defaults to 2000 lines or entries.
+Read a file or list a directory by absolute path or relative to the session working directory. `offset` starts at line or entry 1 (0 also means the beginning). `limit` defaults to 2000 lines or entries.

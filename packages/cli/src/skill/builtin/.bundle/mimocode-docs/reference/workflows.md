@@ -63,13 +63,14 @@ File primitives are **jailed to the workspace root** (the worktree by default, o
 const out = await agent("Summarize src/parser.ts", {
   agentType: "explore",      // subagent type; default "general"
   model: "lite",             // provider/model literal OR a group/tier name
-  tools: ["read", "grep"],   // tool allowlist; omit to inherit
   schema: { type: "object", properties: { bug: { type: "string" } }, required: ["bug"] },
   isolation: "worktree",     // run in a fresh isolated worktree
   label: "parser-scan",      // observability tag
   timeoutMs: 120000,         // per-call timeout; on timeout resolves null
 })
 ```
+
+The agent uses its configured tools and permissions. Older scripts that pass `tools` no longer restrict tool access.
 
 With `schema`, the deliverable is a **validated object** (never prose). Without it, you get the agent's final text.
 

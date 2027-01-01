@@ -122,7 +122,7 @@ export const GrepTool = Tool.define(
           if (truncated) {
             output.push("")
             output.push(
-              `(Results truncated: showing ${limit} of ${total} matches (${total - limit} hidden). Consider using a more specific path or pattern.)`,
+              `(Results truncated: showing ${limit} of ${total} matches (${total - limit} hidden).)`,
             )
           }
 

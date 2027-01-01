@@ -4,6 +4,7 @@ import { AppRuntime } from "@/effect/app-runtime"
 import { UI } from "../ui"
 import { modelOption } from "../model-option"
 import { Global } from "../../global"
+import { Flag } from "../../flag/flag"
 import { Agent } from "../../agent/agent"
 import { Provider } from "../../provider"
 import path from "path"
@@ -16,7 +17,15 @@ import type { Argv } from "yargs"
 
 type AgentMode = "all" | "primary" | "subagent"
 
-const AVAILABLE_TOOLS = ["bash", "read", "write", "edit", "glob", "grep", "webfetch", "actor", "task"]
+const AVAILABLE_TOOLS = [
+  "bash",
+  "read",
+  "write",
+  "edit",
+  ...(Flag.MIMOCODE_ENABLE_GLOB_GREP ? ["glob", "grep"] : []),
+  "webfetch",
+  "actor",
+]
 
 const AgentCreateCommand = cmd({
   command: "create",

@@ -1,23 +1,10 @@
-Launch a new actor (subagent) to handle complex, multi-step tasks autonomously.
+Manage actors. `spawn` starts background work and returns an `actor_id` immediately. `run` blocks until a result, interruption or timeout.
 
-Use `spawn` by default. It returns an `actor_id` immediately. Launch independent work in parallel in the background and continue your own work.
-Handle trivial lookups locally. The exception is `run`, which blocks for a tiny delegated lookup needed for your next decision.
+Each `operation` has an `action`. Actor IDs come from the runtime. The fixed destination `main` is the parent. Subagents receive the supplied prompt and report via their final response. Their messaging is limited to `send` within the same session.
 
-Wrap each action in an `operation` object. Always use IDs returned by previous calls, except for the fixed destination `main`.
-Subagents report via their final response. When Actor is available, subagents can only use `send` to reach `main` or another subagent in the same session. Share IDs for direct coordination.
-
-## Briefing
-
-- Subagents haven't seen this conversation. Give one self-contained goal, relevant findings, constraints and expected output. Let them choose investigative steps and avoid duplicating their work.
-- Only pass a `task_id` from this session's Task tool for tracked work. Invalid IDs leave work untracked. The runtime records progress automatically for writable agents when memory writes are enabled.
-- Leave `model` unset unless the user or active skill/workflow requires an override. Actors use their configured model or inherit the parent's. If a requested model's provider is unclear, ask the user which provider to use before launch. Providers can be billed differently. A configured or listed model can still fail when called.
-
-## Results and follow-up
-
-- Prefer notifications. The main turn waits automatically before finishing. Use `wait` only for required results when no independent work remains.
-- User input or timeout interrupts waiting, not execution. Handle user input first. Interrupted `run` results arrive by notification. Automatic waits last 10 minutes regardless of progress. Check active IDs and results before waiting again.
-- `status` is non-blocking. `idle` means inactive. `stopped` means no live execution or recorded outcome. Silence alone doesn't imply failure.
-- Even with `executionState: "completed"`, work may be partial, blocked, or failed. Verify the result and any `reportedStatus` before marking work done.
-- Use `send` to follow up or resume stopped or failed work with its history. Check delivery errors. Queued messages wake the actor. Replace it only if recovery fails or you need a fresh start.
-- Use `cancel` to stop work and `status` to confirm exit.
-- For persistent peers, use `send` and `status`. A successful peer turn won't resolve `wait`, which times out after 10 minutes by default. `timeout_ms` also applies to `run`.
+- Actors use their configured model or inherit the parent's. Providers may bill differently. If a requested model's provider is unclear, ask the user which provider to use before launch.
+- `status` is non-blocking. `idle` means inactive. `stopped` means no live execution or recorded outcome.
+- `wait` and `run` accept `timeout_ms`. User input or timeout interrupts the wait without stopping execution. Completion notifications can wake an idle session.
+- A successful peer turn won't resolve `wait`, which times out after 10 minutes by default.
+- Even with `executionState: "completed"`, work may be partial, blocked, or failed. `reportedStatus` describes the reported outcome.
+- `send` queues a message and can wake a stopped or failed actor with its history. `cancel` requests cancellation.

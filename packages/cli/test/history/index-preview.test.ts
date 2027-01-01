@@ -47,7 +47,7 @@ test("extract tool output stays within tool-result budget", () => {
 
 test("extract uses stored tool result string when present", () => {
   const stored =
-    "bash {\"command\":\"ls\"} total 1\n\nThe tool call succeeded but the output was truncated. Full output saved to: /tmp/tool_abc\nUse Grep to search the full content or Read with offset/limit to view specific sections."
+    "bash {\"command\":\"ls\"} total 1\n\nThe tool call succeeded but the output was truncated. Full output saved to: /tmp/tool_abc"
   const r = extract({
     type: "tool",
     tool: "bash",
@@ -63,7 +63,7 @@ test("huge tool input does not evict output path hint", () => {
   const path = "/tmp/tool_xyz_needle"
   const output =
     "z".repeat(180_000) +
-    `\n\nThe tool call succeeded but the output was truncated. Full output saved to: ${path}\nUse Grep to search the full content or Read with offset/limit to view specific sections.`
+    `\n\nThe tool call succeeded but the output was truncated. Full output saved to: ${path}`
   const r = extract({
     type: "tool",
     tool: "Bash",

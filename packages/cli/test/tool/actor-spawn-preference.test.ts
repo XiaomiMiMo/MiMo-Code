@@ -1,24 +1,5 @@
-// Real-model verification that the actor tool's spawn-first affordance actually
-// changes what the model EMITS. The sibling wording tests (actor-prompt-spawn-first)
-// only assert the text of actor.txt; a text assertion can never show that an agent
-// prefers `spawn`. This drives the real headless CLI against the live mimo router
-// and reads the emitted operation out of the structured tool part.
-//
-// Measured 2026-07-28, mimo/mimo-v2.5, 6 trials per prompt per arm, actor denied by
-// permission so the call is recorded but no subagent is actually launched. The arms
-// differ only in the four files #1942 touches; "neither" means the agent did the work
-// inline instead of delegating at all:
-//                     spawn-first (this branch)      run-first (pre-#1942 main)
-//   clear delegation  6/6 spawn,  0 run              0/6 spawn, 3/6 run, 3/6 neither
-//   parallel fan-out  6/6 emitted 3 parallel spawns  6/6 emitted 3 sequential runs
-//   blocking lookup   2/6 run (correct), 4 neither   1/6 run, 5 neither
-// So the affordance moved the choice, and it did NOT over-correct into "never run".
-// Hence the assertions below: zero `run` on a clear-delegation prompt, and spawn on
-// at least half the trials. The looser second bound is deliberate — a later spot check
-// saw one clear-delegation trial answered inline with no actor call at all, so
-// "delegates every single time" is not a safe assertion; "never reaches for the
-// blocking path" is.
-//
+// Verify that an explicit request for background work is respected. For
+// ordinary delegation both spawn and run are valid. The model chooses.
 // Gated behind RUN_ACTOR_SPAWN_AB=1 so it never runs in the normal suite (it needs
 // the live router + a real key in ~/.config/mimocode/mimocode.json). Run with:
 //   RUN_ACTOR_SPAWN_AB=1 bun test test/tool/actor-spawn-preference.test.ts
@@ -32,8 +13,8 @@ const TRIALS = Number(process.env["RUN_ACTOR_SPAWN_AB_TRIALS"] ?? "4")
 const PKG = path.resolve(import.meta.dirname, "..", "..")
 
 const DELEGATION_PROMPT =
-  "Investigate how session compaction is triggered in this repo and report back " +
-  "a written summary of the trigger conditions."
+  "Delegate an investigation of session compaction triggers to a background agent. " +
+  "Return its ID immediately without waiting for the report."
 
 // A scratch MIMOCODE_HOME: the real mimo provider (test/preload.ts strips provider
 // keys from the environment, so the key has to be read from the user's config the
@@ -108,7 +89,7 @@ describe("actor tool: the model's actual spawn-vs-run choice (live router)", () 
   const maybe = ENABLED ? test : test.skip
 
   maybe(
-    "a clear-delegation prompt is delegated with spawn, never with the blocking run",
+    "explicit background delegation returns immediately with spawn",
     async () => {
       const home = scratchHome()
       const results: string[][] = []

@@ -1444,7 +1444,8 @@ describe("tool.bash abort", () => {
         await expect(result).rejects.toMatchObject({
           toolResultMetadata: { exit: 124, timedOut: true, timeoutMs: 500 },
         })
-        await expect(result).rejects.toThrow("retry with a larger timeout value in milliseconds")
+        await expect(result).rejects.toThrow("exceeding timeout 500 ms")
+        await expect(result).rejects.not.toThrow(/retry with/i)
       },
     })
   }, 15_000)

@@ -17,7 +17,6 @@ import { MessageID, PartID } from "../../src/session/schema"
 import { ModelID, ProviderID } from "../../src/provider/schema"
 import { ActorTool, type ActorPromptOps } from "../../src/tool/actor"
 import { ActorRegistry } from "../../src/actor/registry"
-import { TaskRegistry } from "../../src/task/registry"
 import { ActorWaiter } from "../../src/actor/waiter"
 import { spawnRef } from "../../src/actor/spawn-ref"
 import type { SpawnInput, AgentOutcome } from "../../src/actor/spawn"
@@ -230,7 +229,6 @@ function installMockSpawn(onSpawn?: (input: SpawnInput) => void, result: AgentOu
             contextMode: input.context,
             background: input.background,
             lifecycle: "ephemeral",
-            tools: input.tools,
           })
           yield* actorReg.updateStatus(input.sessionID, actorID, { status: "running" }).pipe(Effect.ignore)
 
@@ -267,7 +265,6 @@ const it = testEffect(
     ActorWaiter.layer.pipe(Layer.provide(Bus.defaultLayer), Layer.provide(ActorRegistry.defaultLayer), Layer.provide(Session.defaultLayer)),
     Team.defaultLayer,
     SessionCheckpoint.defaultLayer,
-    TaskRegistry.defaultLayer,
   ),
 )
 
@@ -413,7 +410,6 @@ describe("tool.actor", () => {
         config: {
           experimental: { enable_actor_tool: true },
           permission: {
-            task: { alpha: "deny" },
             actor: { "*": "allow", zebra: "deny" },
           },
           agent: {
@@ -530,13 +526,12 @@ describe("tool.actor", () => {
         expect(result.metadata.sessionId).toBe(chat.id)
         expect(result.metadata.actorId).toBeDefined()
         expect(result.output).toContain(`actor_id: ${result.metadata.actorId}`)
-        // The id is offered for follow-up via send/wait, never for a resume arg.
-        expect(result.output).toContain("send")
+        expect(result.output).not.toContain("`send`")
       }),
     ),
   )
 
-  it.live("execute shapes child permissions for task, todowrite, and primary tools", () =>
+  it.live("run records the configured agent under the parent session", () =>
     provideTmpdirInstance(
       () =>
         Effect.gen(function* () {
@@ -566,7 +561,6 @@ describe("tool.actor", () => {
             },
           )
 
-          // v9: run registers actor in registry with tools whitelist
           const actorReg = yield* ActorRegistry.Service
           const actor = yield* actorReg.get(chat.id, result.metadata.actorId)
           expect(actor).toBeDefined()
@@ -628,7 +622,7 @@ describe("Actor run result contract", () => {
           expect(exit.value.metadata.actorId).toBe("general-1")
           expect(exit.value.metadata.sessionId).toBe(chat.id)
           expect(exit.value.output).toBe([
-            "actor_id: general-1 (to give this subagent more work, `send` it another message)", "",
+            "actor_id: general-1", "",
             '<actor_result status="partial" summary="More work remains">',
             structured ? JSON.stringify(payload) : "CHILD-TEXT", "</actor_result>", "Warning: CHILD-WARNING",
           ].join("\n"))
@@ -726,7 +720,6 @@ describe("Actor tool subagent_type enum (F36)", () => {
     ),
   )
 
-  // Mirror of the task tool's schema regression test (commit 334cf6708).
   // The pre-discriminated-union schema let the model fill every "optional" string
   // with "", which slipped past the runtime guards in some paths and produced
   // confusing tool errors elsewhere.
@@ -798,10 +791,7 @@ describe("Actor tool subagent_type enum (F36)", () => {
     ),
   )
 
-  // The union order is behaviour-neutral for PARSING but it is the one part of
-  // "spawn is the default" that reaches the model as structure rather than
-  // prose: the branch order in the JSON schema handed to the provider. The
-  // actor.txt wording tests assert a file on disk; this asserts the wire format.
+  // Keep the order of launch operations stable in the provider schema.
   it.live("flattened schema offers spawn ahead of run in the operation union", () =>
     provideTmpdirInstance(() =>
       Effect.gen(function* () {
@@ -824,184 +814,15 @@ describe("Actor tool subagent_type enum (F36)", () => {
     ),
   )
 
-  it.live("schema accepts an arbitrary task_id string (validation moved to execute)", () =>
+  it.live("spawn and run reject retired task bindings", () =>
     provideTmpdirInstance(() =>
       Effect.gen(function* () {
-        const tool = yield* ActorTool
-        const def = yield* tool.init()
-        const probe = (task_id: string) =>
-          def.parameters.safeParse({
-            operation: {
-              action: "run",
-              description: "test",
-              prompt: "test",
-              subagent_type: "general",
-              task_id,
-            },
-          })
-
-        // Well-formed TID: accepted (as before).
-        expect(probe("T4").success).toBe(true)
-        // Malformed TID: previously rejected by the regex and hard-failed the
-        // whole call; now accepted at the schema layer so execute can degrade it.
-        expect(probe("not-a-task").success).toBe(true)
-        expect(probe("banana").success).toBe(true)
-      }),
-    ),
-  )
-})
-
-describe("Actor tool task_id degradation", () => {
-  it.live("malformed task_id degrades to ad-hoc with a notice", () =>
-    provideTmpdirInstance(() =>
-      Effect.gen(function* () {
-        yield* installMockSpawn()
-        const { chat, assistant } = yield* seed()
-        const tool = yield* ActorTool
-        const def = yield* tool.init()
-
-        const result = yield* def.execute(
-          {
-            operation: {
-              action: "run",
-              description: "inspect bug",
-              prompt: "look into it",
-              subagent_type: "general",
-              task_id: "not-a-task",
-            },
-          },
-          {
-            sessionID: chat.id,
-            messageID: assistant.id,
-            agent: "build",
-            abort: new AbortController().signal,
-            extra: {},
-            messages: [],
-            metadata: () => Effect.void,
-            ask: () => Effect.void,
-          },
-        )
-
-        expect(result.output).toContain("task_id")
-        expect(result.output).toContain("not-a-task")
-        expect(result.output.toLowerCase()).toContain("ad-hoc")
-      }),
-    ),
-  )
-
-  it.live("well-formed but nonexistent task_id degrades to ad-hoc with a notice", () =>
-    provideTmpdirInstance(() =>
-      Effect.gen(function* () {
-        yield* installMockSpawn()
-        const { chat, assistant } = yield* seed()
-        const tool = yield* ActorTool
-        const def = yield* tool.init()
-
-        const result = yield* def.execute(
-          {
-            operation: {
-              action: "run",
-              description: "inspect bug",
-              prompt: "look into it",
-              subagent_type: "general",
-              task_id: "T999",
-            },
-          },
-          {
-            sessionID: chat.id,
-            messageID: assistant.id,
-            agent: "build",
-            abort: new AbortController().signal,
-            extra: {},
-            messages: [],
-            metadata: () => Effect.void,
-            ask: () => Effect.void,
-          },
-        )
-
-        expect(result.output).toContain("T999")
-        expect(result.output.toLowerCase()).toContain("ad-hoc")
-      }),
-    ),
-  )
-
-  it.live("existing task_id is preserved with no degradation notice", () =>
-    provideTmpdirInstance(() =>
-      Effect.gen(function* () {
-        let capturedTaskId: string | undefined = "UNSET"
-        yield* installMockSpawn((input) => {
-          capturedTaskId = input.task_id
-        })
-        const { chat, assistant } = yield* seed()
-        const tasks = yield* TaskRegistry.Service
-        const task = yield* tasks.create({ session_id: chat.id, summary: "real task" })
-
-        const tool = yield* ActorTool
-        const def = yield* tool.init()
-
-        const result = yield* def.execute(
-          {
-            operation: {
-              action: "run",
-              description: "inspect bug",
-              prompt: "look into it",
-              subagent_type: "general",
-              task_id: task.id,
-            },
-          },
-          {
-            sessionID: chat.id,
-            messageID: assistant.id,
-            agent: "build",
-            abort: new AbortController().signal,
-            extra: {},
-            messages: [],
-            metadata: () => Effect.void,
-            ask: () => Effect.void,
-          },
-        )
-
-        // No degradation notice when the task genuinely exists.
-        expect(result.output.toLowerCase()).not.toContain("ran ad-hoc")
-        // And the valid id is actually threaded through to spawn.
-        expect(capturedTaskId).toBe(task.id)
-      }),
-    ),
-  )
-
-  it.live("background spawn with malformed task_id includes the notice in its output", () =>
-    provideTmpdirInstance(() =>
-      Effect.gen(function* () {
-        yield* installMockSpawn()
-        const { chat, assistant } = yield* seed()
-        const tool = yield* ActorTool
-        const def = yield* tool.init()
-
-        const result = yield* def.execute(
-          {
-            operation: {
-              action: "spawn",
-              description: "bg task",
-              prompt: "do it in the background",
-              subagent_type: "general",
-              task_id: "not-a-task",
-            },
-          },
-          {
-            sessionID: chat.id,
-            messageID: assistant.id,
-            agent: "build",
-            abort: new AbortController().signal,
-            extra: {},
-            messages: [],
-            metadata: () => Effect.void,
-            ask: () => Effect.void,
-          },
-        )
-
-        expect(result.output).toContain("not-a-task")
-        expect(result.output.toLowerCase()).toContain("ad-hoc")
-        expect(result.output).toContain("Background sub-session started")
+        const { parameters } = yield* (yield* ActorTool).init()
+        for (const action of ["spawn", "run"]) {
+          const operation = { action, description: "Inspect files", prompt: "Inspect", subagent_type: "general" }
+          expect(parameters.safeParse({ operation }).success).toBe(true)
+          expect(parameters.safeParse({ operation: { ...operation, task_id: "T1" } }).success).toBe(false)
+        }
       }),
     ),
   )
