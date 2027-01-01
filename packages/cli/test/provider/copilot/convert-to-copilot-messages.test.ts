@@ -449,6 +449,84 @@ describe("reasoning (copilot-specific)", () => {
     ])
   })
 
+  test("should replay interleaved reasoning with the latest opaque value from a tool call", () => {
+    const result = convertToCopilotMessages([
+      {
+        role: "assistant",
+        content: [
+          { type: "reasoning", text: "Read the file." },
+          {
+            type: "tool-call",
+            toolCallId: "call_a",
+            toolName: "read_file",
+            input: {},
+            providerOptions: { copilot: { reasoningOpaque: "opaque-a" } },
+          },
+          { type: "reasoning", text: "Check the diff." },
+          {
+            type: "tool-call",
+            toolCallId: "call_b",
+            toolName: "diff",
+            input: {},
+            providerOptions: { copilot: { reasoningOpaque: "opaque-b" } },
+          },
+        ],
+      },
+    ])
+
+    expect(result).toMatchObject([
+      {
+        role: "assistant",
+        reasoning_text: "Read the file.Check the diff.",
+        reasoning_opaque: "opaque-b",
+        tool_calls: [{ id: "call_a" }, { id: "call_b" }],
+      },
+    ])
+  })
+
+  test("should keep the latest opaque when an earlier tool call finishes out of order", () => {
+    const result = convertToCopilotMessages([
+      {
+        role: "assistant",
+        content: [
+          {
+            type: "reasoning",
+            text: "Read the file.",
+            providerOptions: { copilot: { reasoningOpaque: "opaque-a" } },
+          },
+          {
+            type: "reasoning",
+            text: "Check the diff.",
+            providerOptions: { copilot: { reasoningOpaque: "opaque-b" } },
+          },
+          {
+            type: "tool-call",
+            toolCallId: "call_b",
+            toolName: "diff",
+            input: {},
+            providerOptions: { copilot: { reasoningOpaque: "opaque-b" } },
+          },
+          {
+            type: "tool-call",
+            toolCallId: "call_a",
+            toolName: "read_file",
+            input: {},
+            providerOptions: { copilot: { reasoningOpaque: "opaque-a" } },
+          },
+        ],
+      },
+    ])
+
+    expect(result).toMatchObject([
+      {
+        role: "assistant",
+        reasoning_text: "Read the file.Check the diff.",
+        reasoning_opaque: "opaque-b",
+        tool_calls: [{ id: "call_b" }, { id: "call_a" }],
+      },
+    ])
+  })
+
   test("should handle reasoning-only assistant message", () => {
     const result = convertToCopilotMessages([
       {

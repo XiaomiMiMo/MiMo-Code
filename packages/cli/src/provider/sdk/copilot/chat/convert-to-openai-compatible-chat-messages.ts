@@ -74,6 +74,7 @@ export function convertToOpenAICompatibleChatMessages(prompt: LanguageModelV3Pro
         let text = ""
         let reasoningText: string | undefined
         let reasoningOpaque: string | undefined
+        const seenOpaques = new Set<string>()
         const toolCalls: Array<{
           id: string
           type: "function"
@@ -82,10 +83,12 @@ export function convertToOpenAICompatibleChatMessages(prompt: LanguageModelV3Pro
 
         for (const part of content) {
           const partMetadata = getOpenAIMetadata(part)
-          // Check for reasoningOpaque on any part (may be attached to text/tool-call)
-          const partOpaque = (part.providerOptions as { copilot?: { reasoningOpaque?: string } })?.copilot
-            ?.reasoningOpaque
-          if (partOpaque && !reasoningOpaque) {
+          // Copilot replays all reasoning text with the latest opaque value.
+          // Ignore an already-seen earlier opaque if an overlapping tool call
+          // finished out of order after a newer opaque arrived.
+          const partOpaque = partMetadata.reasoningOpaque
+          if (typeof partOpaque === "string" && partOpaque && !seenOpaques.has(partOpaque)) {
+            seenOpaques.add(partOpaque)
             reasoningOpaque = partOpaque
           }
 
@@ -95,7 +98,7 @@ export function convertToOpenAICompatibleChatMessages(prompt: LanguageModelV3Pro
               break
             }
             case "reasoning": {
-              if (part.text) reasoningText = part.text
+              if (part.text) reasoningText = (reasoningText ?? "") + part.text
               break
             }
             case "tool-call": {
